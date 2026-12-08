@@ -1,0 +1,598 @@
+import AppKit
+import DeskCore
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Docked, resizable macOS HTML & file viewer pane.
+/// Sits alongside the active Space workspace (50/50 Split by default, or 100% Full Width) so you can
+/// read HTML reports, Markdown, PDFs, or images while talking or typing to an agent on one screen.
+struct MacSplitFilePreviewPane: View {
+    @Bindable var store: DeskStore
+    let request: FilePreviewSheetRequest
+    @Binding var isFullWidth: Bool
+    let onClose: () -> Void
+
+    @Environment(\.deskPalette) private var palette
+
+    @State private var isLoading = true
+    @State private var response: FilePreviewResponse?
+    @State private var webRequest: URLRequest?
+    @State private var allowedOrigin: URL?
+    @State private var allowedPathPrefix: String?
+    @State private var fetchedData: Data?
+    @State private var textContent: String?
+    @State private var isLocked = false
+    @State private var errorMessage: String?
+    @State private var blockedNavigationNote: String?
+    @State private var loadGeneration: UInt64 = 0
+    @State private var reloadToken: UInt64 = 0
+
+    private var effectivePath: String {
+        if let p = response?.path?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+            return p
+        }
+        return request.path
+    }
+
+    private var effectiveTitle: String {
+        if let t = response?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return t
+        }
+        return request.displayTitle
+    }
+
+    private var effectiveKind: FilePreviewKind {
+        response?.kind ?? FileLinkParser.inferredKind(forPath: effectivePath)
+    }
+
+    private var localDiskFileExists: Bool {
+        store.isLocalLoopbackSession && FileManager.default.fileExists(atPath: effectivePath)
+    }
+
+    private var safeLocalPreviewFileURL: URL? {
+        guard localDiskFileExists else { return nil }
+        return MacFilePreviewSafety.safeLocalPreviewFileURL(forPath: effectivePath)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            viewerHeader
+
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 1)
+
+            if let blockedNavigationNote {
+                HStack(spacing: 6) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.accent)
+                    Text(blockedNavigationNote)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Dismiss") {
+                        self.blockedNavigationNote = nil
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.inkTertiary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
+                .background(palette.surfaceElevated)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                }
+            }
+
+            contentBody
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.canvas)
+        }
+        .background(palette.canvas)
+        .task(id: "\(request.id.uuidString):\(reloadToken)") {
+            await loadPreview()
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            let action = store.openFileLink(url)
+            switch action {
+            case .openFilePreview:
+                return .handled
+            case .openExternalInBrowser(let extURL):
+                NSWorkspace.shared.open(extURL)
+                return .handled
+            case .unsupported:
+                return .discarded
+            }
+        })
+    }
+
+    // MARK: - Compact Viewer Header
+
+    private var viewerHeader: some View {
+        HStack(spacing: 7) {
+            // Back / Forward History
+            HStack(spacing: 2) {
+                iconButton(
+                    icon: "chevron.left",
+                    help: "Back",
+                    isDisabled: !store.canGoBackInFilePreview
+                ) {
+                    store.goBackInFilePreview()
+                }
+                iconButton(
+                    icon: "chevron.right",
+                    help: "Forward",
+                    isDisabled: !store.canGoForwardInFilePreview
+                ) {
+                    store.goForwardInFilePreview()
+                }
+            }
+
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(width: 1, height: 16)
+
+            // Title + Kind Pill + Full-Path Tooltip
+            HStack(spacing: 6) {
+                Image(systemName: iconForKind(effectiveKind))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+
+                Text(effectiveTitle)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Text(effectiveKind.rawValue.uppercased())
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.inkSecondary)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
+                    .background(palette.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+
+                if let frag = request.fragment, !frag.isEmpty {
+                    Text("#\(frag)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.accent)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(palette.accent.opacity(0.14), in: Capsule())
+                }
+            }
+            .help(effectivePath)
+
+            Spacer(minLength: 6)
+
+            // Action Controls
+            HStack(spacing: 5) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isFullWidth.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isFullWidth ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(isFullWidth ? "Split View" : "Full Width")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(isFullWidth ? palette.inkPrimary : palette.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        isFullWidth ? palette.accent.opacity(0.16) : palette.surfaceElevated,
+                        in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .strokeBorder(isFullWidth ? palette.accent.opacity(0.45) : palette.hairline, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(MacScalePressButtonStyle())
+                .help(isFullWidth ? "Return to 50/50 split view" : "Expand viewer to full width")
+
+                iconButton(icon: "arrow.clockwise", help: "Reload preview", isDisabled: isLoading) {
+                    reloadToken &+= 1
+                }
+
+                if let copyable = textContent ?? response?.content, !copyable.isEmpty {
+                    iconButton(icon: "doc.on.clipboard", help: "Copy text") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(copyable, forType: .string)
+                        store.showToast("Copied text")
+                    }
+                }
+
+                iconButton(icon: "doc.on.doc", help: "Copy file path") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(effectivePath, forType: .string)
+                    store.showToast("Copied path")
+                }
+
+                // Only offer local Finder/app actions on direct Mac mini loopback (never broken local open on remote MacBook)
+                if localDiskFileExists {
+                    iconButton(icon: "folder", help: "Reveal in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: effectivePath)])
+                    }
+                }
+
+                if let safeURL = safeLocalPreviewFileURL {
+                    iconButton(
+                        icon: effectiveKind == .html ? "safari" : "arrow.up.forward.app",
+                        help: effectiveKind == .html ? "Open in Browser" : "Open in Default App"
+                    ) {
+                        NSWorkspace.shared.open(safeURL)
+                    }
+                }
+
+                iconButton(icon: "xmark", help: "Close viewer") {
+                    onClose()
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(palette.surface)
+    }
+
+    private func iconButton(
+        icon: String,
+        help: String,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isDisabled ? palette.inkTertiary.opacity(0.45) : palette.inkSecondary)
+                .frame(width: 25, height: 24)
+                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(MacScalePressButtonStyle())
+        .disabled(isDisabled)
+        .help(help)
+    }
+
+    // MARK: - Content Body
+
+    @ViewBuilder
+    private var contentBody: some View {
+        if isLoading {
+            VStack(spacing: 10) {
+                ProgressView()
+                Text("Opening \(request.displayTitle)...")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isLocked {
+            VStack(spacing: 12) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(palette.inkSecondary)
+                Text("Sealed on local Mac")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Text(errorMessage ?? "This file is sealed on the local Mac and cannot be previewed remotely.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let errorMessage {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 26))
+                    .foregroundStyle(palette.waiting)
+                Text(errorMessage)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 400)
+                HStack(spacing: 8) {
+                    Button("Retry") {
+                        reloadToken &+= 1
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 6.5)
+                    .background(palette.surfaceElevated, in: Capsule())
+                    .buttonStyle(MacScalePressButtonStyle())
+
+                    if localDiskFileExists {
+                        Button("Reveal in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: effectivePath)])
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6.5)
+                        .background(palette.surfaceElevated, in: Capsule())
+                        .buttonStyle(MacScalePressButtonStyle())
+                    }
+
+                    if let safeURL = safeLocalPreviewFileURL {
+                        Button(effectiveKind == .html ? "Open in Browser" : "Open in Default App") {
+                            NSWorkspace.shared.open(safeURL)
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6.5)
+                        .background(palette.accent, in: Capsule())
+                        .buttonStyle(MacScalePressButtonStyle())
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            switch effectiveKind {
+            case .html:
+                if let webRequest, let allowedOrigin, let allowedPathPrefix {
+                    MacServerFileWebView(
+                        request: webRequest,
+                        allowedOrigin: allowedOrigin,
+                        allowedPathPrefix: allowedPathPrefix,
+                        currentFilePath: effectivePath,
+                        reloadToken: reloadToken,
+                        onOpenLocalFile: { fileURL in
+                            _ = store.openFileLink(fileURL)
+                        },
+                        onOpenExternal: { extURL in
+                            NSWorkspace.shared.open(extURL)
+                        },
+                        onBlockedNavigation: { blocked in
+                            blockedNavigationNote = "Blocked navigation: \(blocked)"
+                        }
+                    )
+                } else if let rawHTML = textContent ?? response?.content {
+                    MacSandboxedArtifactWebView(
+                        rawHTML: rawHTML,
+                        onBlockedNavigation: { blocked in
+                            blockedNavigationNote = "Blocked external navigation: \(blocked)"
+                        }
+                    )
+                } else {
+                    ContentUnavailableView("HTML Preview Unavailable", systemImage: "globe")
+                }
+
+            case .markdown:
+                ScrollView {
+                    MacRichMarkdownView(text: textContent ?? response?.content ?? "")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(22)
+                }
+
+            case .image:
+                MacZoomableImageDataView(data: fetchedData)
+
+            case .pdf:
+                if let fetchedData, let document = PDFDocument(data: fetchedData) {
+                    MacPDFKitView(document: document)
+                } else if let webRequest, let allowedOrigin, let allowedPathPrefix {
+                    MacServerFileWebView(
+                        request: webRequest,
+                        allowedOrigin: allowedOrigin,
+                        allowedPathPrefix: allowedPathPrefix,
+                        currentFilePath: effectivePath,
+                        reloadToken: reloadToken,
+                        onOpenLocalFile: { fileURL in
+                            _ = store.openFileLink(fileURL)
+                        },
+                        onOpenExternal: { extURL in
+                            NSWorkspace.shared.open(extURL)
+                        },
+                        onBlockedNavigation: { blocked in
+                            blockedNavigationNote = "Blocked navigation: \(blocked)"
+                        }
+                    )
+                } else {
+                    ContentUnavailableView("PDF Unavailable", systemImage: "doc.richtext")
+                }
+
+            case .text:
+                ScrollView([.vertical, .horizontal]) {
+                    Text(textContent ?? response?.content ?? "")
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(palette.inkPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
+                }
+            }
+        }
+    }
+
+    // MARK: - Loading via Desk v2 `/api/files/resolve`
+
+    private func loadPreview() async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        isLoading = true
+        isLocked = false
+        errorMessage = nil
+        blockedNavigationNote = nil
+        response = nil
+        webRequest = nil
+        fetchedData = nil
+        textContent = nil
+
+        do {
+            let res = try await store.resolveFilePreview(path: request.path)
+            guard gen == loadGeneration else { return }
+            response = res
+
+            if res.locked == true {
+                isLocked = true
+                errorMessage = res.error ?? "This file is sealed on the local Mac."
+                isLoading = false
+                return
+            }
+
+            guard res.ok else {
+                errorMessage = res.error ?? "Could not resolve file preview."
+                isLoading = false
+                return
+            }
+
+            let maxInAppBytes = 32 * 1024 * 1024
+            let kind = res.kind ?? FileLinkParser.inferredKind(forPath: res.path ?? request.path)
+            if (kind == .image || kind == .pdf || ((kind == .markdown || kind == .text) && res.content == nil)),
+               let sizeBytes = res.sizeBytes, sizeBytes > maxInAppBytes
+            {
+                errorMessage = "File is too large for in-app preview (\(formatBytes(sizeBytes)) > 32 MB)."
+                isLoading = false
+                return
+            }
+
+            let baseURL = await store.currentServerBaseURL()
+            guard gen == loadGeneration else { return }
+
+            switch kind {
+            case .html:
+                if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
+                    let req = try await store.makeFileViewURLRequest(viewUrl: viewUrl, fragment: request.fragment)
+                    guard gen == loadGeneration else { return }
+                    if let fullURL = req.url, let prefix = FilePreviewNavigationPolicy.tokenPathPrefix(for: fullURL) {
+                        webRequest = req
+                        allowedOrigin = baseURL
+                        allowedPathPrefix = prefix
+                    } else {
+                        textContent = res.content
+                    }
+                } else {
+                    textContent = res.content
+                }
+
+            case .markdown, .text:
+                if let inline = res.content {
+                    textContent = inline
+                } else if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
+                    let (data, _) = try await store.fetchFileViewData(viewUrl: viewUrl)
+                    guard gen == loadGeneration else { return }
+                    textContent = String(decoding: data, as: UTF8.self)
+                } else {
+                    textContent = ""
+                }
+
+            case .image, .pdf:
+                if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
+                    let (data, _) = try await store.fetchFileViewData(viewUrl: viewUrl)
+                    guard gen == loadGeneration else { return }
+                    fetchedData = data
+                } else {
+                    errorMessage = "Preview URL missing for \(kind.rawValue) file."
+                }
+            }
+            isLoading = false
+        } catch {
+            guard gen == loadGeneration else { return }
+            if case DeskAPIError.forbidden(let msg) = error {
+                isLocked = true
+                errorMessage = msg
+            } else {
+                errorMessage = error.localizedDescription
+            }
+            isLoading = false
+        }
+    }
+
+    private func iconForKind(_ kind: FilePreviewKind) -> String {
+        switch kind {
+        case .html: return "globe"
+        case .markdown: return "doc.richtext"
+        case .image: return "photo"
+        case .pdf: return "doc.text.fill"
+        case .text: return "doc.plaintext"
+        }
+    }
+
+    private func formatBytes(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
+        return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+    }
+}
+
+/// Draggable 6pt split divider with subtle 1pt hairline, `resizeLeftRight` hover cursor, and double-click 50/50 reset.
+struct MacSplitResizeDivider: View {
+    let totalWidth: CGFloat
+    let minLeftWidth: CGFloat
+    let minRightWidth: CGFloat
+    @Binding var splitFraction: CGFloat
+
+    @Environment(\.deskPalette) private var palette
+    @State private var isHovering = false
+    @State private var isDragging = false
+    @State private var hasPushedCursor = false
+
+    static let hitWidth: CGFloat = 6
+
+    private func syncResizeCursor() {
+        let shouldShow = isHovering || isDragging
+        if shouldShow && !hasPushedCursor {
+            hasPushedCursor = true
+            NSCursor.resizeLeftRight.push()
+        } else if !shouldShow && hasPushedCursor {
+            hasPushedCursor = false
+            NSCursor.pop()
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill((isHovering || isDragging) ? palette.accent.opacity(0.65) : palette.hairline)
+                .frame(width: (isHovering || isDragging) ? 2 : 1)
+        }
+        .frame(width: Self.hitWidth)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            syncResizeCursor()
+        }
+        .onDisappear {
+            isHovering = false
+            isDragging = false
+            syncResizeCursor()
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("macSplitContainer"))
+                .onChanged { value in
+                    if !isDragging {
+                        isDragging = true
+                        syncResizeCursor()
+                    }
+                    let usable = max(1, totalWidth - Self.hitWidth)
+                    let clampedLeft = min(max(minLeftWidth, value.location.x), max(minLeftWidth, usable - minRightWidth))
+                    splitFraction = clampedLeft / usable
+                }
+                .onEnded { _ in
+                    isDragging = false
+                    syncResizeCursor()
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                splitFraction = 0.5
+            }
+        }
+        .help("Drag to resize split pane (double-click to reset 50/50)")
+    }
+}

@@ -1,0 +1,916 @@
+import DeskCore
+import SwiftUI
+
+struct MainWorkspaceView: View {
+    @Bindable var store: DeskStore
+    let notificationManager: DeskNotificationManager
+    @Environment(\.deskPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // Left slide-out navigation shelf state
+    @State private var isShelfOpen = false
+    @State private var shelfSection: NavigationShelfSection = .spaces
+    @GestureState private var edgeOpenDragX: CGFloat = 0
+    @GestureState private var shelfCloseDragX: CGFloat = 0
+
+    // Action & document sheets
+    @State private var showSettings = false
+    @State private var showBookmarks = false
+    @State private var showCreateSpace = false
+    @State private var renameTargetSpace: Space?
+    @State private var rolloverConfirmSpace: Space?
+    @State private var closeConfirmSpace: Space?
+    @State private var forceCloseConfirmSpace: Space?
+    @State private var selectedArtifact: ArtifactPreview?
+    @State private var selectedRoadmapTarget: LinearRoadmapInspectTarget?
+    @State private var lastFilePreviewRequest: FilePreviewSheetRequest?
+    @State private var pulseUrgentBadge = false
+
+    private var openDecisionCount: Int { store.openDecisions.count }
+    private var waitingPermissionCount: Int { store.visiblePermissions.count }
+    private var needsApprovalCount: Int { store.unifiedQueueNeedsApprovalCount }
+    private var queueBadgeCount: Int { store.unifiedQueueBadgeCount }
+    private var hasBlockedSpace: Bool {
+        store.snapshot.spaces.contains { $0.status == .blocked || $0.blockedCount > 0 }
+    }
+    private var shelfAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.28, bounce: 0.0)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let drawerWidth = min(320, max(276, geo.size.width * 0.84))
+            let closedOffset = -(drawerWidth + 2)
+            let activeDragX: CGFloat = isShelfOpen ? shelfCloseDragX : edgeOpenDragX
+            let isDragging = edgeOpenDragX != 0 || shelfCloseDragX != 0
+            let baseOffset: CGFloat = isShelfOpen ? 0 : closedOffset
+            let clampedOffset = min(0, max(closedOffset, baseOffset + activeDragX))
+            let openProgress = drawerWidth > 0 ? max(0, min(1, (clampedOffset - closedOffset) / -closedOffset)) : 0
+
+            ZStack(alignment: .leading) {
+                // Main Ultra-Minimalist Workspace Surface
+                VStack(spacing: 0) {
+                    headerBar
+                    tabControlStrip
+
+                    if store.showSessionMetadataStrip, let space = store.currentSpace {
+                        let metadata = SessionMetadataFormatter.format(
+                            space: space,
+                            pane: store.currentPane,
+                            isLocked: false
+                        )
+                        if !metadata.isEmpty {
+                            SessionMetadataStripView(summary: metadata)
+                        }
+                    }
+
+                    if !store.crossSpaceBlockers.isEmpty {
+                        CrossSpaceBlockerBanner(store: store)
+                    }
+
+                    if store.isRollingOver {
+                        rolloverProgressBanner(label: store.rollingOverSpaceLabel ?? store.currentSpace?.label ?? "Lead")
+                    } else if let space = store.currentSpace,
+                              space.canRollOver,
+                              let candidate = store.rolloverCandidate(for: space)
+                    {
+                        rolloverCandidateBanner(space: space, candidate: candidate)
+                    }
+                    if !store.isConnected, let err = store.connectionError {
+                        offlineBanner(message: err)
+                    }
+
+                    // Keep FeedTabView mounted across Feed <-> Terminal <-> Files switches so
+                    // exact scroll offset, draft text, and expanded activity runs are preserved.
+                    ZStack {
+                        FeedTabView(
+                            store: store,
+                            isActive: store.selectedTab == .feed,
+                            onOpenArtifact: { selectedArtifact = $0 },
+                            onOpenDecisions: { openShelf(to: .queue) }
+                        )
+                        .opacity(store.selectedTab == .feed ? 1 : 0)
+                        .allowsHitTesting(store.selectedTab == .feed)
+                        .disabled(store.selectedTab != .feed)
+                        .accessibilityHidden(store.selectedTab != .feed)
+                        .zIndex(store.selectedTab == .feed ? 1 : 0)
+
+                        if store.selectedTab == .terminal {
+                            TerminalTabView(store: store)
+                                .zIndex(2)
+                        }
+
+                        if store.selectedTab == .files {
+                            FilesTabView(
+                                store: store,
+                                onOpenArtifact: { selectedArtifact = $0 }
+                            )
+                            .zIndex(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        // On Feed, VoiceDockView docks directly above the compact text/paste composer
+                        // so typing, pasting, and keyboard avoidance work seamlessly during Live Voice.
+                        // On Terminal and Files, keep the floating bottom Live Voice bar here.
+                        if store.selectedTab != .feed {
+                            VoiceDockView(store: store, presentation: .floating)
+                        }
+                    }
+                }
+                .background(palette.canvas)
+                .simultaneousGesture(edgeOpenDragGesture(drawerWidth: drawerWidth))
+
+                // Dimmed Scrim behind Open Shelf (smoothly fades in and out in lockstep with shelf)
+                Color.black
+                    .opacity((palette.isDark ? 0.56 : 0.32) * openProgress)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(isShelfOpen || isDragging)
+                    .onTapGesture {
+                        closeShelf()
+                    }
+                    .gesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
+                    .animation(isDragging ? nil : shelfAnimation, value: openProgress)
+                    .zIndex(10)
+
+                // Classic Left Slide-Out Navigation Shelf
+                NavigationShelfView(
+                    store: store,
+                    selectedSection: $shelfSection,
+                    onDismiss: { closeShelf() },
+                    onSelectSpace: { space in
+                        store.selectSpace(space)
+                        store.selectedTab = .feed
+                        closeShelf()
+                    },
+                    onCreateSpace: { showCreateSpace = true },
+                    onRenameSpace: { space in renameTargetSpace = space },
+                    onCloseSpace: { space in closeConfirmSpace = space },
+                    onRollover: { space in
+                        closeShelf()
+                        rolloverConfirmSpace = space
+                    },
+                    onOpenBookmarks: { showBookmarks = true },
+                    onOpenSettings: { showSettings = true },
+                    onInspectRoadmap: { target in selectedRoadmapTarget = target }
+                )
+                .frame(width: drawerWidth)
+                .offset(x: reduceMotion ? 0 : clampedOffset)
+                .opacity(reduceMotion ? openProgress : 1)
+                .shadow(
+                    color: Color.black.opacity((palette.isDark ? 0.50 : 0.18) * openProgress),
+                    radius: 22,
+                    x: 8,
+                    y: 0
+                )
+                .animation(isDragging ? nil : shelfAnimation, value: clampedOffset)
+                .animation(isDragging ? nil : shelfAnimation, value: openProgress)
+                .allowsHitTesting(isShelfOpen || isDragging)
+                .accessibilityHidden(!isShelfOpen)
+                .simultaneousGesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
+                .zIndex(20)
+            }
+        }
+        .onChange(of: store.selectedTab) { _, nextTab in
+            if nextTab != .feed {
+                dismissKeyboard()
+            }
+        }
+        .onChange(of: store.voice.errorMessage) { _, nextError in
+            if let nextError, !nextError.isEmpty, !store.voice.busyTakeoverPending {
+                store.showToast(nextError, isError: true)
+            }
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsSheet(store: store, notificationManager: notificationManager)
+        }
+        .sheet(isPresented: $showBookmarks) {
+            BookmarksSheet(store: store)
+        }
+        .sheet(isPresented: $showCreateSpace) {
+            CreateSpaceSheet(store: store)
+        }
+        .sheet(item: $renameTargetSpace) { space in
+            RenameSpaceSheet(store: store, space: space)
+        }
+        .sheet(item: $selectedArtifact) { artifact in
+            ArtifactViewerSheet(store: store, artifact: artifact)
+        }
+        .onChange(of: store.activeFilePreviewRequest) { _, next in
+            if let next {
+                lastFilePreviewRequest = next
+            }
+        }
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { store.activeFilePreviewRequest != nil },
+                set: { if !$0 { store.closeFilePreview() } }
+            )
+        ) {
+            if let previewReq = store.activeFilePreviewRequest ?? lastFilePreviewRequest {
+                FilePreviewSheet(store: store, request: previewReq)
+            }
+        }
+        .sheet(item: $selectedRoadmapTarget) { target in
+            RoadmapDetailSheet(
+                store: store,
+                target: target,
+                snapshot: store.linearRoadmap,
+                onSelectTarget: { nextTarget in
+                    selectedRoadmapTarget = nextTarget
+                }
+            )
+        }
+        .alert(
+            "Roll over \(rolloverConfirmSpace?.label ?? "")?",
+            isPresented: Binding(
+                get: { rolloverConfirmSpace != nil },
+                set: { if !$0 { rolloverConfirmSpace = nil } }
+            )
+        ) {
+            Button("Roll Over") {
+                guard let target = rolloverConfirmSpace else { return }
+                rolloverConfirmSpace = nil
+                DeskHaptics.medium()
+                Task {
+                    let ok = await store.triggerRollover(space: target)
+                    if ok {
+                        DeskHaptics.success()
+                    } else {
+                        DeskHaptics.warning()
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { rolloverConfirmSpace = nil }
+        } message: {
+            Text("Starts a fresh lead session with handover state and closes the old tab.")
+        }
+        .confirmationDialog(
+            "Close Space \(closeConfirmSpace?.label ?? "")?",
+            isPresented: Binding(
+                get: { closeConfirmSpace != nil },
+                set: { if !$0 { closeConfirmSpace = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Close Space", role: .destructive) {
+                guard let target = closeConfirmSpace else { return }
+                closeConfirmSpace = nil
+                Task {
+                    let result = await store.closeSpace(target, force: false)
+                    if result.needsForceConfirm {
+                        forceCloseConfirmSpace = target
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { closeConfirmSpace = nil }
+        } message: {
+            Text("This closes the Herdr workspace on your Mac. ATHENA and DESK are protected.")
+        }
+        .alert(
+            "Active Working Pane",
+            isPresented: Binding(
+                get: { forceCloseConfirmSpace != nil },
+                set: { if !$0 { forceCloseConfirmSpace = nil } }
+            )
+        ) {
+            Button("Force Close", role: .destructive) {
+                guard let target = forceCloseConfirmSpace else { return }
+                forceCloseConfirmSpace = nil
+                Task { _ = await store.closeSpace(target, force: true) }
+            }
+            Button("Keep Running", role: .cancel) { forceCloseConfirmSpace = nil }
+        } message: {
+            Text("\(forceCloseConfirmSpace?.label ?? "This Space") has an active working pane. Force close it anyway?")
+        }
+    }
+
+    // MARK: - Shelf Helpers
+
+    private func openShelf(to section: NavigationShelfSection = .spaces) {
+        dismissKeyboard()
+        DeskHaptics.light()
+        shelfSection = section
+        withAnimation(shelfAnimation) {
+            isShelfOpen = true
+        }
+    }
+
+    private func closeShelf() {
+        DeskHaptics.light()
+        withAnimation(shelfAnimation) {
+            isShelfOpen = false
+        }
+    }
+
+    private func edgeOpenDragGesture(drawerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .updating($edgeOpenDragX) { value, state, _ in
+                guard !isShelfOpen, value.startLocation.x < 28 else {
+                    state = 0
+                    return
+                }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx > 0, abs(dx) > abs(dy) * 1.25 else {
+                    state = 0
+                    return
+                }
+                state = min(drawerWidth, dx)
+            }
+            .onChanged { value in
+                guard !isShelfOpen, value.startLocation.x < 28 else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if dx > 12, abs(dx) > abs(dy) * 1.25 {
+                    dismissKeyboard()
+                }
+            }
+            .onEnded { value in
+                guard !isShelfOpen, value.startLocation.x < 28 else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx > 0, abs(dx) > abs(dy) * 1.25 else { return }
+                let predicted = value.predictedEndTranslation.width
+                let shouldOpen = dx > drawerWidth * 0.30 || predicted > drawerWidth * 0.45
+                if shouldOpen {
+                    DeskHaptics.light()
+                    withAnimation(shelfAnimation) {
+                        isShelfOpen = true
+                    }
+                }
+            }
+    }
+
+    private func shelfCloseDragGesture(drawerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .updating($shelfCloseDragX) { value, state, _ in
+                guard isShelfOpen else {
+                    state = 0
+                    return
+                }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx < 0, abs(dx) > abs(dy) * 1.25 else {
+                    state = 0
+                    return
+                }
+                state = max(-drawerWidth, dx)
+            }
+            .onEnded { value in
+                guard isShelfOpen else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx < 0, abs(dx) > abs(dy) * 1.25 else { return }
+                let predicted = value.predictedEndTranslation.width
+                let shouldClose = dx < -drawerWidth * 0.30 || predicted < -drawerWidth * 0.45
+                if shouldClose {
+                    withAnimation(shelfAnimation) {
+                        isShelfOpen = false
+                    }
+                }
+            }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+    }
+
+    // MARK: - Minimalist Header Bar
+
+    private var headerBar: some View {
+        let currentSpace = store.currentSpace
+        let isWorking = currentSpace?.isActivelyWorking == true
+        let hasSpaceMenu = (currentSpace?.canRollOver == true) || (currentSpace != nil && currentSpace?.isProtectedSystemSpace == false) || !store.visibleBookmarks.isEmpty
+        let rightReserve: CGFloat = hasSpaceMenu ? 52 : 24
+        let waitingSpaces = store.waitingSpaces
+        let waitingCount = waitingSpaces.count
+        let nextWaiting = SpaceAttentionEvaluator.nextWaitingSpace(from: waitingSpaces, excluding: store.selectedSpaceKey)
+
+        return ZStack {
+            // Centered Space Title + Live Status Dot (optically centered regardless of side controls)
+            Button {
+                openShelf(to: .spaces)
+            } label: {
+                VStack(spacing: 1.5) {
+                    HStack(spacing: 7) {
+                        ZStack {
+                            if isWorking && !reduceMotion {
+                                Circle()
+                                    .fill(palette.working.opacity(pulseUrgentBadge ? 0.34 : 0.12))
+                                    .frame(width: 15, height: 15)
+                            }
+                            Circle()
+                                .fill(palette.color(for: currentSpace?.status ?? .idle))
+                                .frame(width: 8, height: 8)
+                        }
+                        .frame(width: 12, height: 12)
+
+                        Text(currentSpace?.label ?? "ATHENA")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                            .lineLimit(1)
+
+                        if currentSpace?.isPrivateLocal == true {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.inkTertiary)
+                        }
+                        if store.voice.isOpen && store.voice.targetSpaceKey == currentSpace?.spaceKey {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(palette.voiceActive)
+                        }
+                    }
+
+                    if isWorking {
+                        Text("Working...")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.working)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, max(waitingCount > 0 ? 114 : 56, rightReserve))
+            .accessibilityLabel("Current Space \(currentSpace?.label ?? "ATHENA")\(isWorking ? ", actively working" : ""), open navigation shelf")
+
+            HStack(spacing: 6) {
+                // Top-Left Shelf Trigger Button with Unobtrusive Badge
+                Button {
+                    openShelf(to: .spaces)
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(palette.surfaceElevated, in: Circle())
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+
+                        if queueBadgeCount > 0 {
+                            let isPermOnly = waitingPermissionCount > 0 && openDecisionCount == 0
+                            let isUrgent = needsApprovalCount > 0
+                            Text("\(queueBadgeCount)")
+                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(isPermOnly ? .white : .black)
+                                .padding(.horizontal, 5)
+                                .frame(minWidth: 17, minHeight: 17)
+                                .background(isPermOnly ? palette.blocked : palette.accent, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.canvas, lineWidth: 1.5))
+                                .scaleEffect(!reduceMotion && isUrgent && pulseUrgentBadge ? 1.08 : 1.0)
+                                .offset(x: 4, y: -3)
+                        } else if hasBlockedSpace {
+                            Circle()
+                                .fill(palette.blocked)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().strokeBorder(palette.canvas, lineWidth: 1.5))
+                                .scaleEffect(!reduceMotion && pulseUrgentBadge ? 1.15 : 1.0)
+                                .offset(x: 1, y: -1)
+                        }
+                    }
+                    .frame(width: 40, height: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(ScalePressButtonStyle())
+                .onAppear {
+                    guard !reduceMotion else { return }
+                    withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                        pulseUrgentBadge = true
+                    }
+                }
+                .accessibilityLabel(shelfButtonAccessibilityLabel)
+
+                if let nextWaiting, waitingCount >= 1 {
+                    let isBlockedNext = nextWaiting.kind == .blocked
+                    Button {
+                        DeskHaptics.light()
+                        store.jumpToNextWaitingSpace()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(isBlockedNext ? palette.blocked : palette.working)
+                                .frame(width: 6, height: 6)
+                            Text(waitingCount > 1 ? "Next \(waitingCount)" : "Next")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(palette.inkPrimary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                        .background(
+                            (isBlockedNext ? palette.blocked : palette.working).opacity(0.14),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                (isBlockedNext ? palette.blocked : palette.working).opacity(0.45),
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                    .accessibilityLabel("Jump to next waiting Space: \(nextWaiting.space.label)")
+                }
+
+                Spacer()
+
+                if let space = currentSpace, hasSpaceMenu {
+                    Menu {
+                        Button {
+                            DeskHaptics.light()
+                            showBookmarks = true
+                        } label: {
+                            Label(
+                                store.visibleBookmarks.isEmpty
+                                    ? "Bookmarks"
+                                    : "Bookmarks (\(store.visibleBookmarks.count))",
+                                systemImage: "bookmark"
+                            )
+                        }
+                        if space.canRollOver {
+                            Button {
+                                DeskHaptics.light()
+                                rolloverConfirmSpace = space
+                            } label: {
+                                Label("Roll Over Lead", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .disabled(store.isRollingOver)
+                        }
+                        if !space.isProtectedSystemSpace {
+                            Button {
+                                DeskHaptics.light()
+                                renameTargetSpace = space
+                            } label: {
+                                Label("Rename Space", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                DeskHaptics.light()
+                                closeConfirmSpace = space
+                            } label: {
+                                Label("Close Space", systemImage: "xmark.circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                            .frame(width: 34, height: 34)
+                            .background(palette.surfaceElevated, in: Circle())
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+                    }
+                    .accessibilityLabel("Session actions for \(space.label)")
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(palette.canvas)
+    }
+
+    private var shelfButtonAccessibilityLabel: String {
+        if openDecisionCount > 0 && waitingPermissionCount > 0 {
+            return "Open navigation shelf, \(openDecisionCount) decisions and \(waitingPermissionCount) permissions waiting"
+        }
+        if openDecisionCount > 0 {
+            return "Open navigation shelf, \(openDecisionCount) decisions waiting"
+        }
+        if waitingPermissionCount > 0 {
+            return "Open navigation shelf, \(waitingPermissionCount) permissions waiting"
+        }
+        if queueBadgeCount > 0 {
+            return "Open navigation shelf, \(queueBadgeCount) items in Queue"
+        }
+        if hasBlockedSpace {
+            return "Open navigation shelf, blocked Space waiting"
+        }
+        return "Open navigation shelf"
+    }
+
+    // MARK: - Airy Segmented Switcher (Feed | Terminal | Files)
+
+    private var tabControlStrip: some View {
+        VStack(spacing: 7) {
+            HStack(spacing: 3) {
+                ForEach(SpaceTab.allCases) { tab in
+                    let selected = store.selectedTab == tab
+                    Button {
+                        store.selectedTab = tab
+                        DeskHaptics.light()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(tab.rawValue)
+                                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                            if tab == .files, let count = store.currentSpace?.artifacts.count, count > 0 {
+                                Text("\(count)")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(selected ? palette.accent : palette.inkTertiary)
+                            }
+                        }
+                        .foregroundStyle(selected ? palette.inkPrimary : palette.inkSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            selected ? palette.surfaceElevated : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(selected ? palette.hairlineStrong : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(palette.hairline, lineWidth: 1)
+            )
+
+            // Only show pane-switcher chips when the active Space actually has multiple panes
+            if let space = store.currentSpace, space.panes.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(space.panes) { pane in
+                            let isSel = store.currentPane?.paneId == pane.paneId
+                            Button {
+                                DeskHaptics.light()
+                                store.selectPane(pane)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(palette.color(for: pane.status))
+                                        .frame(width: 6, height: 6)
+                                    Text(pane.title.isEmpty ? pane.paneId : pane.title)
+                                        .font(.system(size: 11, weight: isSel ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(isSel ? palette.inkPrimary : palette.inkSecondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isSel ? palette.surfaceElevated : palette.surface,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        isSel ? palette.accent.opacity(0.5) : palette.hairline,
+                                        lineWidth: 1
+                                    )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+    }
+
+    // MARK: - Conditional Banners
+
+    private func rolloverCandidateBanner(space: Space, candidate: RolloverCandidate) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(palette.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Lead ready for refresh")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Text(candidate.reason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                DeskHaptics.light()
+                rolloverConfirmSpace = space
+            } label: {
+                Text("Roll Over")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(palette.accent, in: Capsule())
+            }
+            .buttonStyle(ScalePressButtonStyle())
+            .disabled(store.isRollingOver)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(palette.accent.opacity(0.11))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.accent.opacity(0.28)).frame(height: 1)
+        }
+    }
+
+    private func rolloverProgressBanner(label: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(palette.accent)
+            Text("Rolling over \(label)...")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+            Spacer()
+            Text("Starting fresh lead")
+                .font(.system(size: 11))
+                .foregroundStyle(palette.inkSecondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(palette.accent.opacity(0.12))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.accent.opacity(0.30)).frame(height: 1)
+        }
+    }
+
+    private func offlineBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.blocked)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+            Spacer()
+            Button("Retry") {
+                Task { await store.refreshNow() }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(palette.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(palette.blocked.opacity(0.14))
+    }
+}
+
+private struct SessionMetadataStripView: View {
+    let summary: SessionMetadataSummary
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if let headline = summary.primaryModelHeadline {
+                    HStack(spacing: 4) {
+                        if summary.showsDistinctAgentBadge, let agent = summary.agentLabel {
+                            Text(agent)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.inkTertiary)
+                            Text("·")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(palette.inkTertiary.opacity(0.7))
+                        }
+                        Text(headline)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.inkPrimary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(palette.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+                }
+
+                if let ctxLabel = summary.contextLabel {
+                    let fg = contextForegroundColor
+                    HStack(spacing: 4) {
+                        if summary.contextSeverity != .normal {
+                            Circle()
+                                .fill(fg)
+                                .frame(width: 5.5, height: 5.5)
+                        } else {
+                            Image(systemName: "gauge.medium")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(palette.inkTertiary)
+                        }
+                        Text(ctxLabel)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(fg)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(contextBackgroundColor, in: Capsule())
+                    .overlay(Capsule().strokeBorder(contextBorderColor, lineWidth: 1))
+                }
+
+                if let offload = summary.activeOffload {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.horizontal.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(offload)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.voiceActive)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(palette.voiceActive.opacity(0.13), in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.voiceActive.opacity(0.32), lineWidth: 1))
+                }
+
+                if let branch = summary.gitBranch {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.inkTertiary)
+                        Text(branch)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(palette.surfaceMuted.opacity(0.75), in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+                }
+
+                if let folder = summary.folderName {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(palette.inkTertiary)
+                        Text(folder)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(palette.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+                }
+
+                if let quota = summary.quotaLabel {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(palette.inkTertiary)
+                        Text(quota)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(palette.inkTertiary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(palette.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
+        .background(palette.surface.opacity(0.55))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var contextForegroundColor: Color {
+        switch summary.contextSeverity {
+        case .normal: return palette.inkSecondary
+        case .warning: return palette.waiting
+        case .critical: return palette.blocked
+        }
+    }
+
+    private var contextBackgroundColor: Color {
+        switch summary.contextSeverity {
+        case .normal: return palette.surfaceElevated
+        case .warning: return palette.waiting.opacity(0.14)
+        case .critical: return palette.blocked.opacity(0.15)
+        }
+    }
+
+    private var contextBorderColor: Color {
+        switch summary.contextSeverity {
+        case .normal: return palette.hairline
+        case .warning: return palette.waiting.opacity(0.38)
+        case .critical: return palette.blocked.opacity(0.42)
+        }
+    }
+}

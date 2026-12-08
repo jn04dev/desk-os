@@ -1,0 +1,13 @@
+Config/Local.xcconfig
+Config/LocalMac.xcconfig
+.build/
+.swiftpm/
+DerivedData/
+build/
+xcuserdata/
+*.ipa
+*.dmg
+.DS_Store
+__pycache__/
+.mini-run/
+.env*

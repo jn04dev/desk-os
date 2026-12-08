@@ -1,0 +1,107 @@
+import DeskCore
+import SwiftUI
+
+struct MacRootView: View {
+    @Bindable var store: DeskStore
+    @Bindable var router: DeskMacRouter
+    @Bindable var updater: MacUpdateManager
+    let notificationManager: MacNotificationManager
+
+    private var palette: DeskPalette {
+        DeskPalette.forAppearance(store.appearance)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            palette.canvas.ignoresSafeArea()
+
+            if store.isPaired {
+                MacWorkspaceView(
+                    store: store,
+                    router: router,
+                    updater: updater,
+                    notificationManager: notificationManager
+                )
+            } else {
+                MacPairingView(store: store)
+            }
+
+            if router.showQuickJump && store.isPaired {
+                MacQuickJumpOverlay(store: store, router: router)
+                    .transition(.opacity)
+                    .zIndex(90)
+            }
+
+            if let toast = store.toast {
+                MacToastBanner(toast: toast)
+                    .padding(.top, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(100)
+            }
+        }
+        .frame(minWidth: 820, minHeight: 540)
+        .environment(\.deskPalette, palette)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .animation(.easeOut(duration: 0.16), value: store.toast?.id)
+        .animation(.easeOut(duration: 0.14), value: router.showQuickJump)
+        .task {
+            await notificationManager.refreshStatus()
+            await store.bootstrap()
+            router.syncSelectionFromStore(store)
+            if store.isPaired {
+                Task { await notificationManager.requestAuthorizationIfNotDetermined() }
+                if store.isConnected {
+                    updater.scheduleStartupCheckIfNeeded()
+                }
+            }
+        }
+        .onChange(of: store.snapshot.spaces.map(\.spaceKey)) { _, _ in
+            router.syncSelectionFromStore(store)
+        }
+        .onChange(of: store.isConnected) { _, connected in
+            if connected && store.isPaired {
+                updater.scheduleStartupCheckIfNeeded()
+            }
+        }
+        .onChange(of: store.isPaired) { _, paired in
+            if paired {
+                router.syncSelectionFromStore(store)
+                Task { await notificationManager.requestAuthorizationIfNotDetermined() }
+                if store.isConnected {
+                    updater.scheduleStartupCheckIfNeeded()
+                }
+            } else {
+                router.destination = nil
+                router.showQuickJump = false
+                router.showSettings = false
+                updater.resetForUnpair()
+            }
+        }
+    }
+}
+
+private struct MacToastBanner: View {
+    let toast: DeskToast
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(toast.isError ? palette.blocked : palette.working)
+            Text(toast.message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(toast.isError ? palette.blocked.opacity(0.45) : palette.hairlineStrong, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+        .frame(maxWidth: 460)
+    }
+}

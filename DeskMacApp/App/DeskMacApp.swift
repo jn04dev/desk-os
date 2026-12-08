@@ -1,0 +1,215 @@
+import AppKit
+import DeskCore
+import SwiftUI
+
+@MainActor
+final class DeskMacAppDelegate: NSObject, NSApplicationDelegate {
+    weak var store: DeskStore?
+    weak var updater: MacUpdateManager?
+
+    func attach(store: DeskStore, updater: MacUpdateManager) {
+        self.store = store
+        self.updater = updater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let store, store.voice.isOpen {
+            store.voice.hangUp()
+        }
+    }
+}
+
+@main
+struct DeskMacApp: App {
+    @NSApplicationDelegateAdaptor(DeskMacAppDelegate.self) private var appDelegate
+    @State private var store: DeskStore
+    @State private var router: DeskMacRouter
+    @State private var updater: MacUpdateManager
+
+    private let nowPlayingController = MacNowPlayingVoiceController()
+    private let notificationManager = MacNotificationManager()
+
+    init() {
+        let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
+        let keychain = MacKeychainSecretStore(service: serviceId)
+        let hardwareKeys = KeychainHardwareKeyStore(
+            service: serviceId,
+            useDataProtectionKeychain: true
+        )
+        let auth = DeskAuthManager(secretStore: keychain, hardwareKeyStore: hardwareKeys)
+        let audioEngine = MacAudioDuplexEngine()
+        let deskStore = DeskStore(auth: auth, audioEngine: audioEngine)
+        let deskRouter = DeskMacRouter()
+        deskStore.voice.remoteControlBridge = nowPlayingController
+        deskStore.notifier = notificationManager
+        notificationManager.onOpenSpace = { [weak deskStore, weak deskRouter] spaceKey in
+            guard let deskStore else { return }
+            deskRouter?.selectSpace(byKey: spaceKey, store: deskStore, tab: .feed)
+            NSApp.activate()
+            if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        _store = State(initialValue: deskStore)
+        _router = State(initialValue: deskRouter)
+        _updater = State(initialValue: MacUpdateManager(store: deskStore))
+    }
+
+    var body: some Scene {
+        WindowGroup("Desk") {
+            MacRootView(
+                store: store,
+                router: router,
+                updater: updater,
+                notificationManager: notificationManager
+            )
+            .onAppear {
+                store.voice.remoteControlBridge = nowPlayingController
+                store.notifier = notificationManager
+                appDelegate.attach(store: store, updater: updater)
+            }
+        }
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1180, height: 780)
+        .commands {
+            DeskMacCommands(store: store, router: router, updater: updater)
+        }
+    }
+}
+
+private struct DeskMacCommands: Commands {
+    @Bindable var store: DeskStore
+    @Bindable var router: DeskMacRouter
+    @Bindable var updater: MacUpdateManager
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
+
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates...") {
+                updater.checkForUpdates(userInitiated: true)
+            }
+            .disabled(!store.isPaired)
+        }
+
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings...") {
+                router.showSettings = true
+            }
+            .keyboardShortcut(",", modifiers: .command)
+            .disabled(!store.isPaired)
+        }
+
+        CommandMenu("Spaces") {
+            Button("Quick Jump...") {
+                router.showQuickJump.toggle()
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .disabled(!store.isPaired)
+
+            Button("Next Waiting Space") {
+                router.jumpToNextWaitingSpace(store: store)
+            }
+            .keyboardShortcut("u", modifiers: [.command, .shift])
+            .disabled(!store.isPaired || store.waitingSpaces.isEmpty)
+
+            Button("New Space...") {
+                router.showCreateSpace = true
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(!store.isPaired)
+
+            Divider()
+
+            Button("Queue") {
+                router.destination = .queue
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!store.isPaired)
+
+            Button("Roadmap") {
+                router.destination = .roadmap
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!store.isPaired)
+
+            Button("Fleet Summary") {
+                router.destination = .fleet
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!store.isPaired)
+
+            Divider()
+
+            ForEach(0..<9, id: \.self) { idx in
+                let label = idx < store.sortedSpaces.count
+                    ? store.sortedSpaces[idx].label
+                    : "Space \(idx + 1)"
+                Button(label) {
+                    router.selectSpaceByIndex(idx, store: store)
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+                .disabled(!store.isPaired || idx >= store.sortedSpaces.count)
+            }
+        }
+
+        CommandMenu("Workspace") {
+            Button("Feed") {
+                store.selectedTab = .feed
+            }
+            .keyboardShortcut("1", modifiers: [.command, .option])
+            .disabled(!store.isPaired)
+
+            Button("Terminal") {
+                store.selectedTab = .terminal
+            }
+            .keyboardShortcut("2", modifiers: [.command, .option])
+            .disabled(!store.isPaired)
+
+            Button("Files & Artifacts") {
+                store.selectedTab = .files
+            }
+            .keyboardShortcut("3", modifiers: [.command, .option])
+            .disabled(!store.isPaired)
+
+            Button("Bookmarks...") {
+                router.showBookmarks = true
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .disabled(!store.isPaired)
+
+            Divider()
+
+            Button(store.voice.isOpen ? "Hang Up Live Voice" : "Start Live Voice") {
+                router.toggleVoice(store: store)
+            }
+            .keyboardShortcut("v", modifiers: [.command, .shift])
+            .disabled(!store.isPaired || (!store.voice.isOpen && store.currentSpace?.isPrivateLocal == true))
+
+            Button(store.voice.isMuted ? "Unmute Live Voice" : "Mute Live Voice") {
+                store.voice.toggleMute()
+            }
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .disabled(!store.voice.isOpen)
+
+            Divider()
+
+            Button("Refresh Now") {
+                Task {
+                    await store.refreshNow()
+                    if router.destination == .roadmap {
+                        await store.refreshLinearRoadmap()
+                    }
+                }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(!store.isPaired)
+
+            Button("Switch Appearance") {
+                store.setAppearance(store.appearance == .studioDark ? .warmLight : .studioDark)
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+        }
+    }
+}

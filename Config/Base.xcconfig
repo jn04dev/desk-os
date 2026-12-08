@@ -1,0 +1,17 @@
+// Shared default signing and build configuration for Desk OS (iOS & Universal macOS).
+// Copy Config/Local.xcconfig.example to Config/Local.xcconfig (gitignored) to set your Apple Team ID
+// and optional custom BUNDLE_ID_PREFIX.
+
+PRODUCT_NAME = Desk
+BUNDLE_ID_PREFIX = dev.jn04.desk
+PRODUCT_BUNDLE_IDENTIFIER = $(BUNDLE_ID_PREFIX).ios
+MARKETING_VERSION = 1.4.3
+CURRENT_PROJECT_VERSION = 32
+IPHONEOS_DEPLOYMENT_TARGET = 18.0
+MACOSX_DEPLOYMENT_TARGET = 15.0
+SWIFT_VERSION = 6.0
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+// Local personal overrides (gitignored)
+#include? "Local.xcconfig"

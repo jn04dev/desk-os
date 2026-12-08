@@ -1,0 +1,10 @@
+// Copy this file to Config/Local.xcconfig (gitignored) for personal Xcode signing or sideloading.
+//
+// 1. Open Xcode -> Settings -> Accounts and sign in with your Apple ID.
+// 2. Set DEVELOPMENT_TEAM to your 10-character Apple Team ID (or select your team in Xcode Signing & Capabilities).
+// 3. Optionally set BUNDLE_ID_PREFIX to a reverse-DNS prefix you own.
+//    Base.xcconfig appends `.ios` (`$(BUNDLE_ID_PREFIX).ios`) and Mac.xcconfig appends `.mac` (`$(BUNDLE_ID_PREFIX).mac`).
+
+DEVELOPMENT_TEAM =
+BUNDLE_ID_PREFIX = dev.jn04.desk
+CODE_SIGN_STYLE = Automatic

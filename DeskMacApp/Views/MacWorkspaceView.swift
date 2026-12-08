@@ -1,0 +1,1302 @@
+import AppKit
+import DeskCore
+import SwiftUI
+
+struct MacWorkspaceView: View {
+    @Bindable var store: DeskStore
+    @Bindable var router: DeskMacRouter
+    @Bindable var updater: MacUpdateManager
+    let notificationManager: MacNotificationManager
+
+    @Environment(\.deskPalette) private var palette
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var filePreviewSplitFraction: CGFloat = 0.5
+    @State private var isFilePreviewFullWidth = false
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            MacSidebarView(store: store, router: router)
+                .navigationSplitViewColumnWidth(min: 215, ideal: 245, max: 310)
+        } detail: {
+            VStack(spacing: 0) {
+                operationsTopHeaderBar
+
+                splitAwareDetailContainer
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Compact active-call bar ONLY while a call is live (or takeover/confirm is pending).
+                // Zero idle voice banner!
+                if store.voice.isOpen || store.voice.busyTakeoverPending || store.voice.pendingConfirm != nil {
+                    MacActiveVoiceBar(store: store)
+                }
+            }
+            .background(palette.canvas)
+            .onChange(of: store.activeFilePreviewRequest == nil) { _, isClosed in
+                if isClosed {
+                    isFilePreviewFullWidth = false
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .sheet(isPresented: $router.showSettings) {
+            MacSettingsSheet(store: store, updater: updater, notificationManager: notificationManager)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .sheet(isPresented: $router.showBookmarks) {
+            MacBookmarksSheet(store: store, router: router)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .sheet(isPresented: $updater.showUpdateSheet) {
+            MacUpdateSheet(updater: updater)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .sheet(isPresented: $router.showCreateSpace) {
+            MacCreateSpaceSheet(store: store)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .sheet(item: $router.renamingSpace) { space in
+            MacRenameSpaceSheet(store: store, space: space)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .alert(
+            "Roll over \(router.rolloverConfirmSpace?.label ?? "")?",
+            isPresented: Binding(
+                get: { router.rolloverConfirmSpace != nil },
+                set: { if !$0 { router.rolloverConfirmSpace = nil } }
+            )
+        ) {
+            Button("Roll Over") {
+                if let target = router.rolloverConfirmSpace {
+                    router.rolloverConfirmSpace = nil
+                    Task { _ = await store.triggerRollover(space: target) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                router.rolloverConfirmSpace = nil
+            }
+        } message: {
+            Text("Starts a fresh lead session with handover state and closes the old tab.")
+        }
+        .confirmationDialog(
+            "Close Space \(router.closingSpace?.label ?? "")?",
+            isPresented: Binding(
+                get: { router.closingSpace != nil },
+                set: { if !$0 { router.closingSpace = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Close Space", role: .destructive) {
+                if let target = router.closingSpace {
+                    router.closingSpace = nil
+                    Task {
+                        let res = await store.closeSpace(target, force: false)
+                        if res.needsForceConfirm {
+                            router.forceCloseSpace = target
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                router.closingSpace = nil
+            }
+        } message: {
+            Text("Closes the Space workspace cleanly in Herdr. Active work will prompt before force-closing.")
+        }
+        .confirmationDialog(
+            "Force-Close Active Space \(router.forceCloseSpace?.label ?? "")?",
+            isPresented: Binding(
+                get: { router.forceCloseSpace != nil },
+                set: { if !$0 { router.forceCloseSpace = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Force Close", role: .destructive) {
+                if let target = router.forceCloseSpace {
+                    router.forceCloseSpace = nil
+                    Task { _ = await store.closeSpace(target, force: true) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                router.forceCloseSpace = nil
+            }
+        } message: {
+            Text("This Space still has an active working pane. Force-closing terminates its running session.")
+        }
+    }
+
+    /// Docked 50/50 resizable split-screen container:
+    /// Uses a single always-mounted `GeometryReader` + `ZStack` so `detailContent` stays child #0 with
+    /// stable view identity across split open/close, Split <-> Full Width toggles, and Space switches —
+    /// keeping Feed scroll position, composer drafts, and SwiftTerm PTY completely intact.
+    private var splitAwareDetailContainer: some View {
+        let previewRequest = store.activeFilePreviewRequest
+        let isFull = previewRequest != nil && isFilePreviewFullWidth
+
+        return GeometryReader { geo in
+            let totalW = max(1, geo.size.width)
+            let dividerW = MacSplitResizeDivider.hitWidth
+            let usableW = max(1, totalW - dividerW)
+            let minLeft: CGFloat = totalW >= 710 ? 340 : max(180, usableW * 0.35)
+            let minRight: CGFloat = totalW >= 710 ? 360 : max(200, usableW * 0.40)
+            let rawLeft = usableW * filePreviewSplitFraction
+            let clampedLeft = min(max(minLeft, rawLeft), max(minLeft, usableW - minRight))
+            let rightW = max(1, usableW - clampedLeft)
+
+            ZStack(alignment: .leading) {
+                // Keep a real width (`clampedLeft`) even in Full Width mode so hidden SwiftTerm never
+                // resizes the shared PTY to 0 columns, while disabling focus, hit testing, and accessibility.
+                detailContent
+                    .frame(width: previewRequest != nil ? clampedLeft : totalW, height: geo.size.height)
+                    .clipped()
+                    .opacity(isFull ? 0 : 1)
+                    .disabled(isFull)
+                    .allowsHitTesting(!isFull)
+                    .accessibilityHidden(isFull)
+
+                if let previewRequest {
+                    if !isFull {
+                        MacSplitResizeDivider(
+                            totalWidth: totalW,
+                            minLeftWidth: minLeft,
+                            minRightWidth: minRight,
+                            splitFraction: $filePreviewSplitFraction
+                        )
+                        .frame(height: geo.size.height)
+                        .offset(x: clampedLeft)
+                    }
+
+                    MacSplitFilePreviewPane(
+                        store: store,
+                        request: previewRequest,
+                        isFullWidth: $isFilePreviewFullWidth,
+                        onClose: {
+                            isFilePreviewFullWidth = false
+                            store.closeFilePreview()
+                        }
+                    )
+                    .frame(width: isFull ? totalW : rightW, height: geo.size.height)
+                    .offset(x: isFull ? 0 : clampedLeft + dividerW)
+                }
+            }
+            .frame(width: totalW, height: geo.size.height, alignment: .leading)
+            .coordinateSpace(name: "macSplitContainer")
+        }
+        .onChange(of: isFilePreviewFullWidth) { _, expanded in
+            if expanded {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    private var isViewingSpace: Bool {
+        switch router.destination {
+        case .space, .none:
+            return true
+        case .queue, .roadmap, .fleet:
+            return false
+        }
+    }
+
+    /// Lean 4-destination top navigation bar (`Spaces`, `Queue`, `Roadmap`, `Fleet Summary`).
+    private var operationsTopHeaderBar: some View {
+        let queueBadgeCount = store.unifiedQueueBadgeCount
+        let hasPermissionBlocker = !store.visiblePermissions.isEmpty
+        let hasApprovalOrDecision = store.unifiedQueueNeedsApprovalCount > 0
+        let queueBadgeColor: Color = hasPermissionBlocker
+            ? palette.blocked
+            : (hasApprovalOrDecision ? palette.accent : palette.voiceActive)
+        let queueBadgeForeground: Color = hasPermissionBlocker
+            ? .white
+            : (hasApprovalOrDecision ? .black : .white)
+        let waitingSpaces = store.waitingSpaces
+        let fleetTone = FleetDashboardFormatter.healthStrip(snapshot: store.snapshot).overallTone
+
+        return HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                // 1. Active Space / Spaces
+                Button {
+                    if let target = store.currentSpace ?? store.sortedSpaces.first {
+                        router.destination = .space(target.spaceKey)
+                    } else {
+                        router.destination = nil
+                    }
+                } label: {
+                    HStack(spacing: 5.5) {
+                        if let current = store.currentSpace {
+                            Circle()
+                                .fill(palette.color(for: current.status))
+                                .frame(width: 6.5, height: 6.5)
+                            Text(current.label)
+                                .font(.system(size: 11.5, weight: isViewingSpace ? .semibold : .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: 160, alignment: .leading)
+                        } else {
+                            Image(systemName: "rectangle.stack")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Spaces")
+                                .font(.system(size: 11.5, weight: isViewingSpace ? .semibold : .medium))
+                        }
+                    }
+                    .foregroundStyle(isViewingSpace ? palette.inkPrimary : palette.inkSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        isViewingSpace ? palette.surfaceElevated : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(isViewingSpace ? palette.hairlineStrong : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Active Space (⌘1..⌘9)")
+
+                // 2. Unified Queue
+                topNavItem(
+                    title: "Queue",
+                    icon: "tray.full",
+                    badgeCount: queueBadgeCount,
+                    badgeColor: queueBadgeColor,
+                    badgeForeground: queueBadgeForeground,
+                    statusDot: nil,
+                    isSelected: router.destination == .queue,
+                    tooltip: "Queue (⌘⇧D)"
+                ) {
+                    router.destination = .queue
+                }
+
+                // 3. Lanes-Only Roadmap
+                topNavItem(
+                    title: "Roadmap",
+                    icon: "calendar.day.timeline.left",
+                    badgeCount: 0,
+                    statusDot: nil,
+                    isSelected: router.destination == .roadmap,
+                    tooltip: "Roadmap (⌘⇧R)"
+                ) {
+                    router.destination = .roadmap
+                }
+
+                // 4. Consolidated Fleet Summary
+                topNavItem(
+                    title: "Fleet Summary",
+                    icon: "server.rack",
+                    badgeCount: 0,
+                    statusDot: palette.color(for: fleetTone),
+                    isSelected: router.destination == .fleet,
+                    tooltip: "Fleet Summary (⌘⇧T)"
+                ) {
+                    router.destination = .fleet
+                }
+            }
+            .padding(2.5)
+            .background(palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .strokeBorder(palette.hairline, lineWidth: 1)
+            )
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 5) {
+                if let nextWaiting = SpaceAttentionEvaluator.nextWaitingSpace(from: waitingSpaces, excluding: isViewingSpace ? store.selectedSpaceKey : nil) {
+                    let isBlocked = nextWaiting.kind == .blocked
+                    Button {
+                        router.jumpToNextWaitingSpace(store: store)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(isBlocked ? palette.blocked : palette.working)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(waitingSpaces.count > 1 ? "Next (\(waitingSpaces.count))" : "Next")
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(palette.inkPrimary)
+                        }
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            (isBlocked ? palette.blocked : palette.working).opacity(0.14),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                (isBlocked ? palette.blocked : palette.working).opacity(0.40),
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(MacScalePressButtonStyle())
+                    .help("Jump to next waiting Space: \(nextWaiting.space.label) (⌘⇧U)")
+                }
+
+                if updater.shouldShowToolbarPill {
+                    updateToolbarPill
+                }
+
+                Button {
+                    router.showBookmarks = true
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: store.visibleBookmarks.isEmpty ? "bookmark" : "bookmark.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(store.visibleBookmarks.isEmpty ? palette.inkSecondary : palette.accent)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+
+                        if !store.visibleBookmarks.isEmpty {
+                            Circle()
+                                .fill(palette.accent)
+                                .frame(width: 5, height: 5)
+                                .offset(x: -1, y: 2)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Bookmarks (⌘⇧B)")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(palette.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+    }
+
+    private func topNavItem(
+        title: String,
+        icon: String,
+        badgeCount: Int,
+        badgeColor: Color? = nil,
+        badgeForeground: Color = .black,
+        statusDot: Color?,
+        isSelected: Bool,
+        tooltip: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(isSelected ? palette.inkPrimary : palette.inkSecondary)
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? palette.inkPrimary : palette.inkSecondary)
+                    .lineLimit(1)
+
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(badgeForeground)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 0.5)
+                        .background(badgeColor ?? palette.accent, in: Capsule())
+                } else if let statusDot {
+                    Circle()
+                        .fill(statusDot)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(
+                isSelected ? palette.surfaceElevated : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(isSelected ? palette.hairlineStrong : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        ZStack {
+            // Keep spaceWorkspaceColumn (and its MacFeedView) mounted across Queue / Roadmap / Fleet switches
+            // so Feed scroll position and unsent drafts are preserved seamlessly.
+            spaceWorkspaceColumn
+                .opacity(isViewingSpace ? 1 : 0)
+                .allowsHitTesting(isViewingSpace)
+                .disabled(!isViewingSpace)
+                .accessibilityHidden(!isViewingSpace)
+                .zIndex(isViewingSpace ? 1 : 0)
+
+            switch router.destination {
+            case .queue:
+                MacDecisionsView(store: store, router: router)
+                    .zIndex(2)
+            case .roadmap:
+                MacRoadmapView(store: store, router: router)
+                    .zIndex(2)
+            case .fleet:
+                MacTelemetryView(store: store, router: router)
+                    .zIndex(2)
+            case .space, .none:
+                EmptyView()
+            }
+        }
+    }
+
+    private var spaceWorkspaceColumn: some View {
+        VStack(spacing: 0) {
+            spaceTopBar
+
+            if !store.crossSpaceBlockers.isEmpty {
+                MacCrossSpaceBlockerBanner(store: store, router: router)
+            }
+
+            if store.isRollingOver {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Rolling over \(store.rollingOverSpaceLabel ?? store.currentSpace?.label ?? "Lead")...")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                    Spacer()
+                    Text("Starting fresh lead session")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkSecondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .background(palette.accent.opacity(0.11))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.accent.opacity(0.28)).frame(height: 1)
+                }
+            }
+
+            if let err = store.connectionError, !store.isConnected {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.waiting)
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Retry") {
+                        Task { await store.refreshNow() }
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(palette.waiting.opacity(0.10))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                }
+            }
+
+            // Keep MacFeedView mounted across Feed <-> Terminal <-> Files switches;
+            // keep MacTerminalView conditional so its WebSocket disconnects cleanly when inactive.
+            ZStack {
+                MacFeedView(
+                    store: store,
+                    isActive: isViewingSpace && store.selectedTab == .feed,
+                    onOpenArtifact: { router.openArtifact($0, store: store) },
+                    onOpenDecisions: { router.destination = .queue }
+                )
+                .opacity(store.selectedTab == .feed ? 1 : 0)
+                .allowsHitTesting(store.selectedTab == .feed)
+                .disabled(!(isViewingSpace && store.selectedTab == .feed))
+                .accessibilityHidden(store.selectedTab != .feed)
+                .zIndex(store.selectedTab == .feed ? 1 : 0)
+
+                if isViewingSpace && store.selectedTab == .terminal {
+                    MacTerminalView(store: store)
+                        .zIndex(2)
+                }
+
+                if isViewingSpace && store.selectedTab == .files {
+                    MacFilesView(store: store, selectedArtifactId: $router.selectedArtifactId)
+                        .zIndex(2)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var spaceTopBar: some View {
+        HStack(spacing: 8) {
+            // Left: Space title + status dot + folded inline Model/Effort/Context % pill
+            if let space = store.currentSpace {
+                let metadata = store.showSessionMetadataStrip
+                    ? SessionMetadataFormatter.format(space: space, pane: store.currentPane, isLocked: false)
+                    : .empty
+
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(palette.color(for: space.status))
+                        .frame(width: 7, height: 7)
+
+                    Text(space.label)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+
+                    if space.isPrivateLocal {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.inkTertiary)
+                            .help("Private local Space (Live Voice disabled)")
+                    }
+
+                    if space.isActivelyWorking {
+                        Text("Working")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.working)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.working.opacity(0.13), in: Capsule())
+                    }
+
+                    if space.panes.count > 1 {
+                        Menu {
+                            ForEach(space.panes) { pane in
+                                Button {
+                                    store.selectPane(pane)
+                                } label: {
+                                    HStack {
+                                        Text("\(pane.paneId) • \(pane.title)")
+                                        if pane.paneId == store.currentPane?.paneId {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(store.currentPane?.paneId ?? "Pane")
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.inkSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+
+                    // Folded inline Model + Effort + Context % pill
+                    if !metadata.isEmpty {
+                        headerInlineMetadataPill(metadata)
+                    }
+                }
+            } else {
+                Text("Desk")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+
+            Spacer(minLength: 6)
+
+            // Center/Right: Compact segmented tab bar (Feed | Terminal | Files)
+            compactHeaderTabBar
+
+            // Space-specific right-side utility actions
+            HStack(spacing: 4) {
+                if let space = store.currentSpace, space.canRollOver, let candidate = store.rolloverCandidate(for: space) {
+                    Button {
+                        router.rolloverConfirmSpace = space
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Roll Over")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(palette.accent, in: Capsule())
+                    }
+                    .buttonStyle(MacScalePressButtonStyle())
+                    .disabled(store.isRollingOver)
+                    .help("Roll over \(space.label): \(candidate.reason)")
+                }
+
+                if let space = store.currentSpace, space.canRollOver || !space.isProtectedSystemSpace {
+                    Menu {
+                        if space.canRollOver {
+                            Button {
+                                router.rolloverConfirmSpace = space
+                            } label: {
+                                Label("Roll Over Lead", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .disabled(store.isRollingOver)
+                        }
+                        if !space.isProtectedSystemSpace {
+                            Button {
+                                router.renamingSpace = space
+                            } label: {
+                                Label("Rename Space...", systemImage: "pencil")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                router.closingSpace = space
+                            } label: {
+                                Label("Close Space...", systemImage: "xmark.circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.inkSecondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Session actions for \(space.label)")
+                }
+
+                Button {
+                    Task { await store.refreshNow() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Refresh (⌘R)")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(palette.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+    }
+
+    private var compactHeaderTabBar: some View {
+        HStack(spacing: 2) {
+            ForEach(SpaceTab.allCases) { tab in
+                let isSelected = isViewingSpace && store.selectedTab == tab
+                Button {
+                    store.selectedTab = tab
+                    if let current = store.currentSpace {
+                        router.destination = .space(current.spaceKey)
+                    }
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? palette.inkPrimary : palette.inkSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            isSelected ? palette.surfaceElevated : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .strokeBorder(isSelected ? palette.hairlineStrong : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .strokeBorder(palette.hairline, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func headerInlineMetadataPill(_ summary: SessionMetadataSummary) -> some View {
+        let ctxColor: Color = {
+            switch summary.contextSeverity {
+            case .normal: return palette.inkSecondary
+            case .warning: return palette.waiting
+            case .critical: return palette.blocked
+            }
+        }()
+
+        let tooltipParts: [String] = [
+            summary.primaryModelHeadline,
+            summary.contextLabel,
+            summary.gitBranch.map { "branch: \($0)" },
+            summary.fullCwd ?? summary.folderName,
+            summary.quotaLabel.map { "quota: \($0)" },
+            summary.activeOffload.map { "offload: \($0)" },
+        ].compactMap { $0 }
+
+        HStack(spacing: 5) {
+            if summary.primaryModelHeadline != nil || summary.contextCompactLabel != nil {
+                HStack(spacing: 4.5) {
+                    if let headline = summary.primaryModelHeadline {
+                        Text(headline)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if summary.primaryModelHeadline != nil && summary.contextCompactLabel != nil {
+                        Text("·")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(palette.inkTertiary)
+                    }
+                    if let ctx = summary.contextCompactLabel {
+                        HStack(spacing: 3) {
+                            if summary.contextSeverity != .normal {
+                                Circle()
+                                    .fill(ctxColor)
+                                    .frame(width: 5, height: 5)
+                            }
+                            Text(ctx)
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(ctxColor)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 2.5)
+                .background(
+                    summary.contextSeverity == .critical
+                        ? palette.blocked.opacity(0.14)
+                        : (summary.contextSeverity == .warning ? palette.waiting.opacity(0.12) : palette.surfaceElevated),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        summary.contextSeverity == .critical
+                            ? palette.blocked.opacity(0.38)
+                            : (summary.contextSeverity == .warning ? palette.waiting.opacity(0.32) : palette.hairline),
+                        lineWidth: 1
+                    )
+                )
+                .help(tooltipParts.joined(separator: " • "))
+            }
+
+            if let offload = summary.activeOffload {
+                HStack(spacing: 3) {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(offload)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(palette.voiceActive)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(palette.voiceActive.opacity(0.13), in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.voiceActive.opacity(0.30), lineWidth: 1))
+                .help("Active offloaded job: \(offload)")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateToolbarPill: some View {
+        Button {
+            updater.openUpdateSheet()
+        } label: {
+            HStack(spacing: 5) {
+                switch updater.state {
+                case .available(let release):
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Update \(release.displayVersion)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                case .downloading(_, let progress):
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Updating \(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                case .verifying:
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Verifying...")
+                        .font(.system(size: 11.5, weight: .medium))
+                case .installing:
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Relaunching...")
+                        .font(.system(size: 11.5, weight: .medium))
+                case .failed:
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Update Failed")
+                        .font(.system(size: 11.5, weight: .medium))
+                case .idle, .checking, .upToDate:
+                    EmptyView()
+                }
+            }
+            .foregroundStyle(isFailedUpdateState ? palette.blocked : palette.accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                (isFailedUpdateState ? palette.blocked : palette.accent).opacity(0.14),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder((isFailedUpdateState ? palette.blocked : palette.accent).opacity(0.32), lineWidth: 1)
+            )
+        }
+        .buttonStyle(MacScalePressButtonStyle())
+        .help("Review and install Desk macOS update")
+    }
+
+    private var isFailedUpdateState: Bool {
+        if case .failed = updater.state { return true }
+        return false
+    }
+}
+
+/// Pure Spaces-only left sidebar (all approvals, decisions, and review items live in top-bar `Queue`).
+private struct MacSidebarView: View {
+    @Bindable var store: DeskStore
+    @Bindable var router: DeskMacRouter
+    @Environment(\.deskPalette) private var palette
+    @State private var dropTargetWorkspaceId: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Subtle Brand Logo + Quick Jump trigger
+            HStack(spacing: 8) {
+                HStack(spacing: 7) {
+                    Image("DeskLogo")
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(
+                                    palette.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
+                                    lineWidth: 1
+                                )
+                        )
+                        .accessibilityHidden(true)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text("DESK")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .tracking(1.6)
+                            .foregroundStyle(palette.inkPrimary)
+
+                        if let versionBadge = FleetDashboardFormatter.liveAppVersionBadge() {
+                            Text(versionBadge)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(palette.inkTertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                if !store.isConnected {
+                    Circle()
+                        .fill(palette.waiting)
+                        .frame(width: 6.5, height: 6.5)
+                        .help("Reconnecting to Desk v2")
+                }
+
+                Button {
+                    router.showQuickJump = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10.5))
+                        Text("⌘K")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    }
+                    .foregroundStyle(palette.inkTertiary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.hairline, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Quick Jump (⌘K)")
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("SPACES")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .tracking(1.0)
+                            .foregroundStyle(palette.inkTertiary)
+                        Spacer()
+                        Button {
+                            router.showCreateSpace = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.inkSecondary)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("New Space (⌘N)")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
+
+                    // Crisp one-line fleet rollup strip in Spaces header
+                    let rollup = store.fleetRollup
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(
+                                rollup.blockedCount > 0
+                                    ? palette.blocked
+                                    : (rollup.doneUnreadCount > 0 ? palette.working : (rollup.workingCount > 0 ? palette.accent : palette.inkTertiary))
+                            )
+                            .frame(width: 5.5, height: 5.5)
+                        Text(rollup.formattedText)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(rollup.isAllQuiet ? palette.inkTertiary : palette.inkSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 5)
+
+                    if store.sortedSpaces.isEmpty {
+                        Text(store.isConnected ? "No active Spaces" : "Connecting...")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.inkTertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                    } else {
+                        let orderedSpaces = store.sortedSpaces
+                        ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, space in
+                            spaceRow(
+                                space: space,
+                                index: index,
+                                totalCount: orderedSpaces.count,
+                                shortcutIndex: index < 9 ? index + 1 : nil
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+            }
+
+            Rectangle().fill(palette.hairline).frame(height: 1)
+
+            // Sidebar Footer: Connection Status + Theme Toggle + Settings
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(store.isConnected ? palette.working : palette.waiting)
+                        .frame(width: 7, height: 7)
+                    Text(store.isLocalLoopbackSession ? "Local Mac" : (store.isConnected ? "Tailscale" : "Reconnecting"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                }
+                .help(store.serverURLString)
+
+                Spacer()
+
+                Button {
+                    store.setAppearance(store.appearance == .studioDark ? .warmLight : .studioDark)
+                } label: {
+                    Image(systemName: palette.isDark ? "sun.max" : "moon")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Studio Dark / Warm Light (⌘⇧A)")
+
+                Button {
+                    router.showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Settings & Pairing (⌘,)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+        .background(palette.sidebarBG)
+    }
+
+    private func spaceRow(space: Space, index: Int, totalCount: Int, shortcutIndex: Int?) -> some View {
+        let isSelected: Bool = {
+            if case .space(let key) = router.destination { return key == space.spaceKey }
+            return false
+        }()
+        let isVoiceTarget = store.voice.isOpen && store.voice.targetSpaceKey == space.spaceKey
+        let isDropTarget = dropTargetWorkspaceId == space.workspaceId
+        let attention = store.attentionKind(for: space)
+        let hasCue = attention != nil || space.openDecisionCount > 0
+        let showPreview = store.showSpacePreviewAndBranch
+        let meta = SessionMetadataFormatter.format(space: space, pane: space.primaryPane, isLocked: false)
+        let cleanBranch = showPreview ? meta.gitBranch : nil
+        let cleanLastLine = showPreview ? space.lastLine?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let hasSidebarMetaRow = meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false)
+        let rowBorderColor: Color = {
+            if let attention {
+                return attention == .blocked ? palette.blocked.opacity(0.48) : palette.working.opacity(0.45)
+            }
+            return isSelected ? palette.hairline : Color.clear
+        }()
+
+        return Button {
+            router.selectSpace(space, store: store)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        if let attention {
+                            Circle()
+                                .stroke(
+                                    attention == .blocked ? palette.blocked.opacity(0.55) : palette.working.opacity(0.55),
+                                    lineWidth: 1.4
+                                )
+                                .frame(width: 11.5, height: 11.5)
+                        }
+                        Circle()
+                            .fill(attention == .doneUnread ? palette.working : palette.color(for: space.status))
+                            .frame(width: 7, height: 7)
+                    }
+                    .frame(width: 12, height: 12)
+
+                    Text(space.label)
+                        .font(.system(size: 13, weight: isSelected || space.isAthena || attention != nil ? .semibold : .regular))
+                        .foregroundStyle(isSelected || attention != nil ? palette.inkPrimary : palette.inkSecondary)
+                        .lineLimit(1)
+
+                    if space.isPrivateLocal {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.inkTertiary)
+                    }
+
+                    if isVoiceTarget {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.voiceActive)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if attention == .blocked {
+                        Circle()
+                            .fill(palette.blocked)
+                            .frame(width: 6, height: 6)
+                    } else if space.openDecisionCount > 0 {
+                        Text("\(space.openDecisionCount)")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(palette.accent, in: Capsule())
+                    } else if attention == .doneUnread {
+                        Text("Done")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(palette.working, in: Capsule())
+                    } else if !hasCue, let shortcutIndex {
+                        Text("⌘\(shortcutIndex)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(palette.inkTertiary.opacity(0.65))
+                    }
+                }
+
+                if hasSidebarMetaRow {
+                    HStack(spacing: 5) {
+                        if let headline = meta.primaryModelHeadline {
+                            Text(headline)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(palette.inkTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+
+                        if let ctxCompact = meta.contextCompactLabel {
+                            Text(ctxCompact)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(sidebarContextColor(for: meta.contextSeverity))
+                                .fixedSize()
+                        }
+
+                        if let cleanBranch, !cleanBranch.isEmpty {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: 8, weight: .semibold))
+                                Text(cleanBranch)
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.inkTertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(palette.surfaceMuted.opacity(0.85), in: Capsule())
+                        }
+                    }
+                    .padding(.leading, 20)
+                }
+
+                if let cleanLastLine, !cleanLastLine.isEmpty {
+                    Text(cleanLastLine)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 20)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, (hasSidebarMetaRow || (cleanLastLine?.isEmpty == false)) ? 7.5 : 6.5)
+            .background(
+                isSelected ? palette.surfaceElevated : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(rowBorderColor, lineWidth: attention != nil ? 1.2 : 1)
+            )
+            .overlay(alignment: .top) {
+                if isDropTarget {
+                    Capsule()
+                        .fill(palette.accent)
+                        .frame(height: 2.5)
+                        .padding(.horizontal, 6)
+                        .offset(y: -1.5)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .draggable(space.workspaceId) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(palette.color(for: space.status))
+                    .frame(width: 7, height: 7)
+                Text(space.label)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.accent.opacity(0.6), lineWidth: 1))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            dropTargetWorkspaceId = nil
+            guard let sourceWorkspaceId = items.first, sourceWorkspaceId != space.workspaceId else {
+                return false
+            }
+            Task {
+                await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
+            }
+            return true
+        } isTargeted: { targeted in
+            if targeted {
+                dropTargetWorkspaceId = space.workspaceId
+            } else if dropTargetWorkspaceId == space.workspaceId {
+                dropTargetWorkspaceId = nil
+            }
+        }
+        .contextMenu {
+            if totalCount > 1 {
+                if index > 0 {
+                    Button {
+                        Task { await store.moveSpace(space, delta: -1) }
+                    } label: {
+                        Label("Move Up", systemImage: "arrow.up")
+                    }
+                    if index > 1 {
+                        Button {
+                            Task { await store.moveSpace(space, delta: -index) }
+                        } label: {
+                            Label("Move to Top", systemImage: "arrow.up.to.line")
+                        }
+                    }
+                }
+                if index < totalCount - 1 {
+                    Button {
+                        Task { await store.moveSpace(space, delta: 1) }
+                    } label: {
+                        Label("Move Down", systemImage: "arrow.down")
+                    }
+                }
+                Divider()
+            }
+            if !space.isProtectedSystemSpace {
+                Button("Rename Space...") {
+                    router.renamingSpace = space
+                }
+            }
+            if space.canRollOver {
+                Button("Roll Over Lead...") {
+                    router.rolloverConfirmSpace = space
+                }
+                .disabled(store.isRollingOver)
+            }
+            if !space.isPrivateLocal {
+                Button(isVoiceTarget ? "Hang Up Live Voice" : "Start Live Voice Here") {
+                    if isVoiceTarget {
+                        store.voice.hangUp()
+                    } else {
+                        Task { await store.voice.start(space: space) }
+                    }
+                }
+            }
+            if !space.isProtectedSystemSpace {
+                Divider()
+                Button("Close Space...", role: .destructive) {
+                    router.closingSpace = space
+                }
+            }
+        }
+    }
+
+    private func sidebarContextColor(for severity: ContextSeverity) -> Color {
+        switch severity {
+        case .normal: return palette.inkTertiary
+        case .warning: return palette.waiting
+        case .critical: return palette.blocked
+        }
+    }
+}

@@ -1,0 +1,16 @@
+// Universal macOS configuration for Desk (`DeskMac` target).
+// Inherits shared version, BUNDLE_ID_PREFIX, and Team ID from Base.xcconfig (and gitignored Local.xcconfig),
+// then enforces the macOS bundle identifier and Universal arm64 + x86_64 Sequoia+ settings.
+
+#include "Base.xcconfig"
+
+PRODUCT_NAME = Desk
+PRODUCT_BUNDLE_IDENTIFIER = $(BUNDLE_ID_PREFIX).mac
+SDKROOT = macosx
+SUPPORTED_PLATFORMS = macosx
+MACOSX_DEPLOYMENT_TARGET = 15.0
+ARCHS = arm64 x86_64
+SWIFT_VERSION = 6.0
+
+// Optional macOS-specific local overrides (gitignored)
+#include? "LocalMac.xcconfig"

@@ -1,0 +1,3048 @@
+import Foundation
+import Observation
+
+public enum SpaceTab: String, CaseIterable, Identifiable, Sendable {
+    case feed = "Feed"
+    case terminal = "Terminal"
+    case files = "Files"
+
+    public var id: String { rawValue }
+}
+
+public enum DeskAppearance: String, CaseIterable, Identifiable, Sendable {
+    case studioDark = "Studio Dark"
+    case warmLight = "Warm Light"
+
+    public var id: String { rawValue }
+}
+
+public struct DeskToast: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let message: String
+    public let isError: Bool
+
+    public init(id: String = UUID().uuidString, message: String, isError: Bool = false) {
+        self.id = id
+        self.message = message
+        self.isError = isError
+    }
+}
+
+/// Optional local notification hook implemented by `DeskNotificationManager` (iOS) and `MacNotificationManager` (macOS).
+@MainActor
+public protocol DeskAlertNotifier: AnyObject {
+    func notifyNewDecision(_ card: DecisionCard)
+    func notifySpaceBlocked(_ space: Space, prompt: PermissionPrompt?)
+}
+
+public extension DeskAlertNotifier {
+    func notifySpaceBlocked(_ space: Space) {
+        notifySpaceBlocked(space, prompt: nil)
+    }
+}
+
+@MainActor
+@Observable
+public final class DeskStore {
+    public let auth: DeskAuthManager
+    public let api: DeskAPIClient
+    public let snapshotStream: SnapshotStreamClient
+    public let terminalStream: TerminalStreamClient
+    public let voice: VoiceSessionController
+    public weak var notifier: DeskAlertNotifier?
+
+    // Auth & connection
+    public private(set) var isPaired: Bool = false
+    public private(set) var serverURLString: String = DeskProtocolConstants.defaultRemoteHost
+    public private(set) var pairedDevice: PairedDeviceSummary?
+    public private(set) var isConnected: Bool = false
+    public private(set) var connectionError: String?
+
+    // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
+    public private(set) var localLockMode: LocalLockMode = .off
+    public private(set) var isUpdatingSecuritySettings: Bool = false
+    public private(set) var isSceneBackgrounded: Bool = false
+    public private(set) var isLocalUnlocked: Bool = false
+    public private(set) var localUnlockExpiresAt: Date?
+    public private(set) var isUnlockingLocal: Bool = false
+    public private(set) var localUnlockGeneration: UInt64 = 0
+    public private(set) var hasLocalUnlockCapability: Bool = true
+    public private(set) var hasDeviceHardwareKey: Bool = false
+    public private(set) var hasBiometricHardwareKey: Bool = false
+    public private(set) var protocolVersionWarning: String?
+    private var securitySettingsGeneration: UInt64 = 0
+    private var securityPolicyEpoch: UInt64 = 0
+    private var snapshotApplySequence: UInt64 = 0
+    private var snapshotStreamGeneration: UInt64 = 0
+    private var backgroundEpoch: UInt64 = 0
+    private var backgroundedSinceLocalUnlock: Bool = false
+    private var isAwaitingLocalUnlockGrant: Bool = false
+    private var isTerminating: Bool = false
+    private var isRevokingForLifecycle: Bool = false
+    private var unlockCompletionWaiters: [CheckedContinuation<Void, Never>] = []
+
+    // Local Device Pairing & Management (local loopback Mac sessions only)
+    public private(set) var pairedDevices: [PairedDeviceSummary] = []
+    public private(set) var tailnetInfo: TailnetInfo?
+    public private(set) var generatedPairingCode: PairingCodeResponse?
+    public private(set) var isLoadingPairedDevices: Bool = false
+    public private(set) var isGeneratingPairingCode: Bool = false
+    public private(set) var forgettingDeviceId: String?
+    public private(set) var pairedDevicesError: String?
+    private var pairedDevicesGeneration: UInt64 = 0
+
+    // Live state
+    public private(set) var snapshot: DeskSnapshot = .empty
+    public var selectedSpaceKey: String?
+    public var selectedPaneId: String?
+    public var selectedTab: SpaceTab = .feed
+    public var appearance: DeskAppearance = .studioDark
+
+    // Feature settings (persisted per device in UserDefaults)
+    public private(set) var showSpacePreviewAndBranch: Bool = true
+    public private(set) var showTurnReceipts: Bool = true
+    public private(set) var showAgentOptionButtons: Bool = true
+    public private(set) var showSessionMetadataStrip: Bool = true
+    public private(set) var decisionKeyHintsExpanded: Bool = false
+    public private(set) var liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
+
+    // Per-device done-unread & feed bookmarks
+    private var viewedTracker: SpaceViewedTracker
+    private var bookmarkStore: FeedBookmarkStore
+
+    // Transient UI feedback
+    public var toast: DeskToast?
+    public private(set) var activeFilePreviewRequest: FilePreviewSheetRequest?
+    public private(set) var filePreviewHistory = FilePreviewHistoryStack()
+    public var reviewQueueNeedsUnlock: Bool = false
+
+    public var canGoBackInFilePreview: Bool {
+        filePreviewHistory.canGoBack
+    }
+
+    public var canGoForwardInFilePreview: Bool {
+        filePreviewHistory.canGoForward
+    }
+    public private(set) var isBusyAction: Bool = false
+    public private(set) var rollingOverSpaceKey: String?
+    public private(set) var rollingOverSpaceLabel: String?
+    public private(set) var composerDrafts = FeedDraftStore()
+    internal private(set) var optimisticSendsBySpace: [String: [OptimisticFeedSend]] = [:]
+
+    // Linear Roadmap & Personal Nightly Goal Staging
+    public private(set) var linearRoadmap: LinearRoadmapSnapshot?
+    public private(set) var isLoadingRoadmap: Bool = false
+    public private(set) var roadmapError: String?
+    public private(set) var stagingIssueId: String?
+    public private(set) var stagingAction: LinearStagingAction?
+    public private(set) var stagingError: String?
+    public private(set) var stagingErrorIssueId: String?
+    private var roadmapGeneration: UInt64 = 0
+    private var stagingSessionGeneration: UInt64 = 0
+
+    // Owner-Only Speaker Gate & Voice Enrollment
+    public private(set) var speakerGate: SpeakerGateState?
+    public private(set) var isLoadingSpeakerGate: Bool = false
+    public private(set) var isUpdatingSpeakerGate: Bool = false
+    public private(set) var isEnrollingVoiceprint: Bool = false
+    public private(set) var speakerGateError: String?
+    private var speakerGateGeneration: UInt64 = 0
+
+    public var isRollingOver: Bool {
+        rollingOverSpaceKey != nil
+    }
+
+    public func isRollingOver(space: Space?) -> Bool {
+        guard let space, let key = rollingOverSpaceKey else { return false }
+        return key == space.spaceKey
+    }
+
+    /// Pending optimistic user prompts for a Space, strictly gated behind the local privacy boundary.
+    public func optimisticSends(for space: Space?) -> [OptimisticFeedSend] {
+        guard let space else { return [] }
+        if space.isPrivateLocal && !canAccessLocalSpaces {
+            return []
+        }
+        let entries = optimisticSendsBySpace[space.spaceKey] ?? []
+        if !canAccessLocalSpaces {
+            return entries.filter { !$0.isLocal }
+        }
+        return entries
+    }
+
+    private let defaults: UserDefaults
+    private let nowProvider: () -> Date
+    private let optimisticSendTimeoutInterval: TimeInterval
+    private var alertTracker = DeskAlertTracker()
+    private var localUnlockExpiryTask: Task<Void, Never>?
+    private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
+
+    private enum DefaultsKeys {
+        static let lastSpaceKey = "desk.ios.lastSpaceKey"
+        static let appearance = "desk.ios.appearance"
+        static let autoFollowVoice = "desk.ios.autoFollowVoice"
+        static let speakReplies = "desk.ios.speakReplies"
+        static let echoGuardEnabled = "desk.ios.echoGuardEnabled"
+    }
+
+    public init(
+        auth: DeskAuthManager = DeskAuthManager(),
+        transport: HTTPTransport = URLSessionHTTPTransport(),
+        wsFactory: DeskWebSocketFactory = URLSessionWebSocketFactory(),
+        audioEngine: AudioDuplexEngine,
+        clientMetadata: DeskClientMetadata = .current(),
+        defaults: UserDefaults = .standard,
+        nowProvider: @escaping () -> Date = { Date() },
+        optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval
+    ) {
+        self.auth = auth
+        self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
+        self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
+        self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
+        self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
+        self.defaults = defaults
+        self.nowProvider = nowProvider
+        self.optimisticSendTimeoutInterval = optimisticSendTimeoutInterval
+        self.viewedTracker = SpaceViewedTracker(defaults: defaults)
+        self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
+
+        let featureSettings = DeskFeatureSettings.load(from: defaults)
+        self.showSpacePreviewAndBranch = featureSettings.showSpacePreviewAndBranch
+        self.showTurnReceipts = featureSettings.showTurnReceipts
+        self.showAgentOptionButtons = featureSettings.showAgentOptionButtons
+        self.showSessionMetadataStrip = featureSettings.showSessionMetadataStrip
+        self.decisionKeyHintsExpanded = featureSettings.decisionKeyHintsExpanded
+        self.liveVoiceVolume = featureSettings.liveVoiceVolume
+        self.voice.setPlaybackVolume(featureSettings.liveVoiceVolume)
+
+        if let rawAppearance = defaults.string(forKey: DefaultsKeys.appearance),
+           let saved = DeskAppearance(rawValue: rawAppearance)
+        {
+            self.appearance = saved
+        }
+        self.selectedSpaceKey = defaults.string(forKey: DefaultsKeys.lastSpaceKey)
+        self.voice.autoFollowSpace = defaults.bool(forKey: DefaultsKeys.autoFollowVoice)
+        if defaults.object(forKey: DefaultsKeys.speakReplies) != nil {
+            self.voice.setSpeakReplies(defaults.bool(forKey: DefaultsKeys.speakReplies))
+        }
+        if defaults.object(forKey: DefaultsKeys.echoGuardEnabled) != nil {
+            self.voice.setEchoGuardEnabled(defaults.bool(forKey: DefaultsKeys.echoGuardEnabled))
+        }
+    }
+
+    // MARK: - Computed Properties
+
+    public var sortedSpaces: [Space] {
+        snapshot.sortedSpaces
+    }
+
+    public var currentSpace: Space? {
+        if let key = selectedSpaceKey, let match = snapshot.spaces.first(where: { $0.spaceKey == key }) {
+            return match
+        }
+        if let athena = snapshot.spaces.first(where: { $0.isAthena }) {
+            return athena
+        }
+        return sortedSpaces.first
+    }
+
+    public var currentPane: Pane? {
+        guard let space = currentSpace else { return nil }
+        if let paneId = selectedPaneId, let match = space.panes.first(where: { $0.paneId == paneId }) {
+            return match
+        }
+        return space.primaryPane
+    }
+
+    public var openDecisions: [DecisionCard] {
+        snapshot.openDecisions
+    }
+
+    public var isLocalLoopbackSession: Bool {
+        guard isPaired, let url = URL(string: serverURLString) else { return false }
+        return DeskURLPolicy.isLoopbackHTTP(url)
+    }
+
+    /// Smoothly unlocked whenever paired (`desk-server` enforces server-side sealed boundaries;
+    /// Live Voice stays hard-blocked on genuinely `local: true` Spaces).
+    public var canAccessLocalSpaces: Bool {
+        isPaired
+    }
+
+    /// Resolved decisions (`answered` / `withdrawn`) shown in unified Queue History.
+    public var resolvedDecisions: [DecisionCard] {
+        snapshot.decisions.filter { $0.status != .open }
+    }
+
+    /// Returns `true` for server-generated auto Review Queue items that duplicate Group 1
+    /// (`openDecisions` and live `visiblePermissions`). Keeps `auto-agy-*` stale binary alerts,
+    /// `auto_artifact`, `auto_linear`, and `manual` tasks visible in Group 2.
+    public static func isDuplicateAutoReviewItem(_ item: ReviewQueueItem) -> Bool {
+        let src = item.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if src == "auto_decision" {
+            return true
+        }
+        if src == "auto_blocker" && item.id.hasPrefix("auto-blk-") {
+            return true
+        }
+        return false
+    }
+
+    /// Open Review Queue items deduplicated against Group 1 (`Needs Approval / Decisions`).
+    public var deduplicatedOpenReviewQueueItems: [ReviewQueueItem] {
+        openReviewQueueItems.filter { !Self.isDuplicateAutoReviewItem($0) }
+    }
+
+    /// Completed Review Queue items deduplicated against resolved Decisions.
+    public var deduplicatedCompletedReviewQueueItems: [ReviewQueueItem] {
+        completedReviewQueueItems.filter { !Self.isDuplicateAutoReviewItem($0) }
+    }
+
+    /// Group 1 actionable count: open decision cards + active permission prompts.
+    public var unifiedQueueNeedsApprovalCount: Int {
+        openDecisions.count + visiblePermissions.count
+    }
+
+    /// Unified Queue badge count combining Group 1 (Decisions + Permissions) and deduplicated Group 2 (Review Queue).
+    public var unifiedQueueBadgeCount: Int {
+        unifiedQueueNeedsApprovalCount + deduplicatedOpenReviewQueueItems.count
+    }
+
+    /// All permission prompts across Spaces that are safe to display under the current privacy lock state.
+    /// Strictly fail-closed: never reveals `local: true` prompts or prompts belonging to private local Spaces
+    /// while `!canAccessLocalSpaces`.
+    public var visiblePermissions: [PermissionPrompt] {
+        let privateKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        return snapshot.permissions.filter { perm in
+            let isLocal = perm.local || privateKeys.contains(perm.spaceKey)
+            if isLocal && !canAccessLocalSpaces {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Private `local: true` Spaces (or any Space holding a `local: true` permission prompt) that currently
+    /// report a blocked pane while locked. Used to render a fail-closed biometric unlock card without leaking prompt text.
+    public var lockedBlockedLocalSpaces: [Space] {
+        guard !canAccessLocalSpaces else { return [] }
+        let permSpaceKeys = Set(snapshot.permissions.map(\.spaceKey))
+        let localPermSpaceKeys = Set(snapshot.permissions.filter(\.local).map(\.spaceKey))
+        return sortedSpaces.filter { space in
+            if localPermSpaceKeys.contains(space.spaceKey) {
+                return true
+            }
+            guard space.isPrivateLocal else { return false }
+            return space.isBlocked || permSpaceKeys.contains(space.spaceKey)
+        }
+    }
+
+    /// Unified cross-Space blocker summary for pinned banners across iOS and macOS.
+    public var crossSpaceBlockers: CrossSpaceBlockerSummary {
+        CrossSpaceBlockerEvaluator.summarize(
+            snapshot: snapshot,
+            currentSpaceKey: currentSpace?.spaceKey,
+            canAccessLocalSpaces: canAccessLocalSpaces
+        )
+    }
+
+    /// Visible active permission prompts ordered by oldest waiting first (fail-closed on `local: true`).
+    public var activeBlockedPrompts: [PermissionPrompt] {
+        CrossSpaceBlockerEvaluator.activeBlockedPrompts(
+            snapshot: snapshot,
+            canAccessLocalSpaces: canAccessLocalSpaces
+        )
+    }
+
+    /// Visible active permission prompts belonging to Spaces other than the currently selected Space.
+    public var otherSpaceBlockedPermissions: [PermissionPrompt] {
+        CrossSpaceBlockerEvaluator.otherSpaceBlockedPermissions(
+            snapshot: snapshot,
+            currentSpaceKey: currentSpace?.spaceKey,
+            canAccessLocalSpaces: canAccessLocalSpaces
+        )
+    }
+
+    /// Returns true if a decision card belongs to a private local boundary and must remain locked.
+    public func isDecisionLocked(_ card: DecisionCard) -> Bool {
+        guard !canAccessLocalSpaces else { return false }
+        if card.local { return true }
+        return snapshot.spaces.contains { $0.spaceKey == card.spaceKey && $0.isPrivateLocal }
+    }
+
+    /// Count of active blocked-pane permissions across all Spaces (visible prompts plus locked private local blocks).
+    public var totalWaitingPermissionsCount: Int {
+        let lockedCount = lockedBlockedLocalSpaces.reduce(0) { acc, space in
+            acc + max(1, space.blockedCount)
+        }
+        return visiblePermissions.count + lockedCount
+    }
+
+    /// Total actionable count across open decisions and waiting blocked-pane permissions.
+    public var actionableAttentionCount: Int {
+        openDecisions.count + totalWaitingPermissionsCount
+    }
+
+    public var currentSpacePermissions: [PermissionPrompt] {
+        guard let space = currentSpace else { return [] }
+        if space.isPrivateLocal && !canAccessLocalSpaces {
+            return []
+        }
+        return visiblePermissions.filter { $0.spaceKey == space.spaceKey }
+    }
+
+    public func rolloverCandidate(for space: Space?) -> RolloverCandidate? {
+        guard let space else { return nil }
+        return snapshot.rolloverCandidates.first(where: { $0.spaceKey == space.spaceKey })
+    }
+
+    public var currentSpaceRolloverCandidate: RolloverCandidate? {
+        rolloverCandidate(for: currentSpace)
+    }
+
+    // MARK: - Waiting Spaces, Done-Unread & Fleet Rollup
+
+    public var waitingSpaces: [WaitingSpaceEntry] {
+        SpaceAttentionEvaluator.waitingSpaces(
+            spaces: sortedSpaces,
+            lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            lastLockAt: viewedTracker.lastLockAt
+        )
+    }
+
+    public var nextWaitingSpace: WaitingSpaceEntry? {
+        SpaceAttentionEvaluator.nextWaitingSpace(from: waitingSpaces, excluding: selectedSpaceKey)
+    }
+
+    public var fleetRollup: FleetRollupSummary {
+        SpaceAttentionEvaluator.fleetRollup(
+            spaces: sortedSpaces,
+            lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            lastLockAt: viewedTracker.lastLockAt
+        )
+    }
+
+    public func attentionKind(for space: Space) -> SpaceAttentionKind? {
+        SpaceAttentionEvaluator.attentionKind(
+            for: space,
+            lastViewedAt: viewedTracker.lastViewedAt(for: space),
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            lastLockAt: viewedTracker.lastLockAt
+        )
+    }
+
+    public func isDoneUnread(_ space: Space) -> Bool {
+        SpaceAttentionEvaluator.isDoneUnread(
+            space: space,
+            lastViewedAt: viewedTracker.lastViewedAt(for: space),
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            lastLockAt: viewedTracker.lastLockAt
+        )
+    }
+
+    public func markSpaceFeedViewed(_ space: Space?) {
+        guard let space else { return }
+        _ = viewedTracker.markViewed(
+            space: space,
+            at: nowProvider(),
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            defaults: defaults
+        )
+    }
+
+    /// Jumps straight to the longest-waiting Space (`blocked` first by oldest `blockedSince`,
+    /// then `done-unread` by oldest `lastFinishedAt`) and switches to its Feed tab.
+    @discardableResult
+    public func jumpToNextWaitingSpace() -> Space? {
+        guard let target = nextWaitingSpace?.space else { return nil }
+        selectSpace(target)
+        selectedTab = .feed
+        return target
+    }
+
+    // MARK: - Feed Bookmarks
+
+    private var currentPrivateSpaceKeys: Set<String> {
+        Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+    }
+
+    public var visibleBookmarks: [FeedBookmark] {
+        bookmarkStore.visibleBookmarks(
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            privateSpaceKeys: currentPrivateSpaceKeys
+        )
+    }
+
+    public func isBookmarked(spaceKey: String, entryId: String) -> Bool {
+        bookmarkStore.isBookmarked(
+            spaceKey: spaceKey,
+            entryId: entryId,
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            privateSpaceKeys: currentPrivateSpaceKeys
+        )
+    }
+
+    @discardableResult
+    public func toggleBookmark(_ bookmark: FeedBookmark) -> Bool {
+        // Authoritatively compute privacy from live snapshot state rather than trusting caller-supplied `local`.
+        let spaceIsPrivate = snapshot.spaces.first(where: { $0.spaceKey == bookmark.spaceKey })?.isPrivateLocal == true
+        let effectiveLocal = bookmark.local || spaceIsPrivate
+        if effectiveLocal && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let authoritative = FeedBookmark(
+            spaceKey: bookmark.spaceKey,
+            spaceLabel: bookmark.spaceLabel,
+            entryId: bookmark.entryId,
+            role: bookmark.role,
+            title: bookmark.title,
+            text: bookmark.text,
+            commandAndOutput: bookmark.commandAndOutput,
+            createdAt: bookmark.createdAt,
+            local: effectiveLocal
+        )
+        let added = bookmarkStore.toggle(
+            authoritative,
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            defaults: defaults
+        )
+        showToast(added ? (effectiveLocal ? "Bookmarked (until lock)" : "Bookmarked") : "Removed bookmark")
+        return added
+    }
+
+    public func removeBookmark(id: String) {
+        bookmarkStore.remove(id: id, defaults: defaults)
+    }
+
+    // MARK: - Bootstrap & Lifecycle
+
+    public func bootstrap() async {
+        // Scrub any stale temporary artifact exports left over from a prior crash or force-quit.
+        DeskArtifactExporter.cleanupAll()
+        if let state = await auth.loadPersistedState() {
+            isPaired = true
+            serverURLString = state.serverURL.absoluteString
+            pairedDevice = state.device
+            hasDeviceHardwareKey = await auth.hasDeviceHardwareKey()
+            hasBiometricHardwareKey = false
+            await startLiveSync()
+        } else {
+            isPaired = false
+            hasDeviceHardwareKey = false
+            hasBiometricHardwareKey = false
+        }
+    }
+
+    public func pair(rawInput: String, serverURLText: String, deviceLabel: String) async throws {
+        let trimmedServer = serverURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackURL: URL
+        if trimmedServer.isEmpty {
+            fallbackURL = URL(string: DeskProtocolConstants.defaultRemoteHost)!
+        } else {
+            fallbackURL = try DeskURLPolicy.validateBaseURL(trimmedServer, allowLoopbackHTTP: false)
+        }
+        guard let parsed = DeskAuthManager.parsePairingInput(raw: rawInput, fallbackServerURL: fallbackURL) else {
+            throw AuthStateError.invalidPairingCode
+        }
+        if trimmedServer.isEmpty, parsed.serverURL.absoluteString == DeskProtocolConstants.defaultRemoteHost {
+            throw URLPolicyError.unsupportedHost
+        }
+        // Validate parsed server URL as HTTPS too
+        let validatedServer = try DeskURLPolicy.validateBaseURL(parsed.serverURL.absoluteString, allowLoopbackHTTP: false)
+        let label = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Desk iPhone" : deviceLabel
+
+        let resp = try await api.claim(
+            baseURL: validatedServer,
+            code: parsed.code,
+            label: label,
+            devicePublicKey: nil,
+            biometricPublicKey: nil,
+            keyAlgorithm: nil
+        )
+        guard resp.ok, let token = resp.token, !token.isEmpty else {
+            throw AuthStateError.serverRejected(resp.error ?? "Pairing failed. Generate a fresh code on your Mac.")
+        }
+
+        try await auth.savePairing(
+            serverURL: validatedServer,
+            bearerToken: token,
+            localUnlockSecret: nil,
+            device: resp.device
+        )
+
+        isPaired = true
+        serverURLString = validatedServer.absoluteString
+        pairedDevice = resp.device
+        localLockMode = .off
+        isUpdatingSecuritySettings = false
+        securitySettingsGeneration &+= 1
+        securityPolicyEpoch &+= 1
+        snapshotStreamGeneration &+= 1
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        hasLocalUnlockCapability = false
+        hasDeviceHardwareKey = false
+        hasBiometricHardwareKey = false
+        showToast("Paired as \(resp.device?.label ?? label)")
+        await startLiveSync()
+    }
+
+    /// Connects directly to a local loopback Desk v2 instance (`http://127.0.0.1:8765` or `http://localhost:<port>`).
+    /// Strictly refuses non-loopback HTTP/HTTPS URLs and verifies `portKind == .local` via `/api/health`.
+    public func connectLocalLoopback(
+        serverURLText: String = "http://127.0.0.1:8765",
+        deviceLabel: String = "Local Mac"
+    ) async throws {
+        let validatedServer = try DeskURLPolicy.validateBaseURL(serverURLText, allowLoopbackHTTP: true)
+        guard DeskURLPolicy.isLoopbackHTTP(validatedServer) else {
+            throw URLPolicyError.insecureSchemeRequiredHTTPS
+        }
+        let health = try await api.health(baseURL: validatedServer)
+        guard health.ok, health.portKind == .local else {
+            throw AuthStateError.serverRejected(
+                "Direct local mode requires Desk v2's local port (portKind == local). Use Tailscale HTTPS pairing for remote servers."
+            )
+        }
+
+        let cleanLabel = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Local Mac" : deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let localDevice = PairedDeviceSummary(
+            id: "local-loopback",
+            label: cleanLabel,
+            pairedAt: nowMs,
+            lastUsedAt: nowMs,
+            expiresAt: nowMs + (365 * 86_400_000)
+        )
+
+        try await auth.savePairing(
+            serverURL: validatedServer,
+            bearerToken: DeskProtocolConstants.localLoopbackToken,
+            localUnlockSecret: nil,
+            device: localDevice
+        )
+
+        isPaired = true
+        serverURLString = validatedServer.absoluteString
+        pairedDevice = localDevice
+        localLockMode = .off
+        isUpdatingSecuritySettings = false
+        securitySettingsGeneration &+= 1
+        securityPolicyEpoch &+= 1
+        snapshotStreamGeneration &+= 1
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        showToast("Connected to local Desk v2 (\(validatedServer.host ?? "127.0.0.1"))")
+        await startLiveSync()
+    }
+
+    public func unpair() async {
+        voice.hangUp()
+        await snapshotStream.stop()
+        await terminalStream.disconnect()
+        if isLocalUnlocked {
+            _ = try? await api.localLock()
+        }
+        localUnlockExpiryTask?.cancel()
+        clearAllOptimisticSends()
+        composerDrafts.clearAll()
+        viewedTracker.clearAll(defaults: defaults)
+        bookmarkStore.clearAll(defaults: defaults)
+        try? await auth.unpair()
+        isPaired = false
+        isConnected = false
+        localLockMode = .off
+        isUpdatingSecuritySettings = false
+        securitySettingsGeneration &+= 1
+        securityPolicyEpoch &+= 1
+        snapshotStreamGeneration &+= 1
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        hasLocalUnlockCapability = true
+        hasDeviceHardwareKey = false
+        hasBiometricHardwareKey = false
+        protocolVersionWarning = nil
+        pairedDevice = nil
+        snapshot = .empty
+        selectedSpaceKey = nil
+        selectedPaneId = nil
+        activeFilePreviewRequest = nil
+        filePreviewHistory.clear()
+        linearRoadmap = nil
+        isLoadingRoadmap = false
+        roadmapError = nil
+        stagingIssueId = nil
+        stagingAction = nil
+        stagingError = nil
+        stagingErrorIssueId = nil
+        roadmapGeneration &+= 1
+        stagingSessionGeneration &+= 1
+        speakerGate = nil
+        isLoadingSpeakerGate = false
+        isUpdatingSpeakerGate = false
+        isEnrollingVoiceprint = false
+        speakerGateError = nil
+        speakerGateGeneration &+= 1
+        pairedDevices = []
+        tailnetInfo = nil
+        generatedPairingCode = nil
+        isLoadingPairedDevices = false
+        isGeneratingPairingCode = false
+        forgettingDeviceId = nil
+        pairedDevicesError = nil
+        pairedDevicesGeneration &+= 1
+        alertTracker.reset()
+    }
+
+    private func startSnapshotStream() async {
+        snapshotStreamGeneration &+= 1
+        let streamGen = snapshotStreamGeneration
+        await snapshotStream.start { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.snapshotStreamGeneration == streamGen else { return }
+                self.handleSnapshotEvent(event)
+            }
+        }
+    }
+
+    private func reconnectSnapshotStream() async {
+        snapshotStreamGeneration &+= 1
+        let streamGen = snapshotStreamGeneration
+        await snapshotStream.reconnect { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.snapshotStreamGeneration == streamGen else { return }
+                self.handleSnapshotEvent(event)
+            }
+        }
+    }
+
+    public func startLiveSync() async {
+        guard isPaired else { return }
+        connectionError = nil
+        let syncGen = await auth.currentPairingGeneration()
+        do {
+            let initial = try await api.snapshot()
+            guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
+            applySnapshot(initial, fromREST: true)
+            isConnected = true
+        } catch let err as DeskAPIError {
+            connectionError = err.localizedDescription
+        } catch {
+            connectionError = error.localizedDescription
+        }
+
+        guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
+        await startSnapshotStream()
+    }
+
+    public func refreshNow() async {
+        guard isPaired else { return }
+        let refreshGen = await auth.currentPairingGeneration()
+        do {
+            let fresh = try await api.snapshot()
+            guard isPaired, await auth.currentPairingGeneration() == refreshGen else { return }
+            applySnapshot(fresh, fromREST: true)
+            connectionError = nil
+            isConnected = true
+        } catch {
+            connectionError = error.localizedDescription
+        }
+    }
+
+    private func enforceLocalUnlockExpiryIfNeeded() async {
+        guard localLockMode != .off,
+              isLocalUnlocked,
+              let exp = localUnlockExpiresAt,
+              exp <= nowProvider()
+        else {
+            return
+        }
+        await lockLocalSpaces(notifyServer: false, showFeedback: false)
+    }
+
+    // MARK: - Face ID Local Unlock, Policy Setting & Background Auto-Lock
+
+    public func setLocalLockMode(_ mode: LocalLockMode) async {
+        guard isPaired, !isUpdatingSecuritySettings else { return }
+        let previousMode = localLockMode
+        guard mode != previousMode else { return }
+
+        // Reserve the mutation slot and capture epochs synchronously BEFORE any `await`
+        // so concurrent calls can never both enter or apply a superseded response.
+        securitySettingsGeneration &+= 1
+        let settingsGen = securitySettingsGeneration
+        let policyEpochBeforePatch = securityPolicyEpoch
+        let snapshotSeqBeforePatch = snapshotApplySequence
+        isUpdatingSecuritySettings = true
+        defer {
+            if securitySettingsGeneration == settingsGen {
+                isUpdatingSecuritySettings = false
+            }
+        }
+
+        let isWeakening = previousMode.isWeakening(to: mode)
+        let actionGeneration = await auth.currentPairingGeneration()
+        guard securitySettingsGeneration == settingsGen, isPaired else { return }
+
+        do {
+            let res = try await api.updateSecuritySettings(
+                localLockMode: mode,
+                requiresBiometricStepUp: isWeakening,
+                prompt: "Confirm with Face ID to relax Desk Face ID lock",
+                expectedPairingGeneration: actionGeneration
+            )
+            guard await auth.currentPairingGeneration() == actionGeneration,
+                  securitySettingsGeneration == settingsGen,
+                  isPaired
+            else {
+                return
+            }
+            guard res.ok else {
+                showToast(res.error ?? "Could not update Face ID lock setting.", isError: true)
+                return
+            }
+
+            var updatedMode = res.localLockMode
+
+            // If ANY snapshot or policy update landed while this PATCH was in flight and the reply
+            // would relax past the current mode, revalidate authoritatively against GET /api/settings/security
+            // before opening access (prevents a delayed `.off` reply from overriding a newer `.background` policy).
+            let observedInterveningActivity =
+                securityPolicyEpoch != policyEpochBeforePatch || snapshotApplySequence != snapshotSeqBeforePatch
+            if observedInterveningActivity && updatedMode.strictnessRank < localLockMode.strictnessRank {
+                let policyEpochBeforeGet = securityPolicyEpoch
+                let snapshotSeqBeforeGet = snapshotApplySequence
+                let livePolicy = try await api.fetchSecuritySettings(expectedPairingGeneration: actionGeneration)
+                guard await auth.currentPairingGeneration() == actionGeneration,
+                      securitySettingsGeneration == settingsGen,
+                      isPaired
+                else {
+                    return
+                }
+                let interveningDuringGet =
+                    securityPolicyEpoch != policyEpochBeforeGet || snapshotApplySequence != snapshotSeqBeforeGet
+                guard livePolicy.ok,
+                      !(interveningDuringGet && livePolicy.localLockMode.strictnessRank < localLockMode.strictnessRank)
+                else {
+                    await reconnectSnapshotStream()
+                    await refreshNow()
+                    return
+                }
+                updatedMode = livePolicy.localLockMode
+                if updatedMode == localLockMode {
+                    await reconnectSnapshotStream()
+                    await refreshNow()
+                    showToast("Face ID lock stayed on \(localLockMode.displayLabel)")
+                    return
+                }
+            }
+
+            // Compute cleanup strictly against LIVE `localLockMode` being replaced (not pre-PATCH `previousMode`).
+            let replacedMode = localLockMode
+            let wasUnlocked = isLocalUnlocked
+            let previousSpaces = snapshot.spaces
+
+            // Invalidate any in-flight REST snapshots and queued WS callbacks from before this policy transition.
+            securityPolicyEpoch &+= 1
+            snapshotStreamGeneration &+= 1
+            localLockMode = updatedMode
+            localUnlockGeneration &+= 1
+
+            let tighteningFromOff = replacedMode == .off && updatedMode != .off && !isLocalLoopbackSession
+            let tightenedToBackgroundAfterBackground =
+                updatedMode == .background && (isSceneBackgrounded || backgroundedSinceLocalUnlock) && wasUnlocked && !isLocalLoopbackSession
+
+            if tighteningFromOff || tightenedToBackgroundAfterBackground {
+                localUnlockExpiryTask?.cancel()
+                localUnlockExpiryTask = nil
+                isLocalUnlocked = false
+                localUnlockExpiresAt = nil
+                backgroundedSinceLocalUnlock = false
+                scrubPrivateLocalStateInMemory(preRedactionSpaces: previousSpaces)
+                snapshot = Self.redactedSnapshotForLockedState(snapshot)
+                let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
+                await auth.clearLocalUnlockSession()
+                if shouldDisconnectTerminal {
+                    await terminalStream.disconnect()
+                }
+                if tightenedToBackgroundAfterBackground {
+                    _ = try? await api.localLock()
+                }
+            } else if updatedMode == .off {
+                localUnlockExpiryTask?.cancel()
+                localUnlockExpiryTask = nil
+                isLocalUnlocked = false
+                localUnlockExpiresAt = nil
+                backgroundedSinceLocalUnlock = false
+                reviewQueueNeedsUnlock = false
+                await auth.clearLocalUnlockSession()
+                if wasUnlocked && !isLocalLoopbackSession {
+                    _ = try? await api.localLock()
+                }
+            }
+
+            guard await auth.currentPairingGeneration() == actionGeneration,
+                  securitySettingsGeneration == settingsGen,
+                  isPaired
+            else {
+                return
+            }
+
+            await reconnectSnapshotStream()
+            await refreshNow()
+
+            switch updatedMode {
+            case .off:
+                showToast("Face ID lock turned off")
+            case .timeout15m:
+                showToast("Face ID lock set to 15 min")
+            case .background:
+                showToast("Face ID lock set to on background")
+            }
+        } catch {
+            guard await auth.currentPairingGeneration() == actionGeneration,
+                  securitySettingsGeneration == settingsGen,
+                  isPaired
+            else {
+                return
+            }
+            showToast(error.localizedDescription, isError: true)
+            switch error {
+            case DeskAPIError.forbidden, DeskAPIError.unauthorized:
+                Task { [weak self] in
+                    await self?.refreshNow()
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private func finishAwaitingLocalUnlockGrant() {
+        isAwaitingLocalUnlockGrant = false
+        let waiters = unlockCompletionWaiters
+        unlockCompletionWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    public func unlockLocalSpacesWithFaceID() async {
+        guard isPaired, !isUnlockingLocal, !isLocalLoopbackSession, !isTerminating, !isRevokingForLifecycle, localLockMode != .off else { return }
+        guard !(localLockMode == .background && isSceneBackgrounded) else { return }
+
+        // Capture background epoch synchronously before any await so backgrounding or termination
+        // during Face ID / POST /api/local-unlock invalidates and revokes the obsolete grant.
+        let unlockBackgroundEpoch = backgroundEpoch
+        isUnlockingLocal = true
+        isAwaitingLocalUnlockGrant = true
+        defer {
+            finishAwaitingLocalUnlockGrant()
+            isUnlockingLocal = false
+        }
+
+        do {
+            let unlockGeneration = await auth.currentPairingGeneration()
+            let res: LocalUnlockResponse
+            if await api.requiresBiometricStepUpForRemoteHighPower(),
+               let biometricResponse = try await api.localUnlockWithBiometricStepUp(
+                   prompt: "Unlock private local Spaces for text and terminal on Desk",
+                   expectedPairingGeneration: unlockGeneration
+               )
+            {
+                res = biometricResponse
+            } else {
+                let secret = try await auth.readBiometricLocalUnlockSecret(
+                    prompt: "Unlock private local Spaces for text and terminal on Desk"
+                )
+                guard await auth.currentPairingGeneration() == unlockGeneration else {
+                    throw DeskAPIError.unauthorized("Pairing changed while unlocking private Spaces.")
+                }
+                guard !isTerminating, !isRevokingForLifecycle,
+                      !(localLockMode == .background && (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded))
+                else {
+                    return
+                }
+                res = try await api.localUnlock(
+                    secret: secret,
+                    expectedPairingGeneration: unlockGeneration
+                )
+            }
+            guard await auth.currentPairingGeneration() == unlockGeneration else {
+                throw DeskAPIError.unauthorized("Pairing changed while unlocking private Spaces.")
+            }
+            let revokedForBackground = localLockMode == .background && (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded)
+            if isTerminating || isRevokingForLifecycle || localLockMode == .off || revokedForBackground {
+                // App terminated, switched to Off, or backgrounded in `.background` mode while unlock was in flight:
+                // revoke the server grant immediately and never install it locally.
+                if res.ok {
+                    _ = try? await api.localLock()
+                }
+                await auth.clearLocalUnlockSession()
+                return
+            }
+            guard res.ok, let token = res.localUnlockToken, let expiresAt = res.expiresAt else {
+                showToast(res.error ?? "Local unlock refused by Desk v2.", isError: true)
+                return
+            }
+            await auth.setLocalUnlockSession(token: token, expiresAtEpochMs: expiresAt)
+            // Re-check lifecycle/termination after the actor hop so a transition mid-install still fails closed.
+            if isTerminating || isRevokingForLifecycle || localLockMode == .off || (localLockMode == .background && (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded)) {
+                await auth.clearLocalUnlockSession()
+                _ = try? await api.localLock()
+                return
+            }
+            isLocalUnlocked = true
+            localUnlockExpiresAt = Date(timeIntervalSince1970: expiresAt / 1000.0)
+            // Preserve background history if the scene went to background while this grant was pending
+            // (e.g. `.timeout15m` background + foreground before response) so a subsequent `.background`
+            // tightening locks the retained grant immediately.
+            backgroundedSinceLocalUnlock = (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded)
+            localUnlockGeneration &+= 1
+            scheduleLocalUnlockExpiry(at: localUnlockExpiresAt!)
+            reviewQueueNeedsUnlock = false
+
+            // Mark grant installation complete BEFORE post-unlock WS reconnect & REST refresh
+            // so background/quit handlers immediately revoke the installed grant without waiting on network refresh.
+            finishAwaitingLocalUnlockGrant()
+
+            // Reconnect /api/ws with X-Desk-Local-Unlock so unredacted snapshots stream immediately.
+            await reconnectSnapshotStream()
+            await refreshNow()
+            if isLocalUnlocked {
+                showToast("Private local Spaces unlocked (text & terminal, 15m)")
+            }
+        } catch KeychainError.biometricStorageUnavailable {
+            hasLocalUnlockCapability = false
+            showToast(KeychainError.biometricStorageUnavailable.localizedDescription, isError: true)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func waitForInFlightUnlockGrantToFinish() async {
+        guard isAwaitingLocalUnlockGrant else { return }
+        await withCheckedContinuation { cont in
+            if !isAwaitingLocalUnlockGrant {
+                cont.resume()
+            } else {
+                unlockCompletionWaiters.append(cont)
+            }
+        }
+    }
+
+    private func scrubPrivateLocalStateInMemory(preRedactionSpaces: [Space]) {
+        let privateSpaceKeys = Set(preRedactionSpaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        scrubLocalOptimisticSends()
+        composerDrafts.clearDrafts(for: privateSpaceKeys)
+        viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
+        bookmarkStore.scrubLocalBookmarks(privateSpaceKeys: privateSpaceKeys, defaults: defaults)
+        if !isLocalLoopbackSession {
+            activeFilePreviewRequest = nil
+            filePreviewHistory.clear()
+        }
+        DeskArtifactExporter.cleanupAll()
+    }
+
+    public func lockLocalSpaces(notifyServer: Bool = true, showFeedback: Bool = true) async {
+        localUnlockExpiryTask?.cancel()
+        localUnlockExpiryTask = nil
+        let wasUnlocked = isLocalUnlocked
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        guard localLockMode != .off else {
+            await auth.clearLocalUnlockSession()
+            return
+        }
+        localUnlockGeneration &+= 1
+        // Synchronously redact private local content in RAM before any await so UI & snapshots clear immediately.
+        let preRedactionSpaces = snapshot.spaces
+        scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
+        snapshot = Self.redactedSnapshotForLockedState(snapshot)
+        let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
+        await auth.clearLocalUnlockSession()
+        if shouldDisconnectTerminal {
+            await terminalStream.disconnect()
+        }
+
+        if notifyServer && isPaired && wasUnlocked {
+            _ = try? await api.localLock()
+        }
+
+        if wasUnlocked && isPaired {
+            await reconnectSnapshotStream()
+            if showFeedback {
+                showToast("Private local Spaces locked")
+            }
+        }
+    }
+
+    /// Synchronously scrubs private local Space content from the in-memory snapshot when locking.
+    public static func redactedSnapshotForLockedState(_ snap: DeskSnapshot) -> DeskSnapshot {
+        let redactedSpaces = snap.spaces.map { space -> Space in
+            guard space.isPrivateLocal else { return space }
+            return Space(
+                spaceKey: space.spaceKey,
+                workspaceId: space.workspaceId,
+                number: space.number,
+                label: space.label,
+                isAthena: space.isAthena,
+                focused: space.focused,
+                status: space.status,
+                summary: "Private local Space (locked)",
+                checklist: [],
+                checklistSource: space.checklistSource,
+                ctxPct: space.ctxPct,
+                activeOffload: nil,
+                paneCount: space.paneCount,
+                tabCount: space.tabCount,
+                openDecisionCount: space.openDecisionCount,
+                blockedCount: space.blockedCount,
+                local: true,
+                primaryPaneId: space.primaryPaneId,
+                panes: space.panes.map { p in
+                    Pane(
+                        paneId: p.paneId,
+                        workspaceId: p.workspaceId,
+                        tabId: p.tabId,
+                        title: "[Locked local pane]",
+                        agent: p.agent,
+                        status: p.status,
+                        role: p.role,
+                        cwd: nil,
+                        model: nil,
+                        effort: nil,
+                        ctxPct: p.ctxPct,
+                        quota5h: p.quota5h,
+                        quotaWk: p.quotaWk,
+                        local: true,
+                        focused: p.focused,
+                        updatedAt: p.updatedAt
+                    )
+                },
+                feed: [],
+                artifacts: [],
+                updatedAt: space.updatedAt,
+                lastFinishedAt: space.lastFinishedAt,
+                blockedSince: space.blockedSince,
+                lastLine: nil,
+                gitBranch: nil,
+                queuedPrompts: []
+            )
+        }
+        let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        let redactedPerms = snap.permissions.filter { !$0.local && !privateSpaceKeys.contains($0.spaceKey) }
+        let redactedDecisions = snap.decisions.map { d -> DecisionCard in
+            guard d.local || privateSpaceKeys.contains(d.spaceKey) else { return d }
+            let hidden = "[Private local decision hidden while locked]"
+            return DecisionCard(
+                id: d.id,
+                space: d.space,
+                spaceKey: d.spaceKey,
+                boundary: d.boundary,
+                paneId: d.paneId,
+                question: hidden,
+                text: hidden,
+                ifYes: d.ifYes != nil ? hidden : nil,
+                ifNo: d.ifNo != nil ? hidden : nil,
+                recommendation: d.recommendation != nil ? hidden : nil,
+                reason: d.reason != nil ? hidden : nil,
+                yesDefault: nil,
+                group: d.group,
+                groupLabel: d.groupLabel,
+                status: d.status,
+                local: true,
+                since: d.since,
+                answeredBy: nil,
+                answer: d.answer != nil ? hidden : nil,
+                answeredAt: d.answeredAt
+            )
+        }
+        let redactedRollovers = snap.rolloverCandidates.filter { !privateSpaceKeys.contains($0.spaceKey) }
+        let redactedTelemetry: FleetTelemetry = {
+            if snap.telemetry.quotaBurn == nil && snap.telemetry.techStats == nil {
+                return snap.telemetry
+            }
+            let redactedBurn: QuotaBurnTelemetry? = snap.telemetry.quotaBurn.map { burn in
+                let redactedSpacesBurn = burn.spaces.map { entry -> SpaceBurnTelemetry in
+                    let isPrivate = entry.local || privateSpaceKeys.contains(entry.spaceKey)
+                    guard isPrivate else { return entry }
+                    return SpaceBurnTelemetry(
+                        spaceKey: entry.spaceKey,
+                        label: "Private Space",
+                        agent: entry.agent,
+                        tokens5h: entry.tokens5h,
+                        tokens30m: entry.tokens30m,
+                        sharePct: entry.sharePct,
+                        local: true
+                    )
+                }
+                return QuotaBurnTelemetry(
+                    updatedAt: burn.updatedAt,
+                    windowHours: burn.windowHours,
+                    paceMinutes: burn.paceMinutes,
+                    totalTokens5h: burn.totalTokens5h,
+                    spaces: redactedSpacesBurn,
+                    windows: burn.windows,
+                    partial: burn.partial
+                )
+            }
+            let redactedTechStats: TechStatsTelemetry? = snap.telemetry.techStats.map { stats in
+                // Scrub server-wide Space/pane counts while locked so hidden local:true Spaces are never counted;
+                // FleetDashboardFormatter.effectivePaneBreakdowns falls back to counting visible redacted spaces.
+                TechStatsTelemetry(
+                    serverUptimeS: stats.serverUptimeS,
+                    serverGitSha: stats.serverGitSha,
+                    nodeVersion: stats.nodeVersion,
+                    serverRssMb: stats.serverRssMb,
+                    localWsClients: stats.localWsClients,
+                    remoteWsClients: stats.remoteWsClients,
+                    pairedDeviceCount: stats.pairedDeviceCount,
+                    snapshotRefreshMs: stats.snapshotRefreshMs,
+                    spacesTotal: 0,
+                    panesByAgent: [:],
+                    panesByStatus: [:],
+                    herdrOnline: stats.herdrOnline,
+                    voiceEngine: stats.voiceEngine,
+                    activeVoiceSessions: stats.activeVoiceSessions
+                )
+            }
+            return FleetTelemetry(
+                updatedAt: snap.telemetry.updatedAt,
+                machines: snap.telemetry.machines,
+                gcpBurst: snap.telemetry.gcpBurst,
+                quotas: snap.telemetry.quotas,
+                licences: snap.telemetry.licences,
+                tokenDays: snap.telemetry.tokenDays,
+                weeklyTotalTokens: snap.telemetry.weeklyTotalTokens,
+                ledgerReason: snap.telemetry.ledgerReason,
+                audioRoute: snap.telemetry.audioRoute,
+                quotaBurn: redactedBurn,
+                tokenSummary30d: snap.telemetry.tokenSummary30d,
+                licensePool: snap.telemetry.licensePool,
+                techStats: redactedTechStats
+            )
+        }()
+        return DeskSnapshot(
+            schemaVersion: snap.schemaVersion,
+            generatedAt: snap.generatedAt,
+            port: snap.port,
+            portKind: snap.portKind,
+            herdrOnline: snap.herdrOnline,
+            herdrError: snap.herdrError,
+            spaces: redactedSpaces,
+            decisions: redactedDecisions,
+            permissions: redactedPerms,
+            rolloverCandidates: redactedRollovers,
+            voice: snap.voice,
+            telemetry: redactedTelemetry,
+            reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
+            security: snap.security
+        )
+    }
+
+    /// Synchronously marks the scene as backgrounded and bumps `backgroundEpoch` so any in-flight
+    /// Face ID unlock cannot install an obsolete grant after backgrounding.
+    public func markSceneEnteredBackground() {
+        isSceneBackgrounded = true
+        backgroundEpoch &+= 1
+        if isLocalUnlocked || isAwaitingLocalUnlockGrant {
+            backgroundedSinceLocalUnlock = true
+        }
+    }
+
+    /// Synchronously marks the scene as active and immediately scrubs any expired `.timeout15m`
+    /// unlock in RAM before the first foreground frame renders.
+    public func handleSceneBecameActive() {
+        isSceneBackgrounded = false
+        guard localLockMode != .off,
+              isLocalUnlocked,
+              let exp = localUnlockExpiresAt,
+              exp <= nowProvider()
+        else {
+            return
+        }
+        localUnlockExpiryTask?.cancel()
+        localUnlockExpiryTask = nil
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        localUnlockGeneration &+= 1
+        let preRedactionSpaces = snapshot.spaces
+        scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
+        snapshot = Self.redactedSnapshotForLockedState(snapshot)
+        let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
+        Task { [weak self] in
+            guard let self else { return }
+            await self.auth.clearLocalUnlockSession()
+            if shouldDisconnectTerminal {
+                await self.terminalStream.disconnect()
+            }
+            if self.isPaired {
+                await self.reconnectSnapshotStream()
+            }
+        }
+    }
+
+    /// Auto-locks unlocked private local Spaces on background strictly when `localLockMode == .background`.
+    /// Immediately locks an installed grant without waiting on post-unlock refresh work; if a grant
+    /// request is still awaiting issuance, waits only for that grant/revocation to finish so iOS
+    /// background assertions stay alive until `DELETE /api/local-unlock` completes.
+    /// In `.timeout15m`, preserves the active 15-minute unlock session across brief app switches.
+    /// In `.off`, does not send `DELETE /api/local-unlock` and does not clear local access.
+    public func handleSceneEnteredBackground() async {
+        markSceneEnteredBackground()
+        guard localLockMode == .background else { return }
+        if isLocalUnlocked {
+            await lockLocalSpaces(notifyServer: true, showFeedback: false)
+            return
+        }
+        if isAwaitingLocalUnlockGrant {
+            await waitForInFlightUnlockGrantToFinish()
+            if isLocalUnlocked {
+                await lockLocalSpaces(notifyServer: true, showFeedback: false)
+            }
+        }
+    }
+
+    /// Invalidates any in-flight Face ID / Touch ID unlock grant across all non-`.off` modes,
+    /// immediately revokes an installed grant (never waiting on post-unlock refreshes), and flushes
+    /// `DELETE /api/local-unlock`. Pass `permanent: false` for reversible flows like update handoff
+    /// so Touch ID unlock continues working if the update relaunch fails.
+    public func lockForTermination(permanent: Bool = true) async {
+        if permanent {
+            isTerminating = true
+            markSceneEnteredBackground()
+        } else {
+            isRevokingForLifecycle = true
+            backgroundEpoch &+= 1
+        }
+        defer {
+            if !permanent {
+                isRevokingForLifecycle = false
+            }
+        }
+        if isLocalUnlocked && localLockMode != .off {
+            await lockLocalSpaces(notifyServer: true, showFeedback: false)
+            return
+        }
+        if isAwaitingLocalUnlockGrant {
+            await waitForInFlightUnlockGrantToFinish()
+            if isLocalUnlocked && localLockMode != .off {
+                await lockLocalSpaces(notifyServer: true, showFeedback: false)
+            }
+        }
+    }
+
+    private func scheduleLocalUnlockExpiry(at date: Date) {
+        localUnlockExpiryTask?.cancel()
+        localUnlockExpiryTask = Task { [weak self] in
+            let interval = max(1, date.timeIntervalSinceNow)
+            try? await Task.sleep(for: .seconds(interval))
+            guard !Task.isCancelled, let self, self.localLockMode != .off else { return }
+            await self.lockLocalSpaces(notifyServer: false, showFeedback: true)
+        }
+    }
+
+    // MARK: - Selection & Preferences
+
+    public func selectSpace(_ space: Space) {
+        selectedSpaceKey = space.spaceKey
+        selectedPaneId = space.primaryPaneId
+        defaults.set(space.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
+        Task {
+            await voice.handleViewedSpaceChanged(space)
+        }
+    }
+
+    /// Selects a Space by its `spaceKey` (used by notification tap routing and cross-Space banners).
+    /// If snapshots have not loaded yet (`snapshot.spaces.isEmpty`), remembers the target key so
+    /// `applySnapshot` lands directly on it; if snapshots are already loaded and the Space no longer
+    /// exists (e.g. a stale notification for a closed Space), leaves the current selection unchanged.
+    @discardableResult
+    public func selectSpace(byKey spaceKey: String, tab: SpaceTab? = nil) -> Bool {
+        let cleanKey = spaceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return false }
+        if let match = snapshot.spaces.first(where: { $0.spaceKey == cleanKey }) {
+            selectSpace(match)
+            if let tab {
+                selectedTab = tab
+            }
+            return true
+        }
+        guard snapshot.spaces.isEmpty else { return false }
+        selectedSpaceKey = cleanKey
+        selectedPaneId = nil
+        if let tab {
+            selectedTab = tab
+        }
+        return false
+    }
+
+    public func selectPane(_ pane: Pane) {
+        selectedPaneId = pane.paneId
+    }
+
+    public func openTerminal(forPaneId paneId: String, inSpaceKey spaceKey: String? = nil) {
+        if let spaceKey {
+            guard let match = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }) else { return }
+            selectSpace(match)
+        }
+        selectedPaneId = paneId
+        selectedTab = .terminal
+    }
+
+    public func setAppearance(_ next: DeskAppearance) {
+        appearance = next
+        defaults.set(next.rawValue, forKey: DefaultsKeys.appearance)
+    }
+
+    public func setAutoFollowVoice(_ enabled: Bool) {
+        voice.autoFollowSpace = enabled
+        defaults.set(enabled, forKey: DefaultsKeys.autoFollowVoice)
+    }
+
+    public func setSpeakReplies(_ enabled: Bool) {
+        voice.setSpeakReplies(enabled)
+        defaults.set(enabled, forKey: DefaultsKeys.speakReplies)
+    }
+
+    public func setEchoGuardEnabled(_ enabled: Bool) {
+        voice.setEchoGuardEnabled(enabled)
+        defaults.set(enabled, forKey: DefaultsKeys.echoGuardEnabled)
+    }
+
+    public func setShowSpacePreviewAndBranch(_ enabled: Bool) {
+        showSpacePreviewAndBranch = enabled
+        defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showSpacePreviewAndBranch)
+    }
+
+    public func setShowTurnReceipts(_ enabled: Bool) {
+        showTurnReceipts = enabled
+        defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showTurnReceipts)
+    }
+
+    public func setShowAgentOptionButtons(_ enabled: Bool) {
+        showAgentOptionButtons = enabled
+        defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showAgentOptionButtons)
+    }
+
+    public func setShowSessionMetadataStrip(_ enabled: Bool) {
+        showSessionMetadataStrip = enabled
+        defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showSessionMetadataStrip)
+    }
+
+    public func setDecisionKeyHintsExpanded(_ expanded: Bool) {
+        decisionKeyHintsExpanded = expanded
+        defaults.set(expanded, forKey: DeskFeatureSettings.DefaultsKeys.decisionKeyHintsExpanded)
+    }
+
+    public func setLiveVoiceVolume(_ volume: Double) {
+        let clamped = DeskFeatureSettings.clampedLiveVoiceVolume(volume)
+        liveVoiceVolume = clamped
+        voice.setPlaybackVolume(clamped)
+        defaults.set(clamped, forKey: DeskFeatureSettings.DefaultsKeys.liveVoiceVolume)
+    }
+
+    public func resetLiveVoiceVolume() {
+        setLiveVoiceVolume(DeskFeatureSettings.defaultLiveVoiceVolume)
+    }
+
+    // MARK: - Feed Composer Drafts
+
+    public func composerDraft(for spaceKey: String?) -> String {
+        composerDrafts.draft(for: spaceKey)
+    }
+
+    public func setComposerDraft(_ text: String, for spaceKey: String?) {
+        composerDrafts.setDraft(text, for: spaceKey)
+    }
+
+    @discardableResult
+    public func takeComposerDraftForSend(spaceKey: String?) -> String? {
+        composerDrafts.takeDraftForSend(spaceKey: spaceKey)
+    }
+
+    public func restoreFailedComposerDraft(_ rawText: String, for spaceKey: String?) {
+        composerDrafts.restoreFailedDraft(rawText, for: spaceKey)
+    }
+
+    // MARK: - Actions (Feed, Decisions, Permissions, Space Lifecycle, Rollover)
+
+    public func sendPrompt(text: String) async -> Bool {
+        guard let space = currentSpace, let pane = currentPane else {
+            showToast("No active pane in this Space.", isError: true)
+            return false
+        }
+        return await sendPrompt(to: space, pane: pane, text: text)
+    }
+
+    /// Sends a prompt directly to a chosen Space's primary pane (used by Feed "Send to Space...").
+    /// Strictly honors the `local: true` privacy lock boundary.
+    public func sendPrompt(to targetSpace: Space, pane explicitPane: Pane? = nil, text: String) async -> Bool {
+        let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == targetSpace.spaceKey }) ?? targetSpace
+        guard let pane = explicitPane ?? liveSpace.primaryPane else {
+            showToast("No active pane in \(liveSpace.label).", isError: true)
+            return false
+        }
+        let isLocalTarget = liveSpace.isPrivateLocal || pane.local
+        if isLocalTarget && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+
+        let optimistic = OptimisticFeedSend(
+            spaceKey: liveSpace.spaceKey,
+            paneId: pane.paneId,
+            text: clean,
+            isLocal: isLocalTarget,
+            sentAt: nowProvider(),
+            baselineFeedIds: Set(liveSpace.feed.map(\.id)),
+            phase: .sending
+        )
+        enqueueOptimisticSend(optimistic)
+
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.sendPrompt(paneId: pane.paneId, text: clean)
+            if res.delivered {
+                markOptimisticSendDelivered(id: optimistic.id, spaceKey: liveSpace.spaceKey)
+                await snapshotStream.requestRefresh()
+                return true
+            }
+            removeOptimisticSend(id: optimistic.id, spaceKey: liveSpace.spaceKey)
+            showToast(res.error ?? "Message could not be delivered.", isError: true)
+            return false
+        } catch DeskAPIError.conflict(let msg) {
+            removeOptimisticSend(id: optimistic.id, spaceKey: liveSpace.spaceKey)
+            showToast(msg, isError: true)
+            await snapshotStream.requestRefresh()
+            return false
+        } catch {
+            removeOptimisticSend(id: optimistic.id, spaceKey: liveSpace.spaceKey)
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    /// Queues a prompt for after the current turn or steers an active pane immediately
+    /// via `POST /api/spaces/:spaceKey/queue`.
+    public func queueOrSteerPrompt(text: String, mode: QueuedPromptMode) async -> Bool {
+        guard let space = currentSpace, let pane = currentPane else {
+            showToast("No active pane in this Space.", isError: true)
+            return false
+        }
+        let isLocalTarget = space.isPrivateLocal || pane.local
+        if isLocalTarget && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+
+        let unlockGen = localUnlockGeneration
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.queuePrompt(
+                spaceKey: space.spaceKey,
+                paneId: pane.paneId,
+                text: clean,
+                mode: mode
+            )
+            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            if res.ok {
+                if stillAuthorizedForLocal {
+                    if res.delivered {
+                        let optimistic = OptimisticFeedSend(
+                            spaceKey: space.spaceKey,
+                            paneId: pane.paneId,
+                            text: clean,
+                            isLocal: isLocalTarget,
+                            sentAt: nowProvider(),
+                            baselineFeedIds: Set(space.feed.map(\.id)),
+                            phase: .delivered
+                        )
+                        enqueueOptimisticSend(optimistic)
+                        showToast(mode == .steer ? "Steered \(space.label)" : "Delivered to \(space.label)")
+                    } else if res.queued {
+                        showToast("Queued for \(space.label)")
+                    }
+                }
+                await refreshNow()
+                return true
+            }
+            if stillAuthorizedForLocal {
+                showToast(res.error ?? "Could not queue prompt.", isError: true)
+            }
+            return false
+        } catch {
+            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+                showToast(error.localizedDescription, isError: true)
+            }
+            return false
+        }
+    }
+
+    public func updateQueuedPrompt(space: Space, item: QueuedPromptItem, newText: String) async -> Bool {
+        if (space.isPrivateLocal || item.local) && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let clean = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.updateQueuedPrompt(spaceKey: space.spaceKey, itemId: item.id, text: clean)
+            if res.ok {
+                showToast("Updated queued prompt")
+                await refreshNow()
+                return true
+            }
+            showToast(res.error ?? "Could not update queued prompt.", isError: true)
+            return false
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    public func deleteQueuedPrompt(space: Space, item: QueuedPromptItem) async -> Bool {
+        if (space.isPrivateLocal || item.local) && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.deleteQueuedPrompt(spaceKey: space.spaceKey, itemId: item.id)
+            if res.ok {
+                showToast("Cancelled queued prompt")
+                await refreshNow()
+                return true
+            }
+            showToast(res.error ?? "Could not cancel queued prompt.", isError: true)
+            return false
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    /// Responds to a blocked permission prompt by selecting a structured `PromptOption` key.
+    public func respondToPermissionOption(_ prompt: PermissionPrompt, option: PromptOption) async -> Bool {
+        let isLocalTarget = prompt.local || snapshot.spaces.contains { $0.spaceKey == prompt.spaceKey && $0.isPrivateLocal }
+        if isLocalTarget && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let unlockGen = localUnlockGeneration
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.respondPermissionOption(
+                id: prompt.id,
+                paneId: prompt.paneId,
+                option: option
+            )
+            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            if res.delivered && res.stillBlocked != true {
+                if stillAuthorizedForLocal {
+                    showToast("Selected \(option.key) (\(option.label)) in \(prompt.spaceLabel)")
+                }
+                await refreshNow()
+                return true
+            }
+            if stillAuthorizedForLocal {
+                let fallback = res.stillBlocked == true
+                    ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
+                    : "Option selection failed."
+                let serverError = res.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                showToast((serverError?.isEmpty == false ? serverError! : fallback), isError: true)
+            }
+            if res.stillBlocked == true {
+                await refreshNow()
+            }
+            return false
+        } catch {
+            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+                showToast(error.localizedDescription, isError: true)
+            }
+            return false
+        }
+    }
+
+    /// Reconciles all pending optimistic sends against the current snapshot (exposed for deterministic testing).
+    public func reconcileOptimisticSends(now: Date? = nil) {
+        reconcileOptimisticSends(against: snapshot, now: now ?? nowProvider())
+    }
+
+    public func answerDecision(_ card: DecisionCard, yes: Bool = false, customAnswer: String? = nil) async -> Bool {
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.decide(
+                decisionId: card.id,
+                answer: yes ? nil : customAnswer,
+                yes: yes ? true : nil
+            )
+            if res.recorded {
+                showToast("Recorded decision for \(card.space)")
+                await refreshNow()
+                return true
+            }
+            showToast(res.error ?? "Decision was refused.", isError: true)
+            return false
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    public func respondToPermission(
+        _ prompt: PermissionPrompt,
+        responseText: String? = nil,
+        keys: [TerminalAllowedKey]? = nil
+    ) async -> Bool {
+        let isLocalTarget = prompt.local || snapshot.spaces.contains { $0.spaceKey == prompt.spaceKey && $0.isPrivateLocal }
+        if isLocalTarget && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let unlockGen = localUnlockGeneration
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.respondPermission(
+                id: prompt.id,
+                paneId: prompt.paneId,
+                responseText: responseText,
+                keys: keys
+            )
+            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            if res.delivered && res.stillBlocked != true {
+                if stillAuthorizedForLocal {
+                    let message: String
+                    switch responseText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                    case "allow_once":
+                        message = "Allowed once in \(prompt.spaceLabel)"
+                    case "allow_always":
+                        message = "Allowed always in \(prompt.spaceLabel)"
+                    case "deny":
+                        message = "Denied prompt in \(prompt.spaceLabel)"
+                    default:
+                        message = "Sent response to \(prompt.spaceLabel)"
+                    }
+                    showToast(message)
+                }
+                await refreshNow()
+                return true
+            }
+            if stillAuthorizedForLocal {
+                let fallback = res.stillBlocked == true
+                    ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
+                    : "Permission response failed."
+                let serverError = res.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                showToast((serverError?.isEmpty == false ? serverError! : fallback), isError: true)
+            }
+            if res.stillBlocked == true {
+                await refreshNow()
+            }
+            return false
+        } catch {
+            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+                showToast(error.localizedDescription, isError: true)
+            }
+            return false
+        }
+    }
+
+    public func createSpace(label: String, cwd: String?, brief: String?, model: String?) async -> Bool {
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let req = SpaceCreateRequest(
+                label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+                cwd: cwd?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                brief: brief?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                model: model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            )
+            let res = try await api.createSpace(req)
+            if res.ok {
+                showToast("Created Space \(res.label ?? label)")
+                await refreshNow()
+                if let newKey = res.spaceKey, let match = snapshot.spaces.first(where: { $0.spaceKey == newKey }) {
+                    selectSpace(match)
+                }
+                return true
+            }
+            showToast(res.error ?? "Could not create Space.", isError: true)
+            return false
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    public func renameSpace(_ space: Space, to newLabel: String) async -> Bool {
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.renameSpace(spaceKey: space.spaceKey, label: newLabel.trimmingCharacters(in: .whitespacesAndNewlines))
+            if res.ok {
+                showToast("Renamed Space to \(res.label ?? newLabel)")
+                await refreshNow()
+                return true
+            }
+            showToast(res.error ?? "Could not rename Space.", isError: true)
+            return false
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    public func closeSpace(_ space: Space, force: Bool = false) async -> (closed: Bool, needsForceConfirm: Bool) {
+        isBusyAction = true
+        defer { isBusyAction = false }
+        do {
+            let res = try await api.closeSpace(spaceKey: space.spaceKey, force: force)
+            if res.ok {
+                showToast("Closed Space \(space.label)")
+                if selectedSpaceKey == space.spaceKey {
+                    selectedSpaceKey = snapshot.spaces.first(where: { $0.isAthena })?.spaceKey
+                    selectedPaneId = nil
+                }
+                await refreshNow()
+                return (true, false)
+            }
+            showToast(res.error ?? "Could not close Space.", isError: true)
+            return (false, false)
+        } catch DeskAPIError.conflict(let msg) {
+            showToast(msg, isError: true)
+            return (false, true)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return (false, false)
+        }
+    }
+
+    /// Computes a new ordered array of `workspaceId`s after moving `sourceWorkspaceId` onto `targetWorkspaceId`.
+    /// Returns `nil` when either ID is missing or no position change would occur.
+    public static func reorderedWorkspaceIds(
+        _ currentIds: [String],
+        moving sourceWorkspaceId: String,
+        to targetWorkspaceId: String
+    ) -> [String]? {
+        guard sourceWorkspaceId != targetWorkspaceId,
+              let fromIndex = currentIds.firstIndex(of: sourceWorkspaceId),
+              let toIndex = currentIds.firstIndex(of: targetWorkspaceId)
+        else { return nil }
+        var next = currentIds
+        let moved = next.remove(at: fromIndex)
+        next.insert(moved, at: toIndex)
+        return next
+    }
+
+    /// Moves a Space up (`delta < 0`) or down (`delta > 0`) in the sidebar and persists the order to Herdr.
+    @discardableResult
+    public func moveSpace(_ space: Space, delta: Int) async -> Bool {
+        let currentIds = sortedSpaces.map(\.workspaceId)
+        guard let fromIndex = currentIds.firstIndex(of: space.workspaceId) else { return false }
+        let targetIndex = max(0, min(currentIds.count - 1, fromIndex + delta))
+        guard targetIndex != fromIndex else { return false }
+        var next = currentIds
+        let moved = next.remove(at: fromIndex)
+        next.insert(moved, at: targetIndex)
+        return await reorderSpaces(workspaceIds: next)
+    }
+
+    /// Moves `sourceWorkspaceId` to the position of `targetWorkspaceId` (used by sidebar drag-and-drop).
+    @discardableResult
+    public func moveSpace(workspaceId sourceWorkspaceId: String, to targetWorkspaceId: String) async -> Bool {
+        guard let next = Self.reorderedWorkspaceIds(
+            sortedSpaces.map(\.workspaceId),
+            moving: sourceWorkspaceId,
+            to: targetWorkspaceId
+        ) else { return false }
+        return await reorderSpaces(workspaceIds: next)
+    }
+
+    /// Persists a custom Space sidebar order to Desk v2 (`POST /api/spaces/reorder` -> Herdr) with
+    /// immediate optimistic renumbering and automatic rollback on failure.
+    @discardableResult
+    public func reorderSpaces(workspaceIds: [String]) async -> Bool {
+        let currentOrdered = sortedSpaces
+        let liveById = Dictionary(currentOrdered.map { ($0.workspaceId, $0) }, uniquingKeysWith: { first, _ in first })
+        var finalIds: [String] = []
+        var seen = Set<String>()
+        for raw in workspaceIds {
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, liveById[id] != nil, seen.insert(id).inserted else { continue }
+            finalIds.append(id)
+        }
+        guard !finalIds.isEmpty else { return false }
+        for space in currentOrdered where !seen.contains(space.workspaceId) {
+            finalIds.append(space.workspaceId)
+        }
+        if finalIds == currentOrdered.map(\.workspaceId) {
+            return true
+        }
+
+        let previousSnapshot = snapshot
+        let renumberedSpaces: [Space] = finalIds.enumerated().compactMap { idx, id in
+            guard let sp = liveById[id] else { return nil }
+            return Self.copySpace(sp, number: idx + 1)
+        }
+        snapshot = DeskSnapshot(
+            schemaVersion: snapshot.schemaVersion,
+            generatedAt: snapshot.generatedAt,
+            port: snapshot.port,
+            portKind: snapshot.portKind,
+            herdrOnline: snapshot.herdrOnline,
+            herdrError: snapshot.herdrError,
+            spaces: renumberedSpaces,
+            decisions: snapshot.decisions,
+            permissions: snapshot.permissions,
+            rolloverCandidates: snapshot.rolloverCandidates,
+            voice: snapshot.voice,
+            telemetry: snapshot.telemetry,
+            reviewQueue: snapshot.reviewQueue,
+            security: snapshot.security
+        )
+
+        do {
+            let res = try await api.reorderSpaces(workspaceIds: finalIds)
+            if res.ok {
+                await refreshNow()
+                return true
+            }
+            restoreSpaceOrder(from: previousSnapshot)
+            await refreshNow()
+            showToast(res.error ?? "Could not reorder Spaces.", isError: true)
+            return false
+        } catch {
+            restoreSpaceOrder(from: previousSnapshot)
+            await refreshNow()
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    private func restoreSpaceOrder(from previous: DeskSnapshot) {
+        let prevNumbers = Dictionary(previous.spaces.map { ($0.workspaceId, $0.number) }, uniquingKeysWith: { first, _ in first })
+        let restoredSpaces = snapshot.spaces.map { sp in
+            Self.copySpace(sp, number: prevNumbers[sp.workspaceId] ?? sp.number)
+        }
+        snapshot = DeskSnapshot(
+            schemaVersion: snapshot.schemaVersion,
+            generatedAt: snapshot.generatedAt,
+            port: snapshot.port,
+            portKind: snapshot.portKind,
+            herdrOnline: snapshot.herdrOnline,
+            herdrError: snapshot.herdrError,
+            spaces: restoredSpaces,
+            decisions: snapshot.decisions,
+            permissions: snapshot.permissions,
+            rolloverCandidates: snapshot.rolloverCandidates,
+            voice: snapshot.voice,
+            telemetry: snapshot.telemetry,
+            reviewQueue: snapshot.reviewQueue,
+            security: snapshot.security
+        )
+    }
+
+    private static func copySpace(_ space: Space, number: Int) -> Space {
+        Space(
+            spaceKey: space.spaceKey,
+            workspaceId: space.workspaceId,
+            number: number,
+            label: space.label,
+            isAthena: space.isAthena,
+            focused: space.focused,
+            status: space.status,
+            summary: space.summary,
+            checklist: space.checklist,
+            checklistSource: space.checklistSource,
+            ctxPct: space.ctxPct,
+            activeOffload: space.activeOffload,
+            paneCount: space.paneCount,
+            tabCount: space.tabCount,
+            openDecisionCount: space.openDecisionCount,
+            blockedCount: space.blockedCount,
+            local: space.local,
+            primaryPaneId: space.primaryPaneId,
+            panes: space.panes,
+            feed: space.feed,
+            artifacts: space.artifacts,
+            updatedAt: space.updatedAt,
+            lastFinishedAt: space.lastFinishedAt,
+            blockedSince: space.blockedSince,
+            lastLine: space.lastLine,
+            gitBranch: space.gitBranch,
+            queuedPrompts: space.queuedPrompts
+        )
+    }
+
+    /// One-tap rollover for any live non-private Space (excluding the protected `DESK` server Space).
+    /// Calls `/api/rollover` with `confirmed: true`, `dryRun: false`, and omits `statePath` so Desk v2
+    /// resolves the canonical handover path and synthesizes `HANDOVER.md` automatically if missing.
+    public func triggerRollover(space: Space) async -> Bool {
+        guard !isRollingOver else {
+            showToast("Another rollover is already in progress.", isError: true)
+            return false
+        }
+        // Re-resolve the live Space from the current snapshot so a delayed alert confirmation never targets a stale pane.
+        let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == space.spaceKey }) ?? space
+        guard liveSpace.canRollOver, let targetPane = liveSpace.rolloverTargetPane else {
+            showToast("Roll Over is not available for \(liveSpace.label).", isError: true)
+            return false
+        }
+
+        let candidate = rolloverCandidate(for: liveSpace)
+        let resolvedPaneId: String = {
+            if let cand = candidate, liveSpace.panes.contains(where: { $0.paneId == cand.paneId }) {
+                return cand.paneId
+            }
+            return targetPane.paneId
+        }()
+
+        rollingOverSpaceKey = liveSpace.spaceKey
+        rollingOverSpaceLabel = liveSpace.label
+        isBusyAction = true
+        defer {
+            rollingOverSpaceKey = nil
+            rollingOverSpaceLabel = nil
+            isBusyAction = false
+        }
+
+        do {
+            let req = RolloverRequest(
+                workspaceId: liveSpace.workspaceId,
+                paneId: resolvedPaneId,
+                statePath: nil,
+                label: nil,
+                dryRun: false
+            )
+            let res = try await api.triggerRollover(req)
+            if res.ok {
+                await refreshNow()
+                if selectedSpaceKey == liveSpace.spaceKey,
+                   let newPaneId = res.newPaneId,
+                   !newPaneId.isEmpty
+                {
+                    selectedPaneId = newPaneId
+                }
+                showToast("Fresh lead live in \(liveSpace.label)")
+                return true
+            }
+            showToast(res.error ?? "Rollover failed for \(liveSpace.label).", isError: true)
+            return false
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    public func showToast(_ message: String, isError: Bool = false) {
+        let next = DeskToast(message: message, isError: isError)
+        toast = next
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(isError ? 5.5 : 2.8))
+            if self?.toast?.id == next.id {
+                self?.toast = nil
+            }
+        }
+    }
+
+    // MARK: - Internal Snapshot Handling
+
+    private func handleSnapshotEvent(_ event: SnapshotStreamEvent) {
+        switch event {
+        case .connected:
+            isConnected = true
+            connectionError = nil
+        case .snapshot(let snap):
+            isConnected = true
+            connectionError = nil
+            applySnapshot(snap)
+        case .disconnected(let err):
+            isConnected = false
+            connectionError = err
+        case .deviceRevoked:
+            Task {
+                await unpair()
+                showToast("This iPhone was revoked from Desk v2. Pair again to reconnect.", isError: true)
+            }
+        case .localUnlockExpired:
+            Task { [weak self] in
+                guard let self, self.localLockMode != .off else { return }
+                await self.lockLocalSpaces(notifyServer: false, showFeedback: true)
+            }
+        }
+    }
+
+    private func applySnapshot(_ snap: DeskSnapshot, fromREST: Bool = false) {
+        switch DeskProtocolCompatibility.evaluate(snap.schemaVersion) {
+        case .compatible:
+            protocolVersionWarning = nil
+        case .newerMinor(let version):
+            protocolVersionWarning = "Desk server uses newer protocol (\(version)). Update Desk for full support."
+        case .incompatible(let version):
+            let message = "Incompatible Desk v2 protocol version (\(version)). Update Desk to continue."
+            protocolVersionWarning = message
+            connectionError = message
+            return
+        }
+
+        snapshotApplySequence &+= 1
+        localLockMode = snap.resolvedSecurity.localLockMode
+        snapshot = snap
+        let snapPrivateKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        if !snapPrivateKeys.isEmpty {
+            bookmarkStore.scrubPersistedForPrivateSpaces(privateSpaceKeys: snapPrivateKeys, defaults: defaults)
+        }
+        reconcileOptimisticSends(against: snap, now: nowProvider())
+        voice.enforceLocalPrivacyGuard(snapshot: snap)
+
+        // Default selection: last Space -> ATHENA -> first Space
+        if let key = selectedSpaceKey, snap.spaces.contains(where: { $0.spaceKey == key }) {
+            if let space = snap.spaces.first(where: { $0.spaceKey == key }) {
+                if selectedPaneId == nil || !space.panes.contains(where: { $0.paneId == selectedPaneId }) {
+                    selectedPaneId = space.primaryPaneId
+                }
+            }
+        } else if let athena = snap.spaces.first(where: { $0.isAthena }) {
+            selectedSpaceKey = athena.spaceKey
+            selectedPaneId = athena.primaryPaneId
+        } else if let first = snap.sortedSpaces.first {
+            selectedSpaceKey = first.spaceKey
+            selectedPaneId = first.primaryPaneId
+        }
+
+        detectAndDispatchLocalAlerts(snap)
+    }
+
+    private func detectAndDispatchLocalAlerts(_ snap: DeskSnapshot) {
+        let batch = alertTracker.ingest(snap)
+        guard !batch.isEmpty else { return }
+        for card in batch.newDecisions {
+            notifier?.notifyNewDecision(card)
+        }
+        for blocked in batch.newBlockers {
+            notifier?.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
+        }
+    }
+
+    // MARK: - Optimistic Feed Send Tracking
+
+    private func enqueueOptimisticSend(_ send: OptimisticFeedSend) {
+        var list = optimisticSendsBySpace[send.spaceKey] ?? []
+        list.append(send)
+        optimisticSendsBySpace[send.spaceKey] = list
+        scheduleOptimisticExpiry(id: send.id, spaceKey: send.spaceKey)
+    }
+
+    private func markOptimisticSendDelivered(id: String, spaceKey: String) {
+        guard var list = optimisticSendsBySpace[spaceKey],
+              let idx = list.firstIndex(where: { $0.id == id })
+        else {
+            return
+        }
+        if list[idx].isLocal && !canAccessLocalSpaces {
+            removeOptimisticSend(id: id, spaceKey: spaceKey)
+            return
+        }
+        list[idx].phase = .delivered
+        optimisticSendsBySpace[spaceKey] = list
+        reconcileOptimisticSends(against: snapshot, now: nowProvider())
+    }
+
+    private func removeOptimisticSend(id: String, spaceKey: String) {
+        optimisticExpiryTasks.removeValue(forKey: id)?.cancel()
+        guard var list = optimisticSendsBySpace[spaceKey] else { return }
+        list.removeAll { $0.id == id }
+        if list.isEmpty {
+            optimisticSendsBySpace.removeValue(forKey: spaceKey)
+        } else {
+            optimisticSendsBySpace[spaceKey] = list
+        }
+    }
+
+    private func scheduleOptimisticExpiry(id: String, spaceKey: String) {
+        optimisticExpiryTasks.removeValue(forKey: id)?.cancel()
+        let timeout = max(0.05, optimisticSendTimeoutInterval)
+        optimisticExpiryTasks[id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            guard !Task.isCancelled else { return }
+            self?.removeOptimisticSend(id: id, spaceKey: spaceKey)
+        }
+    }
+
+    private func reconcileOptimisticSends(against snap: DeskSnapshot, now: Date) {
+        guard !optimisticSendsBySpace.isEmpty else { return }
+        let spacesByKey = Dictionary(snap.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+
+        var updated: [String: [OptimisticFeedSend]] = [:]
+        var survivingIds: Set<String> = []
+
+        for (spaceKey, pending) in optimisticSendsBySpace {
+            let privacyFiltered: [OptimisticFeedSend]
+            if !canAccessLocalSpaces {
+                if privateSpaceKeys.contains(spaceKey) {
+                    privacyFiltered = []
+                } else {
+                    privacyFiltered = pending.filter { !$0.isLocal }
+                }
+            } else {
+                privacyFiltered = pending
+            }
+            guard !privacyFiltered.isEmpty else { continue }
+
+            let next: [OptimisticFeedSend]
+            if let space = spacesByKey[spaceKey] {
+                next = OptimisticFeedSendReconciler.reconcile(
+                    pending: privacyFiltered,
+                    against: space.feed,
+                    now: now,
+                    timeoutInterval: optimisticSendTimeoutInterval
+                )
+            } else if !snap.spaces.isEmpty {
+                // Space was removed from snapshot; retain only in-flight `.sending` entries until HTTP finishes.
+                next = privacyFiltered.filter {
+                    $0.phase == .sending && now.timeIntervalSince($0.sentAt) < optimisticSendTimeoutInterval
+                }
+            } else {
+                next = privacyFiltered.filter {
+                    now.timeIntervalSince($0.sentAt) < optimisticSendTimeoutInterval
+                }
+            }
+
+            if !next.isEmpty {
+                updated[spaceKey] = next
+                for entry in next {
+                    survivingIds.insert(entry.id)
+                }
+            }
+        }
+
+        for (id, task) in optimisticExpiryTasks where !survivingIds.contains(id) {
+            task.cancel()
+            optimisticExpiryTasks.removeValue(forKey: id)
+        }
+
+        if updated != optimisticSendsBySpace {
+            optimisticSendsBySpace = updated
+        }
+    }
+
+    private func scrubLocalOptimisticSends() {
+        guard !optimisticSendsBySpace.isEmpty else { return }
+        let privateSpaceKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        var updated: [String: [OptimisticFeedSend]] = [:]
+        var survivingIds: Set<String> = []
+
+        for (spaceKey, pending) in optimisticSendsBySpace {
+            if privateSpaceKeys.contains(spaceKey) {
+                continue
+            }
+            let kept = pending.filter { !$0.isLocal }
+            if !kept.isEmpty {
+                updated[spaceKey] = kept
+                for entry in kept {
+                    survivingIds.insert(entry.id)
+                }
+            }
+        }
+
+        for (id, task) in optimisticExpiryTasks where !survivingIds.contains(id) {
+            task.cancel()
+            optimisticExpiryTasks.removeValue(forKey: id)
+        }
+
+        optimisticSendsBySpace = updated
+    }
+
+    private func clearAllOptimisticSends() {
+        for task in optimisticExpiryTasks.values {
+            task.cancel()
+        }
+        optimisticExpiryTasks.removeAll()
+        optimisticSendsBySpace.removeAll()
+    }
+
+    // MARK: - Clickable File Links & In-App Preview
+
+    /// Classifies and handles a link tapped in a Feed message, Markdown preview, or HTML board.
+    /// Local `file://` URLs push onto `filePreviewHistory` and open/update `activeFilePreviewRequest`;
+    /// external `http://`/`https://` links return `.openExternalInBrowser` so the UI opens Safari/default browser.
+    @discardableResult
+    public func openFileLink(_ url: URL) -> FileLinkAction {
+        let action = FileLinkRouter.classify(url)
+        switch action {
+        case .openFilePreview(let normalizedPath, let fragment, let originalURL):
+            let request = FilePreviewSheetRequest(
+                path: normalizedPath,
+                fragment: fragment,
+                originalURL: originalURL
+            )
+            filePreviewHistory.push(request)
+            activeFilePreviewRequest = filePreviewHistory.current
+            return action
+        case .openExternalInBrowser:
+            return action
+        case .unsupported:
+            showToast("Unsupported link: \(url.scheme ?? "unknown")", isError: true)
+            return action
+        }
+    }
+
+    /// Navigates backward in the active file preview history without pushing a duplicate entry.
+    public func goBackInFilePreview() {
+        if let previous = filePreviewHistory.goBack() {
+            activeFilePreviewRequest = previous
+        }
+    }
+
+    /// Navigates forward in the active file preview history without pushing a duplicate entry.
+    public func goForwardInFilePreview() {
+        if let next = filePreviewHistory.goForward() {
+            activeFilePreviewRequest = next
+        }
+    }
+
+    /// Closes the in-app file preview pane/sheet and clears its navigation history.
+    public func closeFilePreview() {
+        activeFilePreviewRequest = nil
+        filePreviewHistory.clear()
+    }
+
+    /// Resolves a local file path through Desk v2 `POST /api/files/resolve`.
+    public func resolveFilePreview(path: String) async throws -> FilePreviewResponse {
+        try await api.resolveFilePreview(path: path)
+    }
+
+    /// Builds an authenticated `URLRequest` for `GET /api/files/view/:token/*`.
+    public func makeFileViewURLRequest(viewUrl: String, fragment: String? = nil) async throws -> URLRequest {
+        try await api.makeFileViewURLRequest(viewUrl: viewUrl, fragment: fragment)
+    }
+
+    /// Fetches authenticated preview bytes from `GET /api/files/view/:token/*`.
+    public func fetchFileViewData(viewUrl: String) async throws -> (Data, String?) {
+        try await api.fetchFileViewData(viewUrl: viewUrl)
+    }
+
+    /// Returns the currently configured Desk v2 server base URL.
+    public func currentServerBaseURL() async -> URL {
+        await auth.currentServerURL()
+    }
+
+    // MARK: - Daily Task & Review Queue
+
+    /// Single source of truth for locked-state Queue item visibility across snapshot redaction,
+    /// live UI filtering, and mutation reconciliation.
+    public static func isReviewItemVisibleWhileLocked(_ item: ReviewQueueItem, spaces: [Space]) -> Bool {
+        if item.local { return false }
+        if let link = item.linkPath, !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if let matchedSpace = resolveReviewQueueSpace(for: item, in: spaces), matchedSpace.isPrivateLocal {
+            return false
+        }
+        return true
+    }
+
+    public static func redactedReviewQueue(_ queue: ReviewQueueSummary, spaces: [Space]) -> ReviewQueueSummary {
+        let publicItems = queue.items.filter { isReviewItemVisibleWhileLocked($0, spaces: spaces) }
+        return ReviewQueueSummary.recomputed(items: publicItems)
+    }
+
+    /// All Review Queue items safe to display under the current local privacy lock state.
+    public var visibleReviewQueueItems: [ReviewQueueItem] {
+        guard let queue = snapshot.reviewQueue else { return [] }
+        if canAccessLocalSpaces {
+            return queue.items
+        }
+        return queue.items.filter { Self.isReviewItemVisibleWhileLocked($0, spaces: snapshot.spaces) }
+    }
+
+    /// Open queue items sorted high-priority first, then blockers/decisions/reviews/tasks, then newest first.
+    public var openReviewQueueItems: [ReviewQueueItem] {
+        visibleReviewQueueItems
+            .filter { $0.status == .open }
+            .sorted { lhs, rhs in
+                if lhs.priority != rhs.priority {
+                    return lhs.priority == .high
+                }
+                let lhsRank = Self.reviewKindRank(lhs.kind)
+                let rhsRank = Self.reviewKindRank(rhs.kind)
+                if lhsRank != rhsRank {
+                    return lhsRank < rhsRank
+                }
+                if lhs.updatedAt != rhs.updatedAt {
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+    }
+
+    /// Completed queue items sorted newest first.
+    public var completedReviewQueueItems: [ReviewQueueItem] {
+        visibleReviewQueueItems
+            .filter { $0.status == .done }
+            .sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt {
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+    }
+
+    public var reviewQueueOpenCount: Int {
+        visibleReviewQueueItems.reduce(into: 0) { count, item in
+            if item.status == .open { count += 1 }
+        }
+    }
+
+    public var reviewQueueHighPriorityCount: Int {
+        visibleReviewQueueItems.reduce(into: 0) { count, item in
+            if item.status == .open && item.priority == .high { count += 1 }
+        }
+    }
+
+    /// Matches a queue item's `spaceId` or `spaceLabel` against active Spaces.
+    public func resolveReviewQueueSpace(for item: ReviewQueueItem) -> Space? {
+        Self.resolveReviewQueueSpace(for: item, in: snapshot.spaces)
+    }
+
+    private static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
+        if let rawId = item.spaceId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawId.isEmpty {
+            if let match = spaces.first(where: {
+                $0.spaceKey == rawId || $0.workspaceId == rawId || $0.label.caseInsensitiveCompare(rawId) == .orderedSame
+            }) {
+                return match
+            }
+        }
+        if let rawLabel = item.spaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLabel.isEmpty {
+            if let match = spaces.first(where: { $0.label.caseInsensitiveCompare(rawLabel) == .orderedSame }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// Opens a review queue item's `linkPath` (POSIX path or `file://` URL) in the in-app file viewer.
+    @discardableResult
+    public func openReviewQueueLink(_ linkPath: String) -> Bool {
+        let trimmed = linkPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.lowercased().hasPrefix("file://"), let url = URL(string: trimmed) {
+            if case .openFilePreview = openFileLink(url) {
+                return true
+            }
+            return false
+        }
+        guard let normalized = FileLinkParser.normalizeLocalPathString(trimmed),
+              let fileURL = FileLinkParser.fileURL(forLocalPath: normalized.path)
+        else {
+            showToast("Could not open link path.", isError: true)
+            return false
+        }
+        filePreviewHistory.push(
+            FilePreviewSheetRequest(
+                path: normalized.path,
+                fragment: normalized.fragment,
+                originalURL: fileURL
+            )
+        )
+        activeFilePreviewRequest = filePreviewHistory.current
+        return true
+    }
+
+    /// Creates a new personal daily task in the Review Queue with optimistic append and per-item rollback on failure.
+    @discardableResult
+    public func createReviewTask(title: String, priority: ReviewQueuePriority = .normal) async -> Bool {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return false }
+
+        let tempId = "optimistic-task-\(UUID().uuidString)"
+        let optimisticItem = ReviewQueueItem(
+            id: tempId,
+            title: cleanTitle,
+            subtitle: nil,
+            kind: .task,
+            source: "manual",
+            status: .open,
+            priority: priority,
+            spaceId: nil,
+            spaceLabel: nil,
+            linkPath: nil,
+            updatedAt: nowProvider().timeIntervalSince1970 * 1000.0,
+            local: false
+        )
+        var nextItems = snapshot.reviewQueue?.items ?? []
+        nextItems.insert(optimisticItem, at: 0)
+        applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: nextItems))
+
+        do {
+            let res = try await api.createReviewTask(title: cleanTitle, priority: priority)
+            if res.locked == true {
+                removeOptimisticReviewItem(id: tempId)
+                reviewQueueNeedsUnlock = true
+                showToast(res.error ?? "Unlock private local access to edit the Queue.", isError: true)
+                return false
+            }
+            guard res.ok else {
+                removeOptimisticReviewItem(id: tempId)
+                showToast(res.error ?? "Could not add task to Queue.", isError: true)
+                return false
+            }
+            reviewQueueNeedsUnlock = false
+            if let serverQueue = res.resolvedQueue {
+                applyReviewQueueUpdate(serverQueue)
+            } else if let created = res.item {
+                let currentItems = (snapshot.reviewQueue?.items ?? []).filter { $0.id != tempId && $0.id != created.id }
+                applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: [created] + currentItems))
+            } else {
+                removeOptimisticReviewItem(id: tempId)
+            }
+            await refreshNow()
+            return true
+        } catch {
+            removeOptimisticReviewItem(id: tempId)
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    /// Updates a Review Queue item's status (`open` / `done` / `dismissed`) optimistically with per-item rollback on error.
+    @discardableResult
+    public func setReviewItemStatus(id: String, status: ReviewQueueStatus) async -> Bool {
+        guard !id.hasPrefix("optimistic-task-") else { return false }
+        let originalItem = snapshot.reviewQueue?.items.first(where: { $0.id == id })
+        let nowMs = nowProvider().timeIntervalSince1970 * 1000.0
+        if let existing = snapshot.reviewQueue?.items {
+            let updated = existing.map { item in
+                item.id == id ? item.withStatus(status, updatedAt: nowMs) : item
+            }
+            applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: updated))
+        }
+
+        do {
+            let res = try await api.updateReviewItemStatus(id: id, status: status)
+            if res.locked == true {
+                restoreReviewItem(originalItem)
+                reviewQueueNeedsUnlock = true
+                showToast(res.error ?? "Unlock private local access to update Queue items.", isError: true)
+                return false
+            }
+            guard res.ok else {
+                restoreReviewItem(originalItem)
+                showToast(res.error ?? "Could not update Queue item.", isError: true)
+                return false
+            }
+            reviewQueueNeedsUnlock = false
+            if let serverQueue = res.resolvedQueue {
+                applyReviewQueueUpdate(serverQueue)
+            } else if let updatedItem = res.item, let existing = snapshot.reviewQueue?.items {
+                let reconciled = existing.map { $0.id == updatedItem.id ? updatedItem : $0 }
+                applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: reconciled))
+            }
+            await refreshNow()
+            return true
+        } catch {
+            restoreReviewItem(originalItem)
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    /// Deletes a Review Queue item optimistically with per-item rollback on error.
+    @discardableResult
+    public func deleteReviewItem(id: String) async -> Bool {
+        guard !id.hasPrefix("optimistic-task-") else { return false }
+        let originalItem = snapshot.reviewQueue?.items.first(where: { $0.id == id })
+        if let existing = snapshot.reviewQueue?.items {
+            let filtered = existing.filter { $0.id != id }
+            applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: filtered))
+        }
+
+        do {
+            let res = try await api.deleteReviewItem(id: id)
+            if res.locked == true {
+                restoreReviewItem(originalItem)
+                reviewQueueNeedsUnlock = true
+                showToast(res.error ?? "Unlock private local access to delete Queue items.", isError: true)
+                return false
+            }
+            guard res.ok else {
+                restoreReviewItem(originalItem)
+                showToast(res.error ?? "Could not delete Queue item.", isError: true)
+                return false
+            }
+            reviewQueueNeedsUnlock = false
+            if let serverQueue = res.resolvedQueue {
+                applyReviewQueueUpdate(serverQueue)
+            }
+            await refreshNow()
+            return true
+        } catch {
+            restoreReviewItem(originalItem)
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
+    }
+
+    private func removeOptimisticReviewItem(id: String) {
+        guard let existing = snapshot.reviewQueue?.items else { return }
+        let remaining = existing.filter { $0.id != id }
+        applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: remaining))
+    }
+
+    private func restoreReviewItem(_ original: ReviewQueueItem?) {
+        guard let original else { return }
+        var current = snapshot.reviewQueue?.items ?? []
+        if let idx = current.firstIndex(where: { $0.id == original.id }) {
+            current[idx] = original
+        } else {
+            current.insert(original, at: 0)
+        }
+        applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: current))
+    }
+
+    private func applyReviewQueueUpdate(_ queue: ReviewQueueSummary?) {
+        let nextQueue: ReviewQueueSummary? = queue.map { q in
+            canAccessLocalSpaces ? q : Self.redactedReviewQueue(q, spaces: snapshot.spaces)
+        }
+        snapshot = DeskSnapshot(
+            schemaVersion: snapshot.schemaVersion,
+            generatedAt: snapshot.generatedAt,
+            port: snapshot.port,
+            portKind: snapshot.portKind,
+            herdrOnline: snapshot.herdrOnline,
+            herdrError: snapshot.herdrError,
+            spaces: snapshot.spaces,
+            decisions: snapshot.decisions,
+            permissions: snapshot.permissions,
+            rolloverCandidates: snapshot.rolloverCandidates,
+            voice: snapshot.voice,
+            telemetry: snapshot.telemetry,
+            reviewQueue: nextQueue,
+            security: snapshot.security
+        )
+    }
+
+    // MARK: - Read-Only Linear Roadmap
+
+    public func loadLinearRoadmap(force: Bool = false) async {
+        guard isPaired, !isLoadingRoadmap else { return }
+        if !force, let existing = linearRoadmap, !existing.isUnsupportedServer {
+            return
+        }
+        let gen = roadmapGeneration
+        isLoadingRoadmap = true
+        roadmapError = nil
+        defer {
+            if roadmapGeneration == gen {
+                isLoadingRoadmap = false
+            }
+        }
+        do {
+            let fetched = try await api.fetchLinearRoadmap()
+            guard roadmapGeneration == gen, isPaired else { return }
+            linearRoadmap = fetched
+            roadmapError = fetched.isUnsupportedServer ? nil : fetched.error
+        } catch {
+            guard roadmapGeneration == gen, isPaired else { return }
+            roadmapError = error.localizedDescription
+        }
+    }
+
+    public func refreshLinearRoadmap() async {
+        guard isPaired, !isLoadingRoadmap else { return }
+        let gen = roadmapGeneration
+        isLoadingRoadmap = true
+        roadmapError = nil
+        defer {
+            if roadmapGeneration == gen {
+                isLoadingRoadmap = false
+            }
+        }
+        do {
+            let refreshed = try await api.refreshLinearRoadmap()
+            guard roadmapGeneration == gen, isPaired else { return }
+            linearRoadmap = refreshed
+            roadmapError = refreshed.isUnsupportedServer ? nil : refreshed.error
+        } catch {
+            guard roadmapGeneration == gen, isPaired else { return }
+            roadmapError = error.localizedDescription
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    /// Personal-team staging mutation (`POST /api/linear/issues/:id/stage`).
+    /// Updates local roadmap state immediately on success and triggers a fresh roadmap sync.
+    @discardableResult
+    public func stageLinearIssue(issueId: String, action: LinearStagingAction) async -> Bool {
+        guard isPaired else { return false }
+        let cleanId = issueId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return false }
+
+        let personalTeamKey = LinearLanesFormatter.personalTeamKey(in: linearRoadmap)
+        if let existing = LinearLanesFormatter.allIssuesById(in: linearRoadmap)[cleanId],
+           !LinearLanesFormatter.isPersonalWritable(existing, personalTeamKey: personalTeamKey)
+        {
+            let msg = "Staging is restricted to personal team issues (read-only for \(existing.teamKey))."
+            stagingError = msg
+            stagingErrorIssueId = cleanId
+            showToast(msg, isError: true)
+            return false
+        }
+
+        let sessionGen = stagingSessionGeneration
+        stagingIssueId = cleanId
+        stagingAction = action
+        stagingError = nil
+        stagingErrorIssueId = nil
+        defer {
+            if stagingIssueId == cleanId {
+                stagingIssueId = nil
+                stagingAction = nil
+            }
+        }
+
+        do {
+            let res = try await api.stageLinearIssue(issueId: cleanId, action: action)
+            guard stagingSessionGeneration == sessionGen, isPaired else { return false }
+            guard res.ok else {
+                let msg = res.error ?? "Could not update Linear staging."
+                stagingError = msg
+                stagingErrorIssueId = cleanId
+                showToast(msg, isError: true)
+                return false
+            }
+
+            if let snap = linearRoadmap {
+                let updatedProjects = snap.projects.map { proj -> LinearProject in
+                    let updatedIssues = proj.issues.map { issue -> LinearIssue in
+                        guard issue.id == cleanId || issue.identifier == cleanId else { return issue }
+                        return issue.updatingStaging(
+                            stateName: res.stateName,
+                            stateType: res.stateType,
+                            labels: res.labels
+                        )
+                    }
+                    return LinearProject(
+                        id: proj.id,
+                        name: proj.name,
+                        description: proj.description,
+                        url: proj.url,
+                        state: proj.state,
+                        progress: proj.progress,
+                        color: proj.color,
+                        startDate: proj.startDate,
+                        targetDate: proj.targetDate,
+                        teamIds: proj.teamIds,
+                        teamKeys: proj.teamKeys,
+                        leadId: proj.leadId,
+                        leadName: proj.leadName,
+                        isMine: proj.isMine,
+                        milestones: proj.milestones,
+                        issues: updatedIssues
+                    )
+                }
+                linearRoadmap = LinearRoadmapSnapshot(
+                    version: snap.version,
+                    available: snap.available,
+                    updatedAt: snap.updatedAt,
+                    error: snap.error,
+                    viewer: snap.viewer,
+                    defaultTeamKey: snap.defaultTeamKey,
+                    teams: snap.teams,
+                    projects: updatedProjects,
+                    isUnsupportedServer: snap.isUnsupportedServer
+                )
+            }
+            showToast("\(res.identifier ?? "Issue") -> \(action.displayTitle)")
+            Task { [weak self] in
+                await self?.refreshLinearRoadmap()
+            }
+            return true
+        } catch {
+            guard stagingSessionGeneration == sessionGen, isPaired else { return false }
+            let msg = error.localizedDescription
+            stagingError = msg
+            stagingErrorIssueId = cleanId
+            showToast(msg, isError: true)
+            return false
+        }
+    }
+
+    // MARK: - Local Device Pairing & Management (local loopback Mac sessions only)
+
+    public func loadPairedDevices() async {
+        guard isLocalLoopbackSession else { return }
+        let gen = pairedDevicesGeneration
+        isLoadingPairedDevices = true
+        pairedDevicesError = nil
+        defer {
+            if pairedDevicesGeneration == gen {
+                isLoadingPairedDevices = false
+            }
+        }
+        do {
+            let res = try await api.fetchPairedDevices()
+            guard pairedDevicesGeneration == gen, isLocalLoopbackSession else { return }
+            if res.ok {
+                tailnetInfo = res.tailnet
+                pairedDevices = res.devices
+                pairedDevicesError = nil
+            } else {
+                pairedDevicesError = res.error ?? "Could not load paired devices."
+            }
+        } catch {
+            guard pairedDevicesGeneration == gen, isLocalLoopbackSession else { return }
+            pairedDevicesError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func generatePairingCode(label: String) async -> PairingCodeResponse? {
+        guard isLocalLoopbackSession else { return nil }
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveLabel = cleanLabel.isEmpty ? "My iPhone" : cleanLabel
+        let gen = pairedDevicesGeneration
+        isGeneratingPairingCode = true
+        pairedDevicesError = nil
+        defer {
+            if pairedDevicesGeneration == gen {
+                isGeneratingPairingCode = false
+            }
+        }
+        do {
+            let res = try await api.createPairingCode(label: effectiveLabel)
+            guard pairedDevicesGeneration == gen, isLocalLoopbackSession else { return nil }
+            if res.ok, res.code != nil {
+                generatedPairingCode = res
+                pairedDevicesError = nil
+                showToast("Pairing code ready for \(res.label ?? effectiveLabel)")
+                return res
+            }
+            let msg = res.error ?? "Could not generate pairing code."
+            pairedDevicesError = msg
+            showToast(msg, isError: true)
+            return nil
+        } catch {
+            guard pairedDevicesGeneration == gen, isLocalLoopbackSession else { return nil }
+            let msg = error.localizedDescription
+            pairedDevicesError = msg
+            showToast(msg, isError: true)
+            return nil
+        }
+    }
+
+    public func clearGeneratedPairingCode() {
+        generatedPairingCode = nil
+    }
+
+    @discardableResult
+    public func forgetPairedDevice(id: String) async -> Bool {
+        guard isLocalLoopbackSession else { return false }
+        let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return false }
+        let gen = pairedDevicesGeneration
+        forgettingDeviceId = cleanId
+        pairedDevicesError = nil
+        defer {
+            if pairedDevicesGeneration == gen, forgettingDeviceId == cleanId {
+                forgettingDeviceId = nil
+            }
+        }
+        do {
+            let res = try await api.forgetPairedDevice(id: cleanId)
+            guard pairedDevicesGeneration == gen, isLocalLoopbackSession else { return false }
+            if res.ok {
+                pairedDevices.removeAll { $0.id == cleanId }
+                showToast("Removed paired device")
+                await loadPairedDevices()
+                return true
+            }
+            let msg = res.error ?? "Could not forget device."
+            pairedDevicesError = msg
+            showToast(msg, isError: true)
+            return false
+        } catch {
+            guard pairedDevicesGeneration == gen, isLocalLoopbackSession else { return false }
+            let msg = error.localizedDescription
+            pairedDevicesError = msg
+            showToast(msg, isError: true)
+            return false
+        }
+    }
+
+    // MARK: - Owner-Only Speaker Gate & Multi-Condition Enrollment
+
+    public func loadSpeakerGate(force: Bool = false) async {
+        guard isPaired, !isLoadingSpeakerGate else { return }
+        if !force, let existing = speakerGate, !existing.isUnsupportedServer {
+            return
+        }
+        let gen = speakerGateGeneration
+        isLoadingSpeakerGate = true
+        speakerGateError = nil
+        defer {
+            if speakerGateGeneration == gen {
+                isLoadingSpeakerGate = false
+            }
+        }
+        do {
+            let fetched = try await api.fetchSpeakerGate()
+            guard speakerGateGeneration == gen, isPaired else { return }
+            speakerGate = fetched
+            speakerGateError = nil
+        } catch {
+            guard speakerGateGeneration == gen, isPaired else { return }
+            speakerGateError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func updateSpeakerGate(
+        mode: SpeakerGateMode? = nil,
+        allowOwnerInterrupt: Bool? = nil,
+        threshold: Double? = nil
+    ) async -> Bool {
+        guard isPaired, !isUpdatingSpeakerGate else { return false }
+        if let mode, mode.requiresEnrollment, speakerGate?.hasEnrolledVoiceprint != true {
+            speakerGateError = "Enroll at least 1 voice clip before enabling \(mode.label) mode."
+            return false
+        }
+        let gen = speakerGateGeneration
+        isUpdatingSpeakerGate = true
+        speakerGateError = nil
+        defer {
+            if speakerGateGeneration == gen {
+                isUpdatingSpeakerGate = false
+            }
+        }
+        do {
+            let updated = try await api.updateSpeakerGate(
+                mode: mode,
+                allowOwnerInterrupt: allowOwnerInterrupt,
+                threshold: threshold
+            )
+            guard speakerGateGeneration == gen, isPaired else { return false }
+            speakerGate = updated
+            speakerGateError = nil
+            return true
+        } catch {
+            guard speakerGateGeneration == gen, isPaired else { return false }
+            let msg = error.localizedDescription
+            speakerGateError = msg
+            showToast(msg, isError: true)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func enrollSpeakerClip(
+        condition: SpeakerEnrollmentCondition,
+        pcm16: Data,
+        sampleRate: Int = SpeakerEnrollmentPolicy.sampleRate
+    ) async -> SpeakerEnrollResponse? {
+        guard isPaired, !isEnrollingVoiceprint else { return nil }
+        let gen = speakerGateGeneration
+        isEnrollingVoiceprint = true
+        speakerGateError = nil
+        defer {
+            if speakerGateGeneration == gen {
+                isEnrollingVoiceprint = false
+            }
+        }
+        do {
+            let response = try await api.enrollSpeakerClip(
+                condition: condition,
+                pcm16: pcm16,
+                sampleRate: sampleRate
+            )
+            guard speakerGateGeneration == gen, isPaired else { return nil }
+            if let nextState = response.state {
+                speakerGate = nextState
+            } else {
+                await loadSpeakerGate(force: true)
+            }
+            if response.ok {
+                let clipLabel = response.clipCount == 1 ? "1 clip" : "\(response.clipCount) clips"
+                showToast("Enrolled \(condition.label) (\(clipLabel))")
+            } else if let err = response.error, !err.isEmpty {
+                speakerGateError = err
+                showToast(err, isError: true)
+            }
+            return response
+        } catch {
+            guard speakerGateGeneration == gen, isPaired else { return nil }
+            let msg = error.localizedDescription
+            speakerGateError = msg
+            showToast(msg, isError: true)
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func clearSpeakerEnrollment(condition: SpeakerEnrollmentCondition? = nil) async -> Bool {
+        guard isPaired, !isUpdatingSpeakerGate, !isEnrollingVoiceprint else { return false }
+        let gen = speakerGateGeneration
+        isUpdatingSpeakerGate = true
+        speakerGateError = nil
+        defer {
+            if speakerGateGeneration == gen {
+                isUpdatingSpeakerGate = false
+            }
+        }
+        do {
+            let updated = try await api.deleteSpeakerEnrollment(condition: condition)
+            guard speakerGateGeneration == gen, isPaired else { return false }
+            speakerGate = updated
+            speakerGateError = nil
+            if let condition {
+                showToast("Cleared \(condition.label) voiceprint")
+            } else {
+                showToast("Reset all voiceprints")
+            }
+            return true
+        } catch {
+            guard speakerGateGeneration == gen, isPaired else { return false }
+            let msg = error.localizedDescription
+            speakerGateError = msg
+            showToast(msg, isError: true)
+            return false
+        }
+    }
+
+    private static func reviewKindRank(_ kind: ReviewQueueKind) -> Int {
+        switch kind {
+        case .blocker: return 0
+        case .decision: return 1
+        case .review: return 2
+        case .task: return 3
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
+}

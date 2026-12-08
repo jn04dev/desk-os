@@ -1,0 +1,492 @@
+import Foundation
+
+/// Marker distinguishing unordered bullets from numbered list entries.
+public enum MarkdownListMarker: Equatable, Sendable {
+    case bullet
+    case ordered(Int)
+}
+
+/// A single item inside a Markdown list block, preserving nesting depth and inline Markdown text.
+public struct MarkdownListItem: Equatable, Sendable {
+    public let marker: MarkdownListMarker
+    public let indentLevel: Int
+    public let text: String
+
+    public init(marker: MarkdownListMarker, indentLevel: Int, text: String) {
+        self.marker = marker
+        self.indentLevel = indentLevel
+        self.text = text
+    }
+}
+
+/// Platform-agnostic block-level Markdown AST node rendered by both Desk iOS and Desk macOS.
+public enum MarkdownBlock: Equatable, Sendable {
+    case heading(level: Int, text: String)
+    case paragraph(String)
+    case list([MarkdownListItem])
+    case blockquote([MarkdownBlock])
+    case codeBlock(language: String, code: String)
+    case thematicBreak
+}
+
+/// Pure-Foundation, single-pass block-level Markdown parser designed for CLI agent output and artifacts.
+///
+/// Supports ATX headings (`#`..`######`), unordered lists (`-`, `*`, `+`, `•` with nested indentation),
+/// ordered lists (`1.`, `2.`), blockquotes (`>`), thematic breaks (`---`, `***`, `___`), fenced code
+/// blocks (```` ``` ```` and `~~~`), and multi-line paragraphs while preserving inline Markdown spans.
+public enum MarkdownBlockParser {
+    private static let maxBlockquoteDepth = 4
+    private static let maxListIndentLevel = 4
+
+    public static func parse(_ input: String) -> [MarkdownBlock] {
+        guard !input.isEmpty else { return [] }
+        let normalized = input
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        return parseLines(lines, blockquoteDepth: 0)
+    }
+
+    // MARK: - Core Line Scanner
+
+    private static func parseLines(_ lines: [String], blockquoteDepth: Int) -> [MarkdownBlock] {
+        var blocks: [MarkdownBlock] = []
+        var paragraphLines: [String] = []
+        var listItems: [MarkdownListItem] = []
+        var listIndentStack: [Int] = []
+
+        func flushParagraph() {
+            guard !paragraphLines.isEmpty else { return }
+            blocks.append(.paragraph(paragraphLines.joined(separator: "\n")))
+            paragraphLines.removeAll(keepingCapacity: true)
+        }
+
+        func flushList() {
+            guard !listItems.isEmpty else { return }
+            blocks.append(.list(listItems))
+            listItems.removeAll(keepingCapacity: true)
+            listIndentStack.removeAll(keepingCapacity: true)
+        }
+
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+
+            // 1. Blank line flushes any open paragraph or list.
+            if isBlankLine(line) {
+                flushParagraph()
+                flushList()
+                index += 1
+                continue
+            }
+
+            // 2. Fenced code block (``` or ~~~).
+            if let fence = parseCodeFenceOpener(line) {
+                flushParagraph()
+                flushList()
+                var codeLines: [String] = []
+                index += 1
+                while index < lines.count {
+                    let codeLine = lines[index]
+                    if isCodeFenceCloser(codeLine, fenceChar: fence.char, minLength: fence.length) {
+                        index += 1
+                        break
+                    }
+                    codeLines.append(stripLeadingSpaces(codeLine, maxSpaces: fence.leadingSpaces))
+                    index += 1
+                }
+                blocks.append(.codeBlock(language: fence.language, code: codeLines.joined(separator: "\n")))
+                continue
+            }
+
+            // 3. ATX Heading (# through ######, requiring whitespace or EOL after #).
+            if let heading = parseATXHeading(line) {
+                flushParagraph()
+                flushList()
+                blocks.append(.heading(level: heading.level, text: heading.text))
+                index += 1
+                continue
+            }
+
+            // 4. Thematic break (---, ***, ___) — checked before bullet lists so `* * *` / `- - -` match here.
+            if isThematicBreak(line) {
+                flushParagraph()
+                flushList()
+                blocks.append(.thematicBreak)
+                index += 1
+                continue
+            }
+
+            // 5. Blockquote (> ...) — collect consecutive blockquote lines and recursively parse inner blocks.
+            if blockquoteDepth < maxBlockquoteDepth, let firstQuoted = parseBlockquoteLine(line) {
+                flushParagraph()
+                flushList()
+                var quotedLines: [String] = [firstQuoted]
+                index += 1
+                while index < lines.count, let nextQuoted = parseBlockquoteLine(lines[index]) {
+                    quotedLines.append(nextQuoted)
+                    index += 1
+                }
+                let innerBlocks = parseLines(quotedLines, blockquoteDepth: blockquoteDepth + 1)
+                if !innerBlocks.isEmpty {
+                    blocks.append(.blockquote(innerBlocks))
+                }
+                continue
+            }
+
+            // 6. Unordered or ordered list item.
+            if let parsedItem = parseListItemLine(line) {
+                flushParagraph()
+
+                let indentLevel: Int
+                if listIndentStack.isEmpty {
+                    listIndentStack = [parsedItem.indentColumns]
+                    indentLevel = 0
+                } else {
+                    if parsedItem.indentColumns > listIndentStack[listIndentStack.count - 1] {
+                        listIndentStack.append(parsedItem.indentColumns)
+                    } else {
+                        while listIndentStack.count > 1 && parsedItem.indentColumns < listIndentStack[listIndentStack.count - 1] {
+                            listIndentStack.removeLast()
+                        }
+                        if parsedItem.indentColumns > listIndentStack[listIndentStack.count - 1] {
+                            listIndentStack.append(parsedItem.indentColumns)
+                        }
+                    }
+                    let candidateLevel = min(listIndentStack.count - 1, maxListIndentLevel)
+
+                    // Top-level switch between unordered and ordered starts a fresh list block.
+                    if candidateLevel == 0,
+                       let firstExisting = listItems.first,
+                       !sameListFamily(firstExisting.marker, parsedItem.marker)
+                    {
+                        flushList()
+                        listIndentStack = [parsedItem.indentColumns]
+                        indentLevel = 0
+                    } else {
+                        indentLevel = candidateLevel
+                    }
+                }
+
+                listItems.append(
+                    MarkdownListItem(
+                        marker: parsedItem.marker,
+                        indentLevel: indentLevel,
+                        text: parsedItem.text
+                    )
+                )
+                index += 1
+                continue
+            }
+
+            // 7. Indented continuation line inside an active list item.
+            if !listItems.isEmpty, leadingIndentColumns(of: line) > 0 {
+                let continuation = trimLeadingSpacesAndTabs(line)
+                if !continuation.isEmpty {
+                    let last = listItems[listItems.count - 1]
+                    listItems[listItems.count - 1] = MarkdownListItem(
+                        marker: last.marker,
+                        indentLevel: last.indentLevel,
+                        text: last.text.isEmpty ? continuation : "\(last.text)\n\(continuation)"
+                    )
+                }
+                index += 1
+                continue
+            }
+
+            // 8. Ordinary prose line: flush any active list and accumulate into a paragraph.
+            flushList()
+            paragraphLines.append(line)
+            index += 1
+        }
+
+        flushParagraph()
+        flushList()
+        return blocks
+    }
+
+    // MARK: - Block Matchers
+
+    private struct CodeFenceOpener {
+        let char: Character
+        let length: Int
+        let leadingSpaces: Int
+        let language: String
+    }
+
+    private static func parseCodeFenceOpener(_ line: String) -> CodeFenceOpener? {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && line[idx] == " " {
+            leadingSpaces += 1
+            idx = line.index(after: idx)
+        }
+        guard idx < line.endIndex else { return nil }
+        let fenceChar = line[idx]
+        guard fenceChar == "`" || fenceChar == "~" else { return nil }
+
+        var count = 0
+        while idx < line.endIndex && line[idx] == fenceChar {
+            count += 1
+            idx = line.index(after: idx)
+        }
+        guard count >= 3 else { return nil }
+
+        let infoRaw = String(line[idx...])
+        // CommonMark: backtick fence info strings cannot contain backticks (prevents inline ```foo``` false positives).
+        if fenceChar == "`" && infoRaw.contains("`") {
+            return nil
+        }
+
+        let language = trimSpacesAndTabs(infoRaw)
+        return CodeFenceOpener(char: fenceChar, length: count, leadingSpaces: leadingSpaces, language: language)
+    }
+
+    private static func isCodeFenceCloser(_ line: String, fenceChar: Character, minLength: Int) -> Bool {
+        var idx = line.startIndex
+        while idx < line.endIndex && line[idx] == " " {
+            idx = line.index(after: idx)
+        }
+        var count = 0
+        while idx < line.endIndex && line[idx] == fenceChar {
+            count += 1
+            idx = line.index(after: idx)
+        }
+        guard count >= minLength else { return false }
+        while idx < line.endIndex {
+            let ch = line[idx]
+            if ch != " " && ch != "\t" {
+                return false
+            }
+            idx = line.index(after: idx)
+        }
+        return true
+    }
+
+    private struct ATXHeading {
+        let level: Int
+        let text: String
+    }
+
+    private static func parseATXHeading(_ line: String) -> ATXHeading? {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && line[idx] == " " {
+            leadingSpaces += 1
+            if leadingSpaces > 3 { return nil }
+            idx = line.index(after: idx)
+        }
+
+        var level = 0
+        while idx < line.endIndex && line[idx] == "#" {
+            level += 1
+            if level > 6 { return nil }
+            idx = line.index(after: idx)
+        }
+        guard level >= 1 else { return nil }
+
+        // Require space, tab, or EOL right after the opening # sequence so `#123` is never a heading.
+        if idx < line.endIndex {
+            let next = line[idx]
+            guard next == " " || next == "\t" else { return nil }
+        }
+
+        var content = trimSpacesAndTabs(String(line[idx...]))
+
+        // Strip optional CommonMark closing `#` sequence (must be preceded by space/tab or be the entire string).
+        if content.hasSuffix("#") {
+            var endIdx = content.endIndex
+            while endIdx > content.startIndex {
+                let prev = content.index(before: endIdx)
+                if content[prev] == "#" {
+                    endIdx = prev
+                } else {
+                    break
+                }
+            }
+            if endIdx == content.startIndex {
+                content = ""
+            } else {
+                let beforeHashes = content[content.index(before: endIdx)]
+                if beforeHashes == " " || beforeHashes == "\t" {
+                    content = trimSpacesAndTabs(String(content[..<endIdx]))
+                }
+            }
+        }
+
+        return ATXHeading(level: level, text: content)
+    }
+
+    private static func isThematicBreak(_ line: String) -> Bool {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && line[idx] == " " {
+            leadingSpaces += 1
+            if leadingSpaces > 3 { return false }
+            idx = line.index(after: idx)
+        }
+        guard idx < line.endIndex else { return false }
+        let marker = line[idx]
+        guard marker == "-" || marker == "*" || marker == "_" else { return false }
+
+        var count = 0
+        while idx < line.endIndex {
+            let ch = line[idx]
+            if ch == marker {
+                count += 1
+            } else if ch != " " && ch != "\t" {
+                return false
+            }
+            idx = line.index(after: idx)
+        }
+        return count >= 3
+    }
+
+    private static func parseBlockquoteLine(_ line: String) -> String? {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && line[idx] == " " {
+            leadingSpaces += 1
+            if leadingSpaces > 3 { return nil }
+            idx = line.index(after: idx)
+        }
+        guard idx < line.endIndex && line[idx] == ">" else { return nil }
+        idx = line.index(after: idx)
+        if idx < line.endIndex && line[idx] == " " {
+            idx = line.index(after: idx)
+        }
+        return String(line[idx...])
+    }
+
+    private struct ParsedListItem {
+        let indentColumns: Int
+        let marker: MarkdownListMarker
+        let text: String
+    }
+
+    private static func parseListItemLine(_ line: String) -> ParsedListItem? {
+        var idx = line.startIndex
+        var indentColumns = 0
+        while idx < line.endIndex {
+            let ch = line[idx]
+            if ch == " " {
+                indentColumns += 1
+                idx = line.index(after: idx)
+            } else if ch == "\t" {
+                indentColumns += 4
+                idx = line.index(after: idx)
+            } else {
+                break
+            }
+        }
+        guard idx < line.endIndex else { return nil }
+
+        let first = line[idx]
+
+        // Unordered bullet markers: `-`, `*`, `+`, `•` followed by at least one space or tab.
+        if first == "-" || first == "*" || first == "+" || first == "\u{2022}" {
+            let afterMarker = line.index(after: idx)
+            guard afterMarker < line.endIndex else { return nil }
+            let sep = line[afterMarker]
+            guard sep == " " || sep == "\t" else { return nil }
+            let content = trimLeadingSpacesAndTabs(String(line[afterMarker...]))
+            return ParsedListItem(indentColumns: indentColumns, marker: .bullet, text: content)
+        }
+
+        // Ordered markers: 1..9 ASCII digits + `.` + space or tab.
+        if isASCIIDigit(first) {
+            let digitStart = idx
+            var digitCount = 0
+            while idx < line.endIndex && isASCIIDigit(line[idx]) {
+                digitCount += 1
+                if digitCount > 9 { return nil }
+                idx = line.index(after: idx)
+            }
+            guard idx < line.endIndex && line[idx] == "." else { return nil }
+            let afterDot = line.index(after: idx)
+            guard afterDot < line.endIndex else { return nil }
+            let sep = line[afterDot]
+            guard sep == " " || sep == "\t" else { return nil }
+            guard let number = Int(line[digitStart..<idx]) else { return nil }
+            let content = trimLeadingSpacesAndTabs(String(line[afterDot...]))
+            return ParsedListItem(indentColumns: indentColumns, marker: .ordered(number), text: content)
+        }
+
+        return nil
+    }
+
+    // MARK: - String Helpers
+
+    private static func sameListFamily(_ lhs: MarkdownListMarker, _ rhs: MarkdownListMarker) -> Bool {
+        switch (lhs, rhs) {
+        case (.bullet, .bullet), (.ordered, .ordered):
+            return true
+        case (.bullet, .ordered), (.ordered, .bullet):
+            return false
+        }
+    }
+
+    private static func isBlankLine(_ line: String) -> Bool {
+        for ch in line {
+            if ch != " " && ch != "\t" {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isASCIIDigit(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+        return scalar.value >= 0x30 && scalar.value <= 0x39
+    }
+
+    private static func leadingIndentColumns(of line: String) -> Int {
+        var columns = 0
+        for ch in line {
+            if ch == " " {
+                columns += 1
+            } else if ch == "\t" {
+                columns += 4
+            } else {
+                break
+            }
+        }
+        return columns
+    }
+
+    private static func trimLeadingSpacesAndTabs(_ text: String) -> String {
+        var idx = text.startIndex
+        while idx < text.endIndex && (text[idx] == " " || text[idx] == "\t") {
+            idx = text.index(after: idx)
+        }
+        return String(text[idx...])
+    }
+
+    private static func trimSpacesAndTabs(_ text: String) -> String {
+        var start = text.startIndex
+        while start < text.endIndex && (text[start] == " " || text[start] == "\t") {
+            start = text.index(after: start)
+        }
+        var end = text.endIndex
+        while end > start {
+            let prev = text.index(before: end)
+            if text[prev] == " " || text[prev] == "\t" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(text[start..<end])
+    }
+
+    private static func stripLeadingSpaces(_ line: String, maxSpaces: Int) -> String {
+        guard maxSpaces > 0 else { return line }
+        var idx = line.startIndex
+        var stripped = 0
+        while idx < line.endIndex && stripped < maxSpaces && line[idx] == " " {
+            stripped += 1
+            idx = line.index(after: idx)
+        }
+        return String(line[idx...])
+    }
+}

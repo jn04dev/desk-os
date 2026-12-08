@@ -1,0 +1,363 @@
+import DeskCore
+import SwiftTerm
+import SwiftUI
+
+struct TerminalTabView: View {
+    @Bindable var store: DeskStore
+    @Environment(\.deskPalette) private var palette
+
+    @State private var fontSize: CGFloat = 12
+    @State private var basePinchFontSize: CGFloat = 12
+    @State private var latestAnsiFrame: String = ""
+    @State private var frameSequence: Int = 0
+    @State private var isStreamConnected: Bool = false
+    @State private var streamError: String?
+    @State private var isSealedOnMac: Bool = false
+
+    private var pane: Pane? { store.currentPane }
+    private var space: Space? { store.currentSpace }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isSealedOnMac {
+                sealedOverlay
+            } else if let pane {
+                terminalStatusHeader(pane: pane)
+
+                SwiftTermContainerView(
+                    ansiContent: latestAnsiFrame,
+                    frameSequence: frameSequence,
+                    fontSize: fontSize,
+                    backgroundColor: UIColor(palette.terminalBG),
+                    onSendBytes: { bytes in
+                        let chunks = TerminalKeyCatalog.translateTerminalBytes(bytes)
+                        Task {
+                            for chunk in chunks where !chunk.isEmpty {
+                                try? await store.terminalStream.sendInput(
+                                    text: chunk.text,
+                                    keys: chunk.keys.isEmpty ? nil : chunk.keys
+                                )
+                            }
+                        }
+                    }
+                )
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { scale in
+                            let clamped = min(22, max(8, basePinchFontSize * scale))
+                            fontSize = clamped
+                        }
+                        .onEnded { _ in
+                            basePinchFontSize = fontSize
+                        }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.terminalBG)
+
+                // Slim Keyboard Accessory Toolbar (Esc, Tab, Shift+Tab, Ctrl+C, Arrows, 1/2/3/Y/N, Backspace, Enter)
+                accessoryToolbar
+            } else {
+                ContentUnavailableView(
+                    "No Active Pane",
+                    systemImage: "terminal",
+                    description: Text("Select a Space with a running terminal pane.")
+                )
+            }
+        }
+        .task(id: pane?.paneId ?? "none") {
+            await connectTerminalStream()
+        }
+        .onDisappear {
+            Task { await store.terminalStream.disconnect() }
+        }
+    }
+
+    private func terminalStatusHeader(pane: Pane) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(isStreamConnected ? palette.working : palette.waiting)
+                .frame(width: 7, height: 7)
+            Text(pane.paneId)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(palette.inkSecondary)
+            if let err = streamError {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.blocked)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if let ctx = pane.ctxPct ?? space?.ctxPct {
+                Text("ctx \(Int(ctx))%")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(ctx >= 75 ? palette.accent : palette.inkTertiary)
+            }
+            Text("\(Int(fontSize))pt")
+                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                .foregroundStyle(palette.inkTertiary)
+
+            Button {
+                fontSize = max(8, fontSize - 1)
+                basePinchFontSize = fontSize
+            } label: {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            Button {
+                fontSize = min(22, fontSize + 1)
+                basePinchFontSize = fontSize
+            } label: {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            if !store.voice.isOpen && space?.isPrivateLocal != true {
+                Button {
+                    DeskHaptics.medium()
+                    Task { await store.voice.start(space: space) }
+                } label: {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.voiceActive)
+                }
+                .accessibilityLabel("Start Live Voice")
+            }
+            Button {
+                Task { await store.terminalStream.requestRefresh() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            .accessibilityLabel("Refresh terminal")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(palette.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+    }
+
+    private var accessoryToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(TerminalKeyCatalog.accessoryItems) { item in
+                    Button {
+                        DeskHaptics.light()
+                        Task {
+                            try? await store.terminalStream.sendInput(text: nil, keys: [item.key])
+                        }
+                    } label: {
+                        Text(item.label)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(item.isEmphasized ? .black : palette.inkPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                item.isEmphasized ? palette.accent : palette.surfaceElevated,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(item.isEmphasized ? Color.clear : palette.hairlineStrong, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                    .accessibilityLabel(item.accessibilityLabel)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+        }
+        .background(palette.surface)
+        .overlay(alignment: .top) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+    }
+
+    private var sealedOverlay: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(palette.inkTertiary)
+            Text("Sealed on local Mac")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.inkPrimary)
+            Text("This terminal stays sealed on your local Mac and is not available remotely.")
+                .font(.system(size: 13))
+                .foregroundStyle(palette.inkSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.canvas)
+    }
+
+    private func connectTerminalStream() async {
+        isSealedOnMac = false
+        streamError = nil
+        isStreamConnected = false
+        latestAnsiFrame = ""
+        frameSequence += 1
+
+        guard let pane else { return }
+
+        // Prime immediately via REST snapshot so first paint is instant even before WS handshake finishes
+        if let initial = try? await store.api.readTerminal(paneId: pane.paneId, format: .ansi, source: .visible, lines: 120),
+           initial.ok
+        {
+            guard !Task.isCancelled else { return }
+            latestAnsiFrame = initial.lines
+            frameSequence += 1
+        }
+
+        guard !Task.isCancelled else { return }
+
+        await store.terminalStream.connect(paneId: pane.paneId, format: .ansi, source: .visible, lines: 120) { event in
+            Task { @MainActor in
+                switch event {
+                case .connected:
+                    isStreamConnected = true
+                    streamError = nil
+                case .frame(_, let lines, _):
+                    latestAnsiFrame = lines
+                    frameSequence += 1
+                    isStreamConnected = true
+                case .inputResult(let ok, let error):
+                    if !ok, let error {
+                        streamError = error
+                    }
+                case .localUnlockRequired:
+                    isSealedOnMac = true
+                    isStreamConnected = false
+                case .disconnected(let err):
+                    isStreamConnected = false
+                    streamError = err
+                }
+            }
+        }
+    }
+}
+
+/// Real `SwiftTerm.TerminalView` bridged into SwiftUI with live ANSI frame updates and direct interactive keystroke forwarding.
+private struct SwiftTermContainerView: UIViewRepresentable {
+    let ansiContent: String
+    let frameSequence: Int
+    let fontSize: CGFloat
+    let backgroundColor: UIColor
+    let onSendBytes: ([UInt8]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSendBytes: onSendBytes)
+    }
+
+    func makeUIView(context: Context) -> SwiftTerm.TerminalView {
+        let tv = SwiftTerm.TerminalView(frame: .zero)
+        tv.terminalDelegate = context.coordinator
+        tv.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        tv.nativeBackgroundColor = backgroundColor
+        tv.nativeForegroundColor = UIColor(red: 0.94, green: 0.93, blue: 0.91, alpha: 1)
+        tv.caretColor = UIColor(red: 0.898, green: 0.635, blue: 0.263, alpha: 1)
+        tv.backgroundColor = backgroundColor
+        tv.isOpaque = true
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        return tv
+    }
+
+    func updateUIView(_ tv: SwiftTerm.TerminalView, context: Context) {
+        context.coordinator.onSendBytes = onSendBytes
+        context.coordinator.terminalView = tv
+
+        if context.coordinator.lastFontSize != fontSize {
+            context.coordinator.lastFontSize = fontSize
+            tv.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        }
+        tv.nativeBackgroundColor = backgroundColor
+        tv.backgroundColor = backgroundColor
+
+        context.coordinator.renderIfNeeded(
+            on: tv,
+            rawAnsi: ansiContent,
+            sequence: frameSequence,
+            force: false
+        )
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, SwiftTerm.TerminalViewDelegate {
+        var onSendBytes: ([UInt8]) -> Void
+        weak var terminalView: SwiftTerm.TerminalView?
+        var lastSequence: Int = -1
+        var lastFontSize: CGFloat = 0
+        var observedCols: Int = 0
+        var lastRenderedCols: Int = 0
+        var lastRawAnsi: String = ""
+
+        init(onSendBytes: @escaping ([UInt8]) -> Void) {
+            self.onSendBytes = onSendBytes
+        }
+
+        func renderIfNeeded(
+            on tv: SwiftTerm.TerminalView,
+            rawAnsi: String,
+            sequence: Int,
+            force: Bool
+        ) {
+            let liveCols = observedCols > 0
+                ? observedCols
+                : (tv.terminalInputStateSnapshot()?.dimensions.cols ?? 0)
+            let effectiveCols = liveCols > 0 ? liveCols : 46
+
+            guard force || sequence != lastSequence || effectiveCols != lastRenderedCols else {
+                return
+            }
+
+            lastSequence = sequence
+            lastRawAnsi = rawAnsi
+            lastRenderedCols = effectiveCols
+
+            // Clamp wide desktop horizontal rules (─, ━, ═, etc.) to exact SwiftTerm column width
+            // so separators render as 1 crisp line instead of wrapping into 4-8 lines.
+            let clamped = TerminalOutputNormalizer.normalize(rawAnsi, columns: effectiveCols)
+            let normalized = clamped
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\n", with: "\r\n")
+            let resetAndPayload = "\u{1B}[2J\u{1B}[H\u{1B}[0m" + normalized
+            tv.feed(text: resetAndPayload)
+        }
+
+        func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
+            guard newCols > 0, newCols != observedCols else { return }
+            observedCols = newCols
+            Task { @MainActor [weak self, weak source] in
+                guard let self, let source, !self.lastRawAnsi.isEmpty else { return }
+                guard self.observedCols != self.lastRenderedCols else { return }
+                self.renderIfNeeded(
+                    on: source,
+                    rawAnsi: self.lastRawAnsi,
+                    sequence: self.lastSequence,
+                    force: true
+                )
+            }
+        }
+        func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
+        func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
+        func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
+            onSendBytes(Array(data))
+        }
+        func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
+        func requestOpenLink(source: SwiftTerm.TerminalView, request: SwiftTerm.TerminalLinkRequest) {}
+        func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
+        func clipboardCopy(source: SwiftTerm.TerminalView, content: Data) {
+            if let str = String(data: content, encoding: .utf8) {
+                UIPasteboard.general.string = str
+            }
+        }
+        func iTermContent(source: SwiftTerm.TerminalView, content: ArraySlice<UInt8>) {}
+    }
+}
