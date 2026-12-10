@@ -1,37 +1,74 @@
 import Foundation
 
+/// Platform-agnostic mirror of SwiftUI's `ScrollPhase` so `FeedScrollFollowState` can
+/// strictly distinguish real user scroll intent from programmatic scrolling or layout shifts.
+public enum FeedScrollPhase: Equatable, Hashable, Sendable {
+    case idle
+    case tracking
+    case interacting
+    case decelerating
+    case animating
+
+    /// True only when the phase can represent direct user scroll movement or drag momentum.
+    public var isUserDriven: Bool {
+        self == .interacting || self == .decelerating
+    }
+}
+
 /// Platform-agnostic snapshot of a feed `ScrollView`'s vertical geometry.
+///
+/// Matches SwiftUI `ScrollGeometry` coordinate space:
+/// - `contentHeight` is `geometry.contentSize.height`.
+/// - `visibleHeight` is `geometry.visibleRect.height`.
+/// - `visibleMinY` is `geometry.visibleRect.minY`.
+/// - `visibleMaxY` is `geometry.visibleRect.maxY`.
+/// - `contentInsetBottom` is `geometry.contentInsets.bottom` (bottom safe area / composer inset).
+///
+/// In SwiftUI `ScrollGeometry`, `visibleRect` is in content coordinate space where the bottom-most
+/// scrollable edge sits at `contentSize.height + contentInsets.bottom`.
 public struct FeedScrollMetrics: Equatable, Sendable {
     public let contentHeight: Double
     public let visibleHeight: Double
     public let visibleMinY: Double
     public let visibleMaxY: Double
+    public let contentInsetBottom: Double
 
     public init(
         contentHeight: Double,
         visibleHeight: Double,
         visibleMinY: Double,
-        visibleMaxY: Double
+        visibleMaxY: Double,
+        contentInsetBottom: Double = 0
     ) {
         self.contentHeight = contentHeight
         self.visibleHeight = visibleHeight
         self.visibleMinY = visibleMinY
         self.visibleMaxY = visibleMaxY
+        self.contentInsetBottom = contentInsetBottom
+    }
+
+    /// Total scrollable vertical extent including the bottom content inset.
+    public var totalScrollableHeight: Double {
+        contentHeight + contentInsetBottom
     }
 
     /// Remaining scrollable distance below the current viewport bottom.
-    /// Negative or zero means the viewport is at or rubber-banding past the bottom.
+    /// Zero or negative means the viewport is at or rubber-banding past the bottom edge.
     public var distanceFromBottom: Double {
-        contentHeight - visibleMaxY
+        (contentHeight + contentInsetBottom) - visibleMaxY
     }
 }
 
-/// Snapshot of the feed tail used to detect meaningful incoming updates versus status-only flips.
+/// Snapshot of the feed tail and content digest used to detect meaningful incoming updates
+/// (including mid-turn insertions, streaming edits, and top evictions at the 150-item cap)
+/// versus status-only flips.
 public struct FeedTailSignature: Equatable, Sendable {
     public let spaceKey: String
     public let count: Int
+    public let firstItemID: String
     public let lastItemID: String
     public let lastTextLength: Int
+    public let contentFingerprint: UInt64
     public let optimisticCount: Int
     public let lastOptimisticID: String
     public let lastOptimisticPhase: OptimisticSendPhase?
@@ -40,8 +77,10 @@ public struct FeedTailSignature: Equatable, Sendable {
     public init(
         spaceKey: String,
         count: Int,
+        firstItemID: String = "",
         lastItemID: String,
         lastTextLength: Int,
+        contentFingerprint: UInt64 = 0,
         optimisticCount: Int,
         lastOptimisticID: String,
         lastOptimisticPhase: OptimisticSendPhase?,
@@ -49,47 +88,138 @@ public struct FeedTailSignature: Equatable, Sendable {
     ) {
         self.spaceKey = spaceKey
         self.count = count
+        self.firstItemID = firstItemID
         self.lastItemID = lastItemID
         self.lastTextLength = lastTextLength
+        self.contentFingerprint = contentFingerprint
         self.optimisticCount = optimisticCount
         self.lastOptimisticID = lastOptimisticID
         self.lastOptimisticPhase = lastOptimisticPhase
         self.isWorking = isWorking
     }
 
-    /// True when no feed items or optimistic sends were added/edited and only live phase/working state flipped.
+    /// Builds a `FeedTailSignature` with a deterministic FNV-1a 64-bit content fingerprint over
+    /// the visible feed items so mid-turn insertions, edits, and top evictions at the 150-item cap
+    /// are detected reliably even when `count` and `lastItemID` stay identical.
+    public static func make(
+        spaceKey: String,
+        items: [FeedItem],
+        optimisticSends: [OptimisticFeedSend],
+        isWorking: Bool
+    ) -> FeedTailSignature {
+        let firstItem = items.first
+        let lastItem = items.last
+        let lastOptimistic = optimisticSends.last
+        return FeedTailSignature(
+            spaceKey: spaceKey,
+            count: items.count,
+            firstItemID: firstItem?.id ?? "",
+            lastItemID: lastItem?.id ?? "",
+            lastTextLength: lastItem?.text.count ?? 0,
+            contentFingerprint: computeContentFingerprint(items: items),
+            optimisticCount: optimisticSends.count,
+            lastOptimisticID: lastOptimistic?.id ?? "",
+            lastOptimisticPhase: lastOptimistic?.phase,
+            isWorking: isWorking
+        )
+    }
+
+    /// True when no feed items or optimistic sends were added/edited/evicted and only live
+    /// phase/working state flipped.
     public func isOnlyStatusOrPhaseChange(from previous: FeedTailSignature) -> Bool {
         previous.count == count
+            && previous.firstItemID == firstItemID
             && previous.lastItemID == lastItemID
             && previous.lastTextLength == lastTextLength
+            && previous.contentFingerprint == contentFingerprint
             && previous.optimisticCount == optimisticCount
             && previous.lastOptimisticID == lastOptimisticID
     }
+
+    private static func computeContentFingerprint(items: [FeedItem]) -> UInt64 {
+        guard !items.isEmpty else { return 0 }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        let prime: UInt64 = 0x0000_0100_0000_01b3
+
+        @inline(__always)
+        func mixByte(_ byte: UInt8) {
+            hash ^= UInt64(byte)
+            hash &*= prime
+        }
+
+        @inline(__always)
+        func mixString(_ value: String) {
+            for byte in value.utf8 {
+                mixByte(byte)
+            }
+            mixByte(0xff)
+        }
+
+        @inline(__always)
+        func mixInt(_ value: Int) {
+            var v = UInt64(bitPattern: Int64(value))
+            for _ in 0..<8 {
+                mixByte(UInt8(truncatingIfNeeded: v))
+                v >>= 8
+            }
+        }
+
+        mixInt(items.count)
+        for item in items {
+            mixString(item.id)
+            mixString(item.role.rawValue)
+            mixString(item.at)
+            mixByte(item.local ? 1 : 0)
+            mixString(item.text)
+            if let receipt = item.turnReceipt {
+                mixByte(2)
+                mixInt(receipt.toolCount)
+                if let turnKey = receipt.turnKey {
+                    mixString(turnKey)
+                }
+            } else {
+                mixByte(0)
+            }
+        }
+        return hash
+    }
 }
 
-/// Side effect requested by `FeedScrollFollowState.handleScrollMetrics`.
+/// Side effect requested by `FeedScrollFollowState.handleScrollMetrics` or `handleScrollPhaseChange`.
 public enum FeedScrollGeometryEffect: Equatable, Sendable {
     case none
     case cancelPendingScroll
+    case repinToBottom
 }
 
-/// Side effect requested by `FeedScrollFollowState.handleTailChange`.
+/// Side effect requested by `FeedScrollFollowState.handleTailChange` or `handleBecameActive`.
 public enum FeedTailUpdateEffect: Equatable, Sendable {
     case none
     case scrollToBottom(isExplicitUserAction: Bool)
+    case repinToBottomWithoutAnimation
 }
 
-/// Pure anti-yank bottom-follow state machine shared by Desk Mac (`MacFeedView`) and Desk iOS (`FeedTabView`).
+/// Pure, strictly user-intent-driven bottom-follow state machine shared by Desk Mac (`MacFeedView`)
+/// and Desk iOS (`FeedTabView`).
 ///
 /// Design invariants:
-/// 1. Any upward scroll movement above the bottom rubber-band zone immediately disengages bottom-follow
-///    and cancels any in-flight programmatic scroll — even when still close to the bottom.
-/// 2. While disengaged (`isFollowingBottom == false`), incoming assistant messages, live voice turns,
-///    tool updates, or `isWorking` phase flips NEVER auto-scroll; meaningful incoming updates raise
-///    `hasUnreadBelow` so the minimalist "Jump to latest" pill appears.
-/// 3. Bottom-follow only re-engages when the user actively scrolls downward back within 32 pt of the
-///    bottom, taps "Jump to latest", explicitly submits a composer prompt, switches Space, or when all
-///    content fits inside the viewport without scrolling.
+/// 1. `isFollowingBottom` NEVER disengages unless the user is actively interacting/scrolling
+///    (`isUserScrollActive == true` and `scrollPhase != .animating`). Programmatic `scrollTo`
+///    animations, 150-item top evictions, live status-card resizes, or `contentInsetBottom` shifts
+///    while `!isUserScrollActive` NEVER flip `isFollowingBottom` to `false`.
+/// 2. While `isFollowingBottom == true` and `!isUserScrollActive` and `!isProgrammaticScrollInFlight`,
+///    if content height, bottom inset, or viewport shrinkage pushes the bottom edge below the viewport,
+///    `handleScrollMetrics` returns `.repinToBottom` so the view can silently keep the bottom pinned.
+/// 3. Active user upward scroll above the bottom tolerance immediately disengages bottom-follow,
+///    cancels any pending programmatic scroll, and clears `isProgrammaticScrollInFlight`.
+/// 4. While disengaged (`isFollowingBottom == false`), incoming assistant messages, live voice turns,
+///    tool updates, mid-turn insertions, or `isWorking` phase flips NEVER auto-scroll; meaningful
+///    feed updates raise `hasUnreadBelow` so the minimalist "Jump to latest" pill appears.
+/// 5. Bottom-follow only re-engages when the user actively scrolls downward back within 32 pt of the
+///    bottom, taps "Jump to latest", explicitly submits a composer prompt, switches Space, or when
+///    all content + bottom inset fits inside the viewport without scrolling.
+/// 6. On foreground/tab activation (`handleBecameActive()`), stale scroll phases are cleared and
+///    bottom-follow re-pins without animation if and only if `isFollowingBottom == true`.
 public struct FeedScrollFollowState: Equatable, Sendable {
     public static let reLatchBottomThreshold: Double = 32
     public static let disengageUpwardDistanceThreshold: Double = 40
@@ -100,15 +230,35 @@ public struct FeedScrollFollowState: Equatable, Sendable {
     public private(set) var isFollowingBottom: Bool
     public private(set) var hasUnreadBelow: Bool
     public private(set) var pendingScrollToBottom: Bool
+    public private(set) var scrollPhase: FeedScrollPhase
+    public private(set) var isProgrammaticScrollInFlight: Bool
+    private var hasUserInteractedInCurrentGesture: Bool
 
     public init(
         isFollowingBottom: Bool = true,
         hasUnreadBelow: Bool = false,
-        pendingScrollToBottom: Bool = false
+        pendingScrollToBottom: Bool = false,
+        scrollPhase: FeedScrollPhase = .idle,
+        isProgrammaticScrollInFlight: Bool = false
     ) {
         self.isFollowingBottom = isFollowingBottom
         self.hasUnreadBelow = hasUnreadBelow
         self.pendingScrollToBottom = pendingScrollToBottom
+        self.scrollPhase = scrollPhase
+        self.isProgrammaticScrollInFlight = isProgrammaticScrollInFlight
+        self.hasUserInteractedInCurrentGesture = (scrollPhase == .interacting)
+    }
+
+    /// True only when the user is actively dragging/scrolling or decelerating from a user drag.
+    public var isUserScrollActive: Bool {
+        switch scrollPhase {
+        case .interacting:
+            return true
+        case .decelerating:
+            return !isProgrammaticScrollInFlight && hasUserInteractedInCurrentGesture
+        case .idle, .tracking, .animating:
+            return false
+        }
     }
 
     /// Whether the minimalist floating "Jump to latest" pill should be presented.
@@ -116,24 +266,101 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         hasUnreadBelow && !isFollowingBottom
     }
 
+    /// Marks the start of a programmatic scroll (e.g., `ScrollViewProxy.scrollTo` or `ScrollPosition` pin)
+    /// so any resulting geometry transitions are strictly ignored as non-user movement.
+    public mutating func beginProgrammaticScroll() {
+        isProgrammaticScrollInFlight = true
+    }
+
+    /// Marks the completion of a programmatic scroll.
+    public mutating func endProgrammaticScroll() {
+        isProgrammaticScrollInFlight = false
+    }
+
+    /// Processes a scroll phase transition from SwiftUI's `onScrollPhaseChange`.
+    @discardableResult
+    public mutating func handleScrollPhaseChange(
+        from oldPhase: FeedScrollPhase,
+        to newPhase: FeedScrollPhase
+    ) -> FeedScrollGeometryEffect {
+        scrollPhase = newPhase
+        switch newPhase {
+        case .interacting:
+            // Direct user touch/trackpad scroll immediately supersedes any in-flight programmatic scroll.
+            isProgrammaticScrollInFlight = false
+            hasUserInteractedInCurrentGesture = true
+            pendingScrollToBottom = false
+            return .cancelPendingScroll
+        case .decelerating:
+            if oldPhase == .interacting {
+                hasUserInteractedInCurrentGesture = true
+            } else if oldPhase == .animating || isProgrammaticScrollInFlight {
+                hasUserInteractedInCurrentGesture = false
+            }
+            return .none
+        case .animating:
+            hasUserInteractedInCurrentGesture = false
+            return .none
+        case .tracking:
+            return .none
+        case .idle:
+            isProgrammaticScrollInFlight = false
+            hasUserInteractedInCurrentGesture = false
+            return .none
+        }
+    }
+
+    /// Processes a scroll geometry transition using the state machine's tracked `scrollPhase` / `isUserScrollActive`.
+    public mutating func handleScrollMetrics(
+        from old: FeedScrollMetrics,
+        to new: FeedScrollMetrics
+    ) -> FeedScrollGeometryEffect {
+        handleScrollMetrics(from: old, to: new, isUserScrollActive: isUserScrollActive)
+    }
+
     /// Processes a scroll geometry transition from SwiftUI's `onScrollGeometryChange`.
     public mutating func handleScrollMetrics(
         from old: FeedScrollMetrics,
         to new: FeedScrollMetrics,
-        isUserScrollActive: Bool
+        isUserScrollActive explicitUserScrollActive: Bool
     ) -> FeedScrollGeometryEffect {
         // Ignore unlaid-out frames or the initial measurement where `old` is empty.
         guard new.contentHeight > 0, new.visibleHeight > 0 else { return .none }
         guard old.contentHeight > 0, old.visibleHeight > 0 else { return .none }
 
-        // If the entire feed fits inside the visible viewport, there is no scrollable history below.
-        if new.contentHeight <= new.visibleHeight + Self.viewportResizeEpsilon {
+        // If the entire feed + bottom inset fits inside the visible viewport, there is no scrollable history below.
+        if new.totalScrollableHeight <= new.visibleHeight + Self.viewportResizeEpsilon {
             isFollowingBottom = true
             hasUnreadBelow = false
             return .none
         }
 
+        let effectiveUserScrollActive = explicitUserScrollActive && scrollPhase != .animating
+
         let didViewportResize = abs(new.visibleHeight - old.visibleHeight) > Self.viewportResizeEpsilon
+        let didContentSizeShift = abs(new.contentHeight - old.contentHeight) > Self.scrollDeltaEpsilon
+        let didInsetShift = abs(new.contentInsetBottom - old.contentInsetBottom) > Self.scrollDeltaEpsilon
+
+        // CRITICAL INVARIANT: Never disengage `isFollowingBottom` and never silently re-latch when
+        // the user is NOT actively scrolling (programmatic scroll, `.animating`, 150-item eviction,
+        // status-card resize, or `contentInsetBottom` shift).
+        guard effectiveUserScrollActive else {
+            if isFollowingBottom,
+               !isProgrammaticScrollInFlight,
+               scrollPhase != .animating,
+               new.distanceFromBottom > Self.bottomRubberBandTolerance
+            {
+                let contentOrInsetGrew =
+                    (new.contentHeight > old.contentHeight + Self.scrollDeltaEpsilon)
+                    || (new.contentInsetBottom > old.contentInsetBottom + Self.scrollDeltaEpsilon)
+                let viewportShrank = new.visibleHeight < old.visibleHeight - Self.viewportResizeEpsilon
+                if contentOrInsetGrew || viewportShrank {
+                    return .repinToBottom
+                }
+            }
+            return .none
+        }
+
         let deltaMinY = new.visibleMinY - old.visibleMinY
         let deltaMaxY = new.visibleMaxY - old.visibleMaxY
         let deltaDistanceFromBottom = new.distanceFromBottom - old.distanceFromBottom
@@ -146,29 +373,31 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             (deltaMaxY > Self.scrollDeltaEpsilon || deltaMinY > Self.scrollDeltaEpsilon)
             && deltaDistanceFromBottom < -Self.scrollDeltaEpsilon
 
-        let isScrollingUpward = !didViewportResize && isAboveBottom && movedUpward
-        let isScrollingDownward = !didViewportResize && movedDownward
+        let isPureLayoutShift = didViewportResize || (didContentSizeShift && abs(deltaMinY) <= Self.scrollDeltaEpsilon) || (didInsetShift && abs(deltaMinY) <= Self.scrollDeltaEpsilon)
+        let isScrollingUpward = !isPureLayoutShift && isAboveBottom && movedUpward
+        let isScrollingDownward = !isPureLayoutShift && movedDownward
 
-        // 1. Upward scroll ALWAYS disengages immediately (even when distanceFromBottom <= 32)
-        //    and cancels any scheduled scroll-to-bottom task.
+        // 1. Real user upward scroll ALWAYS disengages immediately (even when distanceFromBottom <= 32)
+        //    and cancels any pending/in-flight programmatic scroll.
         if isScrollingUpward {
             isFollowingBottom = false
             pendingScrollToBottom = false
+            isProgrammaticScrollInFlight = false
             return .cancelPendingScroll
         }
 
         // 2. Active user scroll gesture positioned clearly away from bottom without scrolling downward.
-        if isUserScrollActive
-            && !didViewportResize
+        if !didViewportResize
             && !isScrollingDownward
             && new.distanceFromBottom > Self.disengageUpwardDistanceThreshold
         {
             isFollowingBottom = false
             pendingScrollToBottom = false
+            isProgrammaticScrollInFlight = false
             return .cancelPendingScroll
         }
 
-        // 3. Re-latch ONLY when the user actively scrolls downward back to the bottom threshold.
+        // 3. Re-latch ONLY when the user actively scrolls downward back within the bottom threshold.
         if !isFollowingBottom
             && isScrollingDownward
             && new.distanceFromBottom <= Self.reLatchBottomThreshold
@@ -180,13 +409,27 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         return .none
     }
 
+    /// Processes a change in the feed tail signature using the state machine's tracked `isUserScrollActive`.
+    public mutating func handleTailChange(
+        from old: FeedTailSignature,
+        to new: FeedTailSignature,
+        hasVisibleContent: Bool
+    ) -> FeedTailUpdateEffect {
+        handleTailChange(
+            from: old,
+            to: new,
+            hasVisibleContent: hasVisibleContent,
+            isUserScrollActive: isUserScrollActive
+        )
+    }
+
     /// Processes a change in the feed tail signature (incoming messages, voice turns, tool activity,
     /// optimistic sends, or working-state flips).
     public mutating func handleTailChange(
         from old: FeedTailSignature,
         to new: FeedTailSignature,
         hasVisibleContent: Bool,
-        isUserScrollActive: Bool
+        isUserScrollActive explicitUserScrollActive: Bool
     ) -> FeedTailUpdateEffect {
         guard old.spaceKey == new.spaceKey else { return .none }
         guard hasVisibleContent || new.optimisticCount > 0 || new.isWorking else { return .none }
@@ -200,7 +443,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         }
 
         if isFollowingBottom {
-            guard !isUserScrollActive else { return .none }
+            guard !explicitUserScrollActive else { return .none }
             hasUnreadBelow = false
             return .scrollToBottom(isExplicitUserAction: false)
         }
@@ -209,6 +452,21 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             hasUnreadBelow = true
         }
         return .none
+    }
+
+    /// Called when the app returns to foreground (`scenePhase == .active`) or the Feed tab becomes active.
+    /// Clears any interrupted scroll phase/programmatic flags and requests a non-animated re-pin ONLY
+    /// when `isFollowingBottom` is true so users reading history are never yanked on unlock.
+    public mutating func handleBecameActive() -> FeedTailUpdateEffect {
+        scrollPhase = .idle
+        isProgrammaticScrollInFlight = false
+        hasUserInteractedInCurrentGesture = false
+        guard isFollowingBottom else {
+            return .none
+        }
+        hasUnreadBelow = false
+        pendingScrollToBottom = false
+        return .repinToBottomWithoutAnimation
     }
 
     /// Called when the user explicitly taps the "Jump to latest" pill.
@@ -235,5 +493,8 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         isFollowingBottom = true
         hasUnreadBelow = false
         pendingScrollToBottom = false
+        scrollPhase = .idle
+        isProgrammaticScrollInFlight = false
+        hasUserInteractedInCurrentGesture = false
     }
 }
