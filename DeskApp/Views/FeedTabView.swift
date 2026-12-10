@@ -180,6 +180,7 @@ struct FeedTabView: View {
                                                 handleFeedItemContextAction(
                                                     action,
                                                     spaceKey: spaceKey,
+                                                    rowSpaceIsPrivateLocal: slice.isPrivateLocal,
                                                     item: item,
                                                     entryId: entry.id
                                                 )
@@ -202,6 +203,7 @@ struct FeedTabView: View {
                                                 handleActivityGroupContextAction(
                                                     action,
                                                     spaceKey: spaceKey,
+                                                    rowSpaceIsPrivateLocal: slice.isPrivateLocal,
                                                     group: group
                                                 )
                                             },
@@ -209,6 +211,7 @@ struct FeedTabView: View {
                                                 handleFeedItemContextAction(
                                                     action,
                                                     spaceKey: spaceKey,
+                                                    rowSpaceIsPrivateLocal: slice.isPrivateLocal,
                                                     item: step,
                                                     entryId: "step:\(step.id)"
                                                 )
@@ -453,14 +456,14 @@ struct FeedTabView: View {
         scrollTaskGeneration &+= 1
         scrollTask?.cancel()
         scrollTask = nil
+        scrollFollow.endProgrammaticScroll()
     }
 
     private func scheduleScrollToBottom(
         animated: Bool,
         isExplicitUserAction: Bool
     ) {
-        scrollTask?.cancel()
-        scrollTaskGeneration &+= 1
+        cancelPendingScrollTask()
         let myGen = scrollTaskGeneration
         scrollFollow.beginProgrammaticScroll()
         scrollTask = Task { @MainActor in
@@ -691,12 +694,13 @@ struct FeedTabView: View {
     private func handleFeedItemContextAction(
         _ action: FeedBlockContextAction,
         spaceKey: String,
+        rowSpaceIsPrivateLocal: Bool,
         item: FeedItem,
         entryId: String
     ) {
         let liveSlice = store.feedSlice(for: spaceKey)
         let spaceLabel = liveSlice.label
-        let isLocal = item.local || liveSlice.isPrivateLocal
+        let isLocal = item.local || rowSpaceIsPrivateLocal || liveSlice.isPrivateLocal
 
         switch action {
         case .copyOutput:
@@ -758,11 +762,12 @@ struct FeedTabView: View {
     private func handleActivityGroupContextAction(
         _ action: FeedBlockContextAction,
         spaceKey: String,
+        rowSpaceIsPrivateLocal: Bool,
         group: FeedActivityGroup
     ) {
         let liveSlice = store.feedSlice(for: spaceKey)
         let spaceLabel = liveSlice.label
-        let isLocal = group.isLocal || liveSlice.isPrivateLocal
+        let isLocal = group.isLocal || rowSpaceIsPrivateLocal || liveSlice.isPrivateLocal
 
         switch action {
         case .copyOutput:

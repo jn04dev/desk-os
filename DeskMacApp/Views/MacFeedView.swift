@@ -650,9 +650,8 @@ struct MacFeedView: View {
         animated: Bool,
         isExplicitUserAction: Bool
     ) {
-        scrollTaskGeneration &+= 1
+        cancelPendingScroll()
         let myGen = scrollTaskGeneration
-        scrollTask?.cancel()
         scrollTask = Task { @MainActor in
             // Wait one layout pass so composer height collapse and optimistic/incoming bubble layout settle first.
             await Task.yield()
@@ -971,6 +970,7 @@ private struct MacFeedEntriesListView: View, Equatable {
             && lhs.hasSpace == rhs.hasSpace
             && lhs.feedRevision == rhs.feedRevision
             && lhs.metadataRevision == rhs.metadataRevision
+            && lhs.optimisticSends == rhs.optimisticSends
             && lhs.liveStatusMode == rhs.liveStatusMode
             && lhs.bookmarkedEntryIDs == rhs.bookmarkedEntryIDs
             && lhs.referenceDate == rhs.referenceDate

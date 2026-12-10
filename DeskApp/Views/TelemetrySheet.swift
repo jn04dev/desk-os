@@ -21,7 +21,7 @@ struct TelemetryContentView: View {
         let baseSnapshot = store.snapshot
         let liveSnapshot = DeskSnapshot(
             schemaVersion: baseSnapshot.schemaVersion,
-            generatedAt: store.lastSnapshotGeneratedAt,
+            generatedAt: store.lastSnapshotGeneratedAt > 0 ? store.lastSnapshotGeneratedAt : baseSnapshot.generatedAt,
             port: baseSnapshot.port,
             portKind: baseSnapshot.portKind,
             herdrOnline: baseSnapshot.herdrOnline,
