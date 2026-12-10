@@ -10,340 +10,383 @@ struct FeedTabView: View {
 
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isSending: Bool = false
     @State private var scrollFollow = FeedScrollFollowState()
-    @State private var isUserScrollActive: Bool = false
+    @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var scrollTask: Task<Void, Never>?
+    @State private var scrollTaskGeneration: UInt64 = 0
     @State private var lastObservedSpaceKey: String?
+    @State private var bookmarkedEntryIDs: Set<String> = []
     @State private var sendToSpacePayload: SendToSpacePayload?
     @State private var editQueuedPayload: EditQueuedPromptPayload?
     @State private var shareMarkdownItem: FeedMarkdownShareItem?
     @FocusState private var composerFocused: Bool
 
-    private static let bottomAnchorID = "feed-bottom-anchor"
     private static let liveStatusCardID = "feed-live-status-card"
 
-    private var space: Space? { store.currentSpace }
-    private var activeSpaceKey: String { space?.spaceKey ?? FeedDraftStore.fallbackSpaceKey }
+    private var slice: SpaceFeedSlice? { store.currentFeedSlice }
+    private var activeSpaceKey: String { slice?.spaceKey ?? FeedDraftStore.fallbackSpaceKey }
     private var currentDraftBinding: Binding<String> {
-        let key = space?.spaceKey
+        let key = slice?.spaceKey
         return Binding(
             get: { store.composerDraft(for: key) },
             set: { store.setComposerDraft($0, for: key) }
         )
     }
     private var currentDraftText: String {
-        store.composerDraft(for: space?.spaceKey)
+        store.composerDraft(for: slice?.spaceKey)
     }
 
     var body: some View {
-        let visibleItems: [FeedItem] = space.map {
-            FeedDisplayGrouper.visibleItems(
-                from: $0.feed,
-                isSpaceLocked: false,
-                canAccessLocalSpaces: true
-            )
-        } ?? []
-        let entries = FeedDisplayGrouper.group(visibleItems, showTurnReceipts: store.showTurnReceipts)
-        let optimisticSends: [OptimisticFeedSend] = store.optimisticSends(for: space)
-        let queuedPrompts: [QueuedPromptItem] = space?.activeQueuedPrompts ?? []
+        let currentSlice = slice
+        let entries = currentSlice?.groupedEntries ?? []
+        let optimisticSends = currentSlice?.optimisticSends ?? []
+        let queuedPrompts = currentSlice?.queuedPrompts ?? []
         // Stable per-calendar-day reference so SwiftUI skips re-rendering unchanged bubbles on each poll tick.
         let renderNow = Calendar.current.startOfDay(for: Date())
-        let isWorking = space?.isActivelyWorking == true
-        let isBusyTarget = (space?.isActivelyWorking == true) || (space?.isBlocked == true)
-        let workingPhaseText = space.map { FeedDisplayGrouper.activeWorkingPhaseText(space: $0, visibleItems: visibleItems) } ?? "Thinking..."
+        let isWorking = currentSlice?.isActivelyWorking ?? false
+        let isBusyTarget = currentSlice?.isBusyTarget ?? false
+        let workingPhaseText = currentSlice?.workingPhaseText ?? "Thinking..."
         let liveStatusMode: FeedLiveStatusMode? = {
-            guard let space else { return nil }
+            guard let currentSlice else { return nil }
             if isWorking {
                 return .working(phaseText: workingPhaseText)
             }
             if let latestPending = optimisticSends.last {
                 switch latestPending.phase {
                 case .sending:
-                    return .sending(spaceLabel: space.label)
+                    return .sending(spaceLabel: currentSlice.label)
                 case .delivered:
-                    return .waitingForReply(spaceLabel: space.label)
+                    return .waitingForReply(spaceLabel: currentSlice.label)
                 }
             }
             return nil
         }()
-        let lastItem = visibleItems.last
-        let lastOptimistic = optimisticSends.last
-        let tailSignature = FeedTailSignature(
+        let tailSignature = currentSlice?.tailSignature ?? FeedTailSignature.make(
             spaceKey: activeSpaceKey,
-            count: visibleItems.count,
-            lastItemID: lastItem?.id ?? "",
-            lastTextLength: lastItem?.text.count ?? 0,
-            optimisticCount: optimisticSends.count,
-            lastOptimisticID: lastOptimistic?.id ?? "",
-            lastOptimisticPhase: lastOptimistic?.phase,
-            isWorking: isWorking
+            items: [],
+            optimisticSends: [],
+            isWorking: false
         )
 
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottom) {
-                    ScrollView {
-                        // Bounded feed (<=150 items from desk-v2): plain VStack prevents iOS SwiftUI
-                        // LazyVStack viewport-culling blank-outs and estimated-height scroll jumps when reading up or resizing composer.
-                        VStack(alignment: .leading, spacing: 10) {
-                            if let space {
-                                // Open decision alert banner for this Space (blocked-pane prompts are pinned above the feed)
-                                if space.openDecisionCount > 0 {
-                                    Button {
-                                        onOpenDecisions()
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: "bell.badge.fill")
-                                                .foregroundStyle(palette.accent)
-                                            Text("\(space.openDecisionCount) open decision\(space.openDecisionCount == 1 ? "" : "s") waiting in \(space.label)")
-                                                .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(palette.inkPrimary)
-                                            Spacer()
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(palette.inkSecondary)
-                                        }
-                                        .padding(12)
-                                        .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
-                                        )
-                                    }
-                                    .buttonStyle(ScalePressButtonStyle())
-                                }
-
-                                // Space summary + live checklist card
-                                if !space.summary.isEmpty || !space.checklist.isEmpty {
-                                    SpaceSummaryCard(space: space)
-                                }
-
-                                // Inline clickable artifact strip
-                                if !space.artifacts.isEmpty {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 8) {
-                                            ForEach(space.artifacts.prefix(6)) { art in
-                                                Button {
-                                                    DeskHaptics.light()
-                                                    onOpenArtifact(art)
-                                                } label: {
-                                                    HStack(spacing: 7) {
-                                                        Image(systemName: iconForArtifact(art.kind))
-                                                            .font(.system(size: 12, weight: .semibold))
-                                                            .foregroundStyle(palette.accent)
-                                                        Text(art.title)
-                                                            .font(.system(size: 12, weight: .medium))
-                                                            .foregroundStyle(palette.inkPrimary)
-                                                            .lineLimit(1)
-                                                        if art.local {
-                                                            Image(systemName: "lock.fill")
-                                                                .font(.system(size: 10))
-                                                                .foregroundStyle(palette.inkTertiary)
-                                                        }
-                                                    }
-                                                    .padding(.horizontal, 10)
-                                                    .padding(.vertical, 7)
-                                                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                                    .overlay(
-                                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                            .strokeBorder(palette.hairline, lineWidth: 1)
-                                                    )
-                                                }
-                                                .buttonStyle(ScalePressButtonStyle())
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Conversation stream (consecutive `.activity` runs consolidated into quiet rows)
-                                if entries.isEmpty && optimisticSends.isEmpty && liveStatusMode == nil {
-                                    VStack(spacing: 8) {
-                                        Image(systemName: "text.bubble")
-                                            .font(.system(size: 26))
-                                            .foregroundStyle(palette.inkTertiary)
-                                        Text("No recent messages in \(space.label)")
-                                            .font(.system(size: 14, weight: .medium))
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    // Bounded feed (<=150 items from desk-v2): plain VStack guarantees exact measured
+                    // heights with zero LazyVStack viewport-culling blank-outs or height-estimation
+                    // scroll jumps under ScrollPosition(edge: .bottom) and variable-height Markdown.
+                    // SpaceFeedSlice diffing, .equatable() rows, lazy context menus, and LRU Markdown
+                    // caches keep body evaluation and redraws O(changed rows).
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let currentSlice {
+                            // Open decision alert banner for this Space (blocked-pane prompts are pinned above the feed)
+                            if currentSlice.openDecisionCount > 0 {
+                                Button {
+                                    onOpenDecisions()
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "bell.badge.fill")
+                                            .foregroundStyle(palette.accent)
+                                        Text("\(currentSlice.openDecisionCount) open decision\(currentSlice.openDecisionCount == 1 ? "" : "s") waiting in \(currentSlice.label)")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(palette.inkPrimary)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
                                             .foregroundStyle(palette.inkSecondary)
-                                        Text("Message below, open Terminal, or tap the mic button.")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(palette.inkTertiary)
                                     }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 48)
-                                } else {
-                                    ForEach(entries) { entry in
-                                        switch entry {
-                                        case .message(let item):
-                                            FeedBubbleView(
-                                                item: item,
-                                                isBookmarked: store.isBookmarked(spaceKey: space.spaceKey, entryId: entry.id),
-                                                referenceDate: renderNow
-                                            )
-                                            .contextMenu {
-                                                feedItemContextMenu(space: space, item: item, entryId: entry.id)
-                                            }
-                                        case .activityGroup(let group):
-                                            FeedActivityGroupRow(
-                                                group: group,
-                                                isBookmarked: store.isBookmarked(spaceKey: space.spaceKey, entryId: group.id),
-                                                referenceDate: renderNow,
-                                                stepContextMenu: { step in
-                                                    feedItemContextMenu(space: space, item: step, entryId: "step:\(step.id)")
+                                    .padding(12)
+                                    .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(ScalePressButtonStyle())
+                            }
+
+                            // Space summary + live checklist card
+                            if !currentSlice.summary.isEmpty || !currentSlice.checklist.isEmpty {
+                                SpaceSummaryCard(
+                                    summary: currentSlice.summary,
+                                    checklist: currentSlice.checklist
+                                )
+                                .equatable()
+                            }
+
+                            // Inline clickable artifact strip
+                            if !currentSlice.artifacts.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(currentSlice.artifacts.prefix(6)) { art in
+                                            Button {
+                                                DeskHaptics.light()
+                                                onOpenArtifact(art)
+                                            } label: {
+                                                HStack(spacing: 7) {
+                                                    Image(systemName: iconForArtifact(art.kind))
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(palette.accent)
+                                                    Text(art.title)
+                                                        .font(.system(size: 12, weight: .medium))
+                                                        .foregroundStyle(palette.inkPrimary)
+                                                        .lineLimit(1)
+                                                    if art.local {
+                                                        Image(systemName: "lock.fill")
+                                                            .font(.system(size: 10))
+                                                            .foregroundStyle(palette.inkTertiary)
+                                                    }
                                                 }
-                                            )
-                                            .contextMenu {
-                                                activityGroupContextMenu(space: space, group: group)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 7)
+                                                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .strokeBorder(palette.hairline, lineWidth: 1)
+                                                )
                                             }
-                                        case .turnReceipt(let item, let receipt):
-                                            TurnReceiptCardView(item: item, receipt: receipt)
+                                            .buttonStyle(ScalePressButtonStyle())
                                         }
                                     }
                                 }
+                            }
 
-                                // Immediate optimistic sent bubbles bridging the 1.5-3s transcript poll gap
-                                ForEach(optimisticSends) { pending in
-                                    FeedOptimisticBubbleView(send: pending, referenceDate: renderNow)
+                            // Conversation stream (consecutive `.activity` runs consolidated into quiet rows)
+                            if entries.isEmpty && optimisticSends.isEmpty && liveStatusMode == nil {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "text.bubble")
+                                        .font(.system(size: 26))
+                                        .foregroundStyle(palette.inkTertiary)
+                                    Text("No recent messages in \(currentSlice.label)")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(palette.inkSecondary)
+                                    Text("Message below, open Terminal, or tap the mic button.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(palette.inkTertiary)
                                 }
-
-                                // Unified live status card: smoothly bridges Sending -> Waiting for reply -> Agent Working
-                                if let liveStatusMode {
-                                    FeedLiveStatusCard(mode: liveStatusMode)
-                                        .id(Self.liveStatusCardID)
-                                }
-
-                                Color.clear
-                                    .frame(height: 1)
-                                    .id(Self.bottomAnchorID)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
                             } else {
-                                ProgressView("Loading Spaces...")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, 80)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                if composerFocused {
-                                    composerFocused = false
+                                let spaceKey = currentSlice.spaceKey
+                                ForEach(entries) { entry in
+                                    switch entry {
+                                    case .message(let item):
+                                        FeedBubbleView(
+                                            item: item,
+                                            isBookmarked: bookmarkedEntryIDs.contains(entry.id),
+                                            referenceDate: renderNow,
+                                            onContextAction: { action in
+                                                handleFeedItemContextAction(
+                                                    action,
+                                                    spaceKey: spaceKey,
+                                                    item: item,
+                                                    entryId: entry.id
+                                                )
+                                            }
+                                        )
+                                        .equatable()
+                                    case .activityGroup(let group):
+                                        let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
+                                            ? []
+                                            : Set(group.items.compactMap { step in
+                                                let id = "step:\(step.id)"
+                                                return bookmarkedEntryIDs.contains(id) ? id : nil
+                                            })
+                                        FeedActivityGroupRow(
+                                            group: group,
+                                            isBookmarked: bookmarkedEntryIDs.contains(group.id),
+                                            bookmarkedStepIDs: stepBookmarks,
+                                            referenceDate: renderNow,
+                                            onGroupAction: { action in
+                                                handleActivityGroupContextAction(
+                                                    action,
+                                                    spaceKey: spaceKey,
+                                                    group: group
+                                                )
+                                            },
+                                            onStepAction: { step, action in
+                                                handleFeedItemContextAction(
+                                                    action,
+                                                    spaceKey: spaceKey,
+                                                    item: step,
+                                                    entryId: "step:\(step.id)"
+                                                )
+                                            }
+                                        )
+                                        .equatable()
+                                    case .turnReceipt(let item, let receipt):
+                                        TurnReceiptCardView(item: item, receipt: receipt)
+                                            .equatable()
+                                    }
                                 }
                             }
-                        )
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .defaultScrollAnchor(scrollFollow.isFollowingBottom ? .bottom : .top, for: .sizeChanges)
-                    .id(activeSpaceKey)
-                    .onScrollPhaseChange { _, newPhase in
-                        isUserScrollActive = (newPhase == .interacting || newPhase == .decelerating)
-                        if newPhase == .interacting {
-                            scrollTask?.cancel()
-                            scrollTask = nil
-                        }
-                    }
-                    .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
-                        FeedScrollMetrics(
-                            contentHeight: Double(geo.contentSize.height),
-                            visibleHeight: Double(geo.visibleRect.height),
-                            visibleMinY: Double(geo.visibleRect.minY),
-                            visibleMaxY: Double(geo.visibleRect.maxY)
-                        )
-                    } action: { oldMetrics, newMetrics in
-                        let effect = scrollFollow.handleScrollMetrics(
-                            from: oldMetrics,
-                            to: newMetrics,
-                            isUserScrollActive: isUserScrollActive
-                        )
-                        if effect == .cancelPendingScroll {
-                            scrollTask?.cancel()
-                            scrollTask = nil
-                        }
-                    }
-                    .refreshable {
-                        await store.refreshNow()
-                    }
 
-                    // Minimalist floating jump pill only when scrolled up AND new items arrived below
-                    if scrollFollow.shouldShowJumpToLatestPill {
-                        Button {
-                            DeskHaptics.light()
-                            scrollFollow.jumpToLatest()
-                            scheduleScrollToBottom(proxy: proxy, animated: true, isExplicitUserAction: true)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("Jump to latest")
-                                    .font(.system(size: 12, weight: .semibold))
+                            // Immediate optimistic sent bubbles bridging the 1.5-3s transcript poll gap
+                            ForEach(optimisticSends) { pending in
+                                FeedOptimisticBubbleView(send: pending, referenceDate: renderNow)
                             }
-                            .foregroundStyle(palette.inkPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(palette.surfaceElevated, in: Capsule())
-                            .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
-                            .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
+
+                            // Unified live status card: smoothly bridges Sending -> Waiting for reply -> Agent Working
+                            if let liveStatusMode {
+                                FeedLiveStatusCard(mode: liveStatusMode)
+                                    .id(Self.liveStatusCardID)
+                            }
+                        } else {
+                            ProgressView("Loading Spaces...")
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 80)
                         }
-                        .buttonStyle(ScalePressButtonStyle())
-                        .padding(.bottom, 10)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                }
-                .animation(.easeOut(duration: 0.18), value: scrollFollow.shouldShowJumpToLatestPill)
-                .onAppear {
-                    lastObservedSpaceKey = activeSpaceKey
-                    if isActive {
-                        store.markSpaceFeedViewed(space)
-                    }
-                }
-                .onDisappear {
-                    scrollTask?.cancel()
-                    scrollTask = nil
-                }
-                .onChange(of: isActive) { _, active in
-                    if !active {
-                        composerFocused = false
-                    } else {
-                        store.markSpaceFeedViewed(space)
-                    }
-                }
-                .onChange(of: activeSpaceKey) { _, newKey in
-                    guard newKey != lastObservedSpaceKey else { return }
-                    lastObservedSpaceKey = newKey
-                    scrollTask?.cancel()
-                    scrollTask = nil
-                    isUserScrollActive = false
-                    scrollFollow.resetForContextChange()
-                    if isActive {
-                        store.markSpaceFeedViewed(space)
-                    }
-                }
-                .onChange(of: space?.lastFinishedAt) { _, _ in
-                    if isActive {
-                        store.markSpaceFeedViewed(space)
-                    }
-                }
-                .onChange(of: tailSignature) { oldSig, newSig in
-                    guard activeSpaceKey == lastObservedSpaceKey else { return }
-                    let effect = scrollFollow.handleTailChange(
-                        from: oldSig,
-                        to: newSig,
-                        hasVisibleContent: !entries.isEmpty,
-                        isUserScrollActive: isUserScrollActive
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        TapGesture().onEnded {
+                            if composerFocused {
+                                composerFocused = false
+                            }
+                        }
                     )
-                    if case .scrollToBottom(let isExplicitUserAction) = effect {
-                        scheduleScrollToBottom(
-                            proxy: proxy,
-                            animated: true,
-                            isExplicitUserAction: isExplicitUserAction
-                        )
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollPosition($scrollPosition)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(scrollFollow.isFollowingBottom ? .bottom : .top, for: .sizeChanges)
+                .id(activeSpaceKey)
+                .onScrollPhaseChange { oldPhase, newPhase in
+                    let effect = scrollFollow.handleScrollPhaseChange(
+                        from: Self.mapScrollPhase(oldPhase),
+                        to: Self.mapScrollPhase(newPhase)
+                    )
+                    if effect == .cancelPendingScroll {
+                        cancelPendingScrollTask()
                     }
+                }
+                .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
+                    FeedScrollMetrics(
+                        contentHeight: Double(geo.contentSize.height),
+                        visibleHeight: Double(geo.visibleRect.height),
+                        visibleMinY: Double(geo.visibleRect.minY),
+                        visibleMaxY: Double(geo.visibleRect.maxY),
+                        contentInsetBottom: Double(geo.contentInsets.bottom)
+                    )
+                } action: { oldMetrics, newMetrics in
+                    let effect = scrollFollow.handleScrollMetrics(
+                        from: oldMetrics,
+                        to: newMetrics
+                    )
+                    switch effect {
+                    case .none:
+                        break
+                    case .cancelPendingScroll:
+                        cancelPendingScrollTask()
+                    case .repinToBottom:
+                        scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                    }
+                }
+                .refreshable {
+                    await store.refreshNow()
+                }
+
+                // Minimalist floating jump pill only when scrolled up AND new items arrived below
+                if scrollFollow.shouldShowJumpToLatestPill {
+                    Button {
+                        DeskHaptics.light()
+                        scrollFollow.jumpToLatest()
+                        scheduleScrollToBottom(animated: true, isExplicitUserAction: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Jump to latest")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.inkPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(palette.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .background {
+                FeedBookmarkObserver(
+                    store: store,
+                    spaceKey: activeSpaceKey,
+                    bookmarkedEntryIDs: $bookmarkedEntryIDs
+                )
+            }
+            .animation(.easeOut(duration: 0.18), value: scrollFollow.shouldShowJumpToLatestPill)
+            .onAppear {
+                lastObservedSpaceKey = activeSpaceKey
+                if isActive {
+                    store.markSpaceFeedViewed(currentSlice?.space)
+                }
+            }
+            .onDisappear {
+                cancelPendingScrollTask()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                guard newPhase == .active, isActive else { return }
+                let effect = scrollFollow.handleBecameActive()
+                if effect == .repinToBottomWithoutAnimation {
+                    scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                }
+            }
+            .onChange(of: isActive) { _, active in
+                if !active {
+                    composerFocused = false
+                    cancelPendingScrollTask()
+                } else {
+                    store.markSpaceFeedViewed(currentSlice?.space)
+                    let effect = scrollFollow.handleBecameActive()
+                    if effect == .repinToBottomWithoutAnimation {
+                        scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                    }
+                }
+            }
+            .onChange(of: activeSpaceKey) { _, newKey in
+                guard newKey != lastObservedSpaceKey else { return }
+                lastObservedSpaceKey = newKey
+                cancelPendingScrollTask()
+                scrollFollow.resetForContextChange()
+                scrollPosition = ScrollPosition(edge: .bottom)
+                if isActive {
+                    store.markSpaceFeedViewed(currentSlice?.space)
+                }
+            }
+            .onChange(of: currentSlice?.lastFinishedAt) { _, _ in
+                if isActive {
+                    store.markSpaceFeedViewed(currentSlice?.space)
+                }
+            }
+            .onChange(of: tailSignature) { oldSig, newSig in
+                guard activeSpaceKey == lastObservedSpaceKey else { return }
+                let effect = scrollFollow.handleTailChange(
+                    from: oldSig,
+                    to: newSig,
+                    hasVisibleContent: !entries.isEmpty
+                )
+                switch effect {
+                case .none:
+                    break
+                case .scrollToBottom(let isExplicitUserAction):
+                    scheduleScrollToBottom(
+                        animated: isExplicitUserAction,
+                        isExplicitUserAction: isExplicitUserAction
+                    )
+                case .repinToBottomWithoutAnimation:
+                    scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
                 }
             }
 
             // Queued prompt chips above composer when prompts are queued
-            if let space, !queuedPrompts.isEmpty {
+            if let space = currentSlice?.space, !queuedPrompts.isEmpty {
                 QueuedPromptsStripView(
                     space: space,
                     prompts: queuedPrompts,
@@ -367,7 +410,7 @@ struct FeedTabView: View {
             }
 
             // Text & paste composer stays accessible even during active Live Voice without interrupting the call.
-            composerBar(isBusyTarget: isBusyTarget)
+            composerBar(slice: currentSlice, isBusyTarget: isBusyTarget)
                 .disabled(!isActive)
         }
         .sheet(item: $sendToSpacePayload) { payload in
@@ -396,30 +439,65 @@ struct FeedTabView: View {
         })
     }
 
+    private static func mapScrollPhase(_ phase: ScrollPhase) -> FeedScrollPhase {
+        switch phase {
+        case .idle: return .idle
+        case .tracking: return .tracking
+        case .interacting: return .interacting
+        case .decelerating: return .decelerating
+        case .animating: return .animating
+        }
+    }
+
+    private func cancelPendingScrollTask() {
+        scrollTaskGeneration &+= 1
+        scrollTask?.cancel()
+        scrollTask = nil
+    }
+
     private func scheduleScrollToBottom(
-        proxy: ScrollViewProxy,
         animated: Bool,
         isExplicitUserAction: Bool
     ) {
         scrollTask?.cancel()
+        scrollTaskGeneration &+= 1
+        let myGen = scrollTaskGeneration
+        scrollFollow.beginProgrammaticScroll()
         scrollTask = Task { @MainActor in
-            // Wait one layout pass so composer height collapse and optimistic bubble layout settle first.
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            guard scrollFollow.isFollowingBottom else { return }
-            if !isExplicitUserAction && isUserScrollActive { return }
-            if animated && !reduceMotion {
-                withAnimation(.easeOut(duration: 0.22)) {
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            defer {
+                if scrollTaskGeneration == myGen {
+                    scrollFollow.endProgrammaticScroll()
+                    scrollTask = nil
                 }
+            }
+            // Wait one layout pass so composer height collapse, wake inset changes, or new bubble
+            // layout settle before pinning cleanly to the true ScrollView bottom edge.
+            await Task.yield()
+            guard !Task.isCancelled, scrollTaskGeneration == myGen else { return }
+            guard scrollFollow.isFollowingBottom else { return }
+            if !isExplicitUserAction && scrollFollow.isUserScrollActive { return }
+
+            let shouldAnimate = animated && isExplicitUserAction && !reduceMotion
+            if shouldAnimate {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+                try? await Task.sleep(for: .milliseconds(260))
             } else {
-                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+                await Task.yield()
             }
         }
     }
 
-    private func composerBar(isBusyTarget: Bool) -> some View {
-        let isPrivateLocal = space?.isPrivateLocal == true
+    private func composerBar(slice: SpaceFeedSlice?, isBusyTarget: Bool) -> some View {
+        let isPrivateLocal = slice?.isPrivateLocal == true
+        let spaceLabel = slice?.label
+        let spaceKey = slice?.spaceKey
         let isVoiceOpen = store.voice.isOpen
         let action = FeedComposerPolicy.primaryAction(
             draftText: currentDraftText,
@@ -429,11 +507,11 @@ struct FeedTabView: View {
             isTargetPrivateLocal: isPrivateLocal
         )
         let placeholder = FeedComposerPolicy.placeholder(
-            spaceLabel: space?.label,
+            spaceLabel: spaceLabel,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
             voiceTargetSpaceKey: store.voice.targetSpaceKey,
-            viewedSpaceKey: space?.spaceKey,
+            viewedSpaceKey: spaceKey,
             compact: false
         )
         let maxLines = FeedComposerPolicy.maxVisibleLines(isVoiceOpen: isVoiceOpen)
@@ -501,7 +579,7 @@ struct FeedTabView: View {
                         Label("Steer now", systemImage: "bolt.fill")
                     }
                 }
-                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: space?.label))
+                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
             } else {
                 Button {
                     switch action {
@@ -516,7 +594,7 @@ struct FeedTabView: View {
                             for: nil
                         )
                         DeskHaptics.medium()
-                        Task { await store.voice.start(space: store.currentSpace) }
+                        Task { await store.voice.start(space: slice?.space ?? store.currentSpace) }
                     case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
                         break
                     }
@@ -577,7 +655,7 @@ struct FeedTabView: View {
                 }
                 .buttonStyle(ScalePressButtonStyle())
                 .disabled(action.isDisabled)
-                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: space?.label))
+                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
                 .animation(.easeOut(duration: 0.16), value: action)
             }
         }
@@ -591,7 +669,7 @@ struct FeedTabView: View {
 
     private func submitBusyDraft(mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
-        guard let targetSpace = space else { return }
+        guard let targetSpace = slice?.space else { return }
         let targetKey = targetSpace.spaceKey
         guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
 
@@ -608,147 +686,138 @@ struct FeedTabView: View {
         }
     }
 
-    // MARK: - Feature #3 Context Menus
+    // MARK: - Feature #3 Context Menu Actions (Computed Lazily on Tap)
 
-    @ViewBuilder
-    private func feedItemContextMenu(space: Space, item: FeedItem, entryId: String) -> some View {
-        let outputText = FeedBlockActionFormatter.extractOutput(from: item)
-        let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
-        let isLocal = item.local || space.isPrivateLocal
-        let bookmarked = store.isBookmarked(spaceKey: space.spaceKey, entryId: entryId)
+    private func handleFeedItemContextAction(
+        _ action: FeedBlockContextAction,
+        spaceKey: String,
+        item: FeedItem,
+        entryId: String
+    ) {
+        let liveSlice = store.feedSlice(for: spaceKey)
+        let spaceLabel = liveSlice.label
+        let isLocal = item.local || liveSlice.isPrivateLocal
 
-        Button {
+        switch action {
+        case .copyOutput:
+            let outputText = FeedBlockActionFormatter.extractOutput(from: item)
             DeskIOSClipboard.copy(outputText, isLocal: isLocal)
             DeskHaptics.light()
             store.showToast(isLocal ? "Copied locally (2m)" : "Copied output")
-        } label: {
-            Label("Copy output", systemImage: "doc.on.doc")
-        }
 
-        Button {
+        case .copyCommandAndOutput:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
             DeskIOSClipboard.copy(cmdOutputText, isLocal: isLocal)
             DeskHaptics.light()
             store.showToast(isLocal ? "Copied locally (2m)" : "Copied command & output")
-        } label: {
-            Label("Copy command & output", systemImage: "terminal")
-        }
 
-        Button {
+        case .toggleBookmark:
             DeskHaptics.light()
+            let outputText = FeedBlockActionFormatter.extractOutput(from: item)
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
             let mark = FeedBookmark(
-                spaceKey: space.spaceKey,
-                spaceLabel: space.label,
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
                 entryId: entryId,
                 role: item.role,
                 title: FeedBlockActionFormatter.bookmarkTitle(from: cmdOutputText),
                 text: outputText,
                 commandAndOutput: cmdOutputText,
-                local: item.local || space.isPrivateLocal
+                local: isLocal
             )
             _ = store.toggleBookmark(mark)
-        } label: {
-            Label(bookmarked ? "Remove bookmark" : "Bookmark", systemImage: bookmarked ? "bookmark.slash" : "bookmark")
-        }
 
-        Button {
+        case .sendToSpace:
             DeskHaptics.light()
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
             let snippet = FeedBlockActionFormatter.formatSendToSpaceSnippet(
-                fromSpaceLabel: space.label,
+                fromSpaceLabel: spaceLabel,
                 role: item.role,
                 text: cmdOutputText
             )
             sendToSpacePayload = SendToSpacePayload(
-                sourceSpaceKey: space.spaceKey,
-                sourceSpaceLabel: space.label,
-                sourceIsLocal: item.local || space.isPrivateLocal,
+                sourceSpaceKey: spaceKey,
+                sourceSpaceLabel: spaceLabel,
+                sourceIsLocal: isLocal,
                 role: item.role,
                 initialText: snippet
             )
-        } label: {
-            Label("Send to Space...", systemImage: "paperplane")
-        }
 
-        Button {
+        case .shareMarkdown:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
             shareBlockAsMarkdown(
-                spaceLabel: space.label,
+                spaceLabel: spaceLabel,
                 role: item.role,
                 text: cmdOutputText,
                 at: item.at,
-                isLocal: item.local || space.isPrivateLocal
+                isLocal: isLocal
             )
-        } label: {
-            Label("Share as Markdown", systemImage: "square.and.arrow.up")
         }
     }
 
-    @ViewBuilder
-    private func activityGroupContextMenu(space: Space, group: FeedActivityGroup) -> some View {
-        let outputText = FeedBlockActionFormatter.extractOutput(from: group)
-        let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
-        let isLocal = group.isLocal || space.isPrivateLocal
-        let bookmarked = store.isBookmarked(spaceKey: space.spaceKey, entryId: group.id)
+    private func handleActivityGroupContextAction(
+        _ action: FeedBlockContextAction,
+        spaceKey: String,
+        group: FeedActivityGroup
+    ) {
+        let liveSlice = store.feedSlice(for: spaceKey)
+        let spaceLabel = liveSlice.label
+        let isLocal = group.isLocal || liveSlice.isPrivateLocal
 
-        Button {
+        switch action {
+        case .copyOutput:
+            let outputText = FeedBlockActionFormatter.extractOutput(from: group)
             DeskIOSClipboard.copy(outputText, isLocal: isLocal)
             DeskHaptics.light()
             store.showToast(isLocal ? "Copied locally (2m)" : "Copied output")
-        } label: {
-            Label("Copy output", systemImage: "doc.on.doc")
-        }
 
-        Button {
+        case .copyCommandAndOutput:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
             DeskIOSClipboard.copy(cmdOutputText, isLocal: isLocal)
             DeskHaptics.light()
             store.showToast(isLocal ? "Copied locally (2m)" : "Copied command & output")
-        } label: {
-            Label("Copy command & output", systemImage: "terminal")
-        }
 
-        Button {
+        case .toggleBookmark:
             DeskHaptics.light()
+            let outputText = FeedBlockActionFormatter.extractOutput(from: group)
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
             let mark = FeedBookmark(
-                spaceKey: space.spaceKey,
-                spaceLabel: space.label,
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
                 entryId: group.id,
                 role: .activity,
                 title: FeedBlockActionFormatter.bookmarkTitle(from: group.summaryText),
                 text: outputText,
                 commandAndOutput: cmdOutputText,
-                local: group.isLocal || space.isPrivateLocal
+                local: isLocal
             )
             _ = store.toggleBookmark(mark)
-        } label: {
-            Label(bookmarked ? "Remove bookmark" : "Bookmark", systemImage: bookmarked ? "bookmark.slash" : "bookmark")
-        }
 
-        Button {
+        case .sendToSpace:
             DeskHaptics.light()
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
             let snippet = FeedBlockActionFormatter.formatSendToSpaceSnippet(
-                fromSpaceLabel: space.label,
+                fromSpaceLabel: spaceLabel,
                 role: .activity,
                 text: cmdOutputText
             )
             sendToSpacePayload = SendToSpacePayload(
-                sourceSpaceKey: space.spaceKey,
-                sourceSpaceLabel: space.label,
-                sourceIsLocal: group.isLocal || space.isPrivateLocal,
+                sourceSpaceKey: spaceKey,
+                sourceSpaceLabel: spaceLabel,
+                sourceIsLocal: isLocal,
                 role: .activity,
                 initialText: snippet
             )
-        } label: {
-            Label("Send to Space...", systemImage: "paperplane")
-        }
 
-        Button {
+        case .shareMarkdown:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
             shareBlockAsMarkdown(
-                spaceLabel: space.label,
+                spaceLabel: spaceLabel,
                 role: .activity,
                 text: cmdOutputText,
                 at: group.latestItem?.at,
-                isLocal: group.isLocal || space.isPrivateLocal
+                isLocal: isLocal
             )
-        } label: {
-            Label("Share as Markdown", systemImage: "square.and.arrow.up")
         }
     }
 
@@ -791,7 +860,7 @@ struct FeedTabView: View {
 
     private func sendDraft() async {
         guard isActive, !isSending else { return }
-        guard let targetSpace = space else { return }
+        guard let targetSpace = slice?.space else { return }
         let targetKey = targetSpace.spaceKey
         guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
 
@@ -818,20 +887,57 @@ struct FeedTabView: View {
     }
 }
 
-private struct SpaceSummaryCard: View {
-    let space: Space
+/// Isolates `store.visibleBookmarks` observation from `FeedTabView.body` so snapshot changes in
+/// unrelated Spaces never invalidate the active Space's feed rows.
+private struct FeedBookmarkObserver: View {
+    let store: DeskStore
+    let spaceKey: String
+    @Binding var bookmarkedEntryIDs: Set<String>
+
+    var body: some View {
+        let currentIDs = Set(
+            store.visibleBookmarks
+                .filter { $0.spaceKey == spaceKey }
+                .map(\.entryId)
+        )
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: currentIDs, initial: true) { _, next in
+                if bookmarkedEntryIDs != next {
+                    bookmarkedEntryIDs = next
+                }
+            }
+    }
+}
+
+private enum FeedBlockContextAction {
+    case copyOutput
+    case copyCommandAndOutput
+    case toggleBookmark
+    case sendToSpace
+    case shareMarkdown
+}
+
+private struct SpaceSummaryCard: View, Equatable {
+    let summary: String
+    let checklist: [ChecklistItem]
     @Environment(\.deskPalette) private var palette
     @State private var expanded = false
+
+    nonisolated static func == (lhs: SpaceSummaryCard, rhs: SpaceSummaryCard) -> Bool {
+        lhs.summary == rhs.summary && lhs.checklist == rhs.checklist
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(space.summary.isEmpty ? "Live Checklist" : space.summary)
+                Text(summary.isEmpty ? "Live Checklist" : summary)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(expanded ? nil : 2)
                 Spacer(minLength: 4)
-                if !space.checklist.isEmpty {
+                if !checklist.isEmpty {
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
                     } label: {
@@ -843,9 +949,9 @@ private struct SpaceSummaryCard: View {
                 }
             }
 
-            if expanded && !space.checklist.isEmpty {
+            if expanded && !checklist.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(space.checklist) { item in
+                    ForEach(checklist) { item in
                         HStack(alignment: .top, spacing: 7) {
                             Image(systemName: icon(for: item.status))
                                 .font(.system(size: 12))
@@ -1314,6 +1420,7 @@ private struct FeedOptimisticBubbleView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 RichMarkdownView(text: send.text)
+                    .equatable()
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
@@ -1560,13 +1667,22 @@ private struct FeedLiveStatusCard: View {
 }
 
 /// Compact, quiet status row for a consolidated run of `.activity` tool calls (tappable to expand).
-private struct FeedActivityGroupRow<StepMenu: View>: View {
+private struct FeedActivityGroupRow: View, Equatable {
     let group: FeedActivityGroup
     let isBookmarked: Bool
-    var referenceDate: Date = Date()
-    @ViewBuilder let stepContextMenu: (FeedItem) -> StepMenu
+    let bookmarkedStepIDs: Set<String>
+    let referenceDate: Date
+    let onGroupAction: (FeedBlockContextAction) -> Void
+    let onStepAction: (FeedItem, FeedBlockContextAction) -> Void
     @Environment(\.deskPalette) private var palette
     @State private var expanded = false
+
+    nonisolated static func == (lhs: FeedActivityGroupRow, rhs: FeedActivityGroupRow) -> Bool {
+        lhs.group == rhs.group
+            && lhs.isBookmarked == rhs.isBookmarked
+            && lhs.bookmarkedStepIDs == rhs.bookmarkedStepIDs
+            && lhs.referenceDate == rhs.referenceDate
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1595,6 +1711,8 @@ private struct FeedActivityGroupRow<StepMenu: View>: View {
                 if expanded {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(group.items) { step in
+                            let stepEntryID = "step:\(step.id)"
+                            let stepBookmarked = bookmarkedStepIDs.contains(stepEntryID)
                             HStack(alignment: .top, spacing: 8) {
                                 Circle()
                                     .fill(palette.inkTertiary.opacity(0.75))
@@ -1616,7 +1734,9 @@ private struct FeedActivityGroupRow<StepMenu: View>: View {
                             }
                             .contentShape(Rectangle())
                             .contextMenu {
-                                stepContextMenu(step)
+                                feedBlockContextMenuButtons(isBookmarked: stepBookmarked) { action in
+                                    onStepAction(step, action)
+                                }
                             }
                         }
                     }
@@ -1636,6 +1756,9 @@ private struct FeedActivityGroupRow<StepMenu: View>: View {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
             }
+        }
+        .contextMenu {
+            feedBlockContextMenuButtons(isBookmarked: isBookmarked, onAction: onGroupAction)
         }
     }
 
@@ -1693,11 +1816,54 @@ private struct FeedActivityGroupRow<StepMenu: View>: View {
     }
 }
 
-private struct FeedBubbleView: View {
+@ViewBuilder
+private func feedBlockContextMenuButtons(
+    isBookmarked: Bool,
+    onAction: @escaping (FeedBlockContextAction) -> Void
+) -> some View {
+    Button {
+        onAction(.copyOutput)
+    } label: {
+        Label("Copy output", systemImage: "doc.on.doc")
+    }
+
+    Button {
+        onAction(.copyCommandAndOutput)
+    } label: {
+        Label("Copy command & output", systemImage: "terminal")
+    }
+
+    Button {
+        onAction(.toggleBookmark)
+    } label: {
+        Label(isBookmarked ? "Remove bookmark" : "Bookmark", systemImage: isBookmarked ? "bookmark.slash" : "bookmark")
+    }
+
+    Button {
+        onAction(.sendToSpace)
+    } label: {
+        Label("Send to Space...", systemImage: "paperplane")
+    }
+
+    Button {
+        onAction(.shareMarkdown)
+    } label: {
+        Label("Share as Markdown", systemImage: "square.and.arrow.up")
+    }
+}
+
+private struct FeedBubbleView: View, Equatable {
     let item: FeedItem
-    var isBookmarked: Bool = false
-    var referenceDate: Date = Date()
+    let isBookmarked: Bool
+    let referenceDate: Date
+    let onContextAction: (FeedBlockContextAction) -> Void
     @Environment(\.deskPalette) private var palette
+
+    nonisolated static func == (lhs: FeedBubbleView, rhs: FeedBubbleView) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isBookmarked == rhs.isBookmarked
+            && lhs.referenceDate == rhs.referenceDate
+    }
 
     var body: some View {
         let timestampText = FeedTimestampFormatter.format(isoString: item.at, now: referenceDate)
@@ -1729,6 +1895,7 @@ private struct FeedBubbleView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 RichMarkdownView(text: item.text)
+                    .equatable()
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
@@ -1738,6 +1905,9 @@ private struct FeedBubbleView: View {
                     .strokeBorder(bubbleBorder, lineWidth: 1)
             )
             .frame(maxWidth: .infinity, alignment: item.role == .user ? .trailing : .leading)
+        }
+        .contextMenu {
+            feedBlockContextMenuButtons(isBookmarked: isBookmarked, onAction: onContextAction)
         }
     }
 
@@ -1771,13 +1941,54 @@ private struct FeedBubbleView: View {
     }
 }
 
+struct InlineMarkdownCacheKey: Hashable, Sendable {
+    let text: String
+    let isDark: Bool
+}
+
+enum IOSInlineMarkdownCache {
+    static let shared = BoundedLRUCache<InlineMarkdownCacheKey, AttributedString>(
+        maxEntries: 1024,
+        maxTotalCost: 4 * 1024 * 1024
+    )
+
+    static func attributedString(for content: String, palette: DeskPalette) -> AttributedString {
+        let key = InlineMarkdownCacheKey(text: content, isDark: palette.isDark)
+        let byteCost = max(1, content.utf8.count)
+        return shared.getOrInsert(key, cost: byteCost) {
+            let prepared = FileLinkParser.prepareInlineMarkdown(content)
+            guard var attributed = try? AttributedString(
+                markdown: prepared,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            ) else {
+                return AttributedString(content)
+            }
+            for run in attributed.runs {
+                if let intent = run.inlinePresentationIntent, intent.contains(.code) {
+                    attributed[run.range].swiftUI.backgroundColor = palette.surfaceMuted
+                    attributed[run.range].swiftUI.foregroundColor = palette.inkPrimary
+                }
+                if run.link != nil {
+                    attributed[run.range].swiftUI.foregroundColor = palette.accent
+                    attributed[run.range].swiftUI.underlineStyle = .single
+                }
+            }
+            return attributed
+        }
+    }
+}
+
 /// Renders block-level and inline Markdown cleanly in SF Pro with dedicated SF Mono code cards.
-struct RichMarkdownView: View {
+struct RichMarkdownView: View, Equatable {
     let text: String
     @Environment(\.deskPalette) private var palette
 
+    nonisolated static func == (lhs: RichMarkdownView, rhs: RichMarkdownView) -> Bool {
+        lhs.text == rhs.text
+    }
+
     var body: some View {
-        let blocks = MarkdownBlockParser.parse(text)
+        let blocks = MarkdownBlockParser.parseCached(text)
         if blocks.isEmpty {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -1788,14 +1999,19 @@ struct RichMarkdownView: View {
             }
         } else {
             RichMarkdownBlocksView(blocks: blocks, isQuoted: false)
+                .equatable()
         }
     }
 }
 
-private struct RichMarkdownBlocksView: View {
+private struct RichMarkdownBlocksView: View, Equatable {
     let blocks: [MarkdownBlock]
     let isQuoted: Bool
     @Environment(\.deskPalette) private var palette
+
+    nonisolated static func == (lhs: RichMarkdownBlocksView, rhs: RichMarkdownBlocksView) -> Bool {
+        lhs.blocks == rhs.blocks && lhs.isQuoted == rhs.isQuoted
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: isQuoted ? 6 : 8) {
@@ -1851,7 +2067,7 @@ private struct RichMarkdownBlocksView: View {
             }
 
         case .blockquote(let innerBlocks):
-            AnyView(RichMarkdownBlocksView(blocks: innerBlocks, isQuoted: true))
+            AnyView(RichMarkdownBlocksView(blocks: innerBlocks, isQuoted: true).equatable())
                 .padding(.vertical, 6)
                 .padding(.leading, 12)
                 .padding(.trailing, 10)
@@ -1903,24 +2119,7 @@ private struct RichMarkdownBlocksView: View {
     }
 
     private func inlineText(_ content: String) -> Text {
-        let prepared = FileLinkParser.prepareInlineMarkdown(content)
-        guard var attributed = try? AttributedString(
-            markdown: prepared,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) else {
-            return Text(content)
-        }
-        for run in attributed.runs {
-            if let intent = run.inlinePresentationIntent, intent.contains(.code) {
-                attributed[run.range].swiftUI.backgroundColor = palette.surfaceMuted
-                attributed[run.range].swiftUI.foregroundColor = palette.inkPrimary
-            }
-            if run.link != nil {
-                attributed[run.range].swiftUI.foregroundColor = palette.accent
-                attributed[run.range].swiftUI.underlineStyle = .single
-            }
-        }
-        return Text(attributed)
+        Text(IOSInlineMarkdownCache.attributedString(for: content, palette: palette))
     }
 
     private func headingFont(for level: Int) -> Font {

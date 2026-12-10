@@ -202,6 +202,11 @@ struct MacWorkspaceView: View {
         }
     }
 
+    private var isFeedActive: Bool {
+        let isFilePreviewCoveringFeed = store.activeFilePreviewRequest != nil && isFilePreviewFullWidth
+        return isViewingSpace && store.selectedTab == .feed && !isFilePreviewCoveringFeed
+    }
+
     /// Lean 4-destination top navigation bar (`Spaces`, `Queue`, `Roadmap`, `Fleet Summary`).
     private var operationsTopHeaderBar: some View {
         let queueBadgeCount = store.unifiedQueueBadgeCount
@@ -503,19 +508,22 @@ struct MacWorkspaceView: View {
                 }
             }
 
-            // Keep MacFeedView mounted across Feed <-> Terminal <-> Files switches;
-            // keep MacTerminalView conditional so its WebSocket disconnects cleanly when inactive.
+            // Keep MacFeedView mounted across Feed <-> Terminal <-> Files and top-nav switches so
+            // ScrollView scroll offset stays intact; when `isActive == false`, MacFeedView freezes its
+            // render state and unsubscribes from `SpaceFeedSlice` / `DeskStore` so hidden CPU is 0%
+            // (composer drafts remain persisted in `store.composerDrafts`).
+            // Keep MacTerminalView conditional so its WebSocket disconnects cleanly when inactive.
             ZStack {
                 MacFeedView(
                     store: store,
-                    isActive: isViewingSpace && store.selectedTab == .feed,
+                    isActive: isFeedActive,
                     onOpenArtifact: { router.openArtifact($0, store: store) },
                     onOpenDecisions: { router.destination = .queue }
                 )
                 .opacity(store.selectedTab == .feed ? 1 : 0)
-                .allowsHitTesting(store.selectedTab == .feed)
-                .disabled(!(isViewingSpace && store.selectedTab == .feed))
-                .accessibilityHidden(store.selectedTab != .feed)
+                .allowsHitTesting(isFeedActive)
+                .disabled(!isFeedActive)
+                .accessibilityHidden(!isFeedActive)
                 .zIndex(store.selectedTab == .feed ? 1 : 0)
 
                 if isViewingSpace && store.selectedTab == .terminal {

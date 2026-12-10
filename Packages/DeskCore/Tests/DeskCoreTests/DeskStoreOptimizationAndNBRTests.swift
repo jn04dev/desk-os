@@ -501,11 +501,11 @@ struct DeskStoreOptimizationAndNBRTests {
         let snap = makeSnapshot(generatedAt: 1_000, spaces: [makeSpace(key: "athena", number: 0, label: "ATHENA")])
         wsTask.pushIncoming(try encodeWsSnapshot(snap))
 
-        let jndIssue = LinearIssue(
-            id: "jnd-50-id",
-            identifier: "JND-50",
+        let personalIssue = LinearIssue(
+            id: "dev-50-id",
+            identifier: "DEV-50",
             title: "Feed CPU fix",
-            teamKey: "JND",
+            teamKey: "DEV",
             stateName: "Backlog",
             stateType: "backlog"
         )
@@ -513,7 +513,8 @@ struct DeskStoreOptimizationAndNBRTests {
             version: 1,
             available: true,
             updatedAt: 100,
-            projects: [LinearProject(id: "p1", name: "Desk OS", issues: [jndIssue])]
+            teams: [LinearTeam(id: "t1", key: "DEV", name: "Personal", isPersonal: true)],
+            projects: [LinearProject(id: "p1", name: "Desk OS", issues: [personalIssue])]
         )
 
         let transport = MockHTTPTransport()
@@ -523,12 +524,12 @@ struct DeskStoreOptimizationAndNBRTests {
             if path == "/api/linear/roadmap" {
                 return (try enc.encode(roadmap), 200)
             }
-            if path == "/api/linear/issues/jnd-50-id/stage" {
+            if path == "/api/linear/issues/dev-50-id/stage" {
                 let res = LinearStageIssueResponse(
                     ok: true,
-                    issueId: "jnd-50-id",
-                    identifier: "JND-50",
-                    teamKey: "JND",
+                    issueId: "dev-50-id",
+                    identifier: "DEV-50",
+                    teamKey: "DEV",
                     action: .overnightGoal,
                     stateName: "Todo",
                     stateType: "unstarted",
@@ -550,7 +551,7 @@ struct DeskStoreOptimizationAndNBRTests {
         await store.bootstrap()
         await store.loadLinearRoadmap(force: true)
 
-        let ok = await store.stageLinearIssue(issueId: "jnd-50-id", action: .overnightGoal)
+        let ok = await store.stageLinearIssue(issueId: "dev-50-id", action: .overnightGoal)
         #expect(ok)
         try await Task.sleep(for: .milliseconds(50))
 

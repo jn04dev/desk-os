@@ -41,11 +41,13 @@ struct RootView: View {
         .onChange(of: store.isPaired) { _, paired in
             if paired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
+            } else {
+                IOSInlineMarkdownCache.shared.removeAll()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active, store.isPaired {
-                Task { await store.refreshNow() }
+                Task { await store.refreshIfWebSocketDisconnected() }
             }
         }
     }

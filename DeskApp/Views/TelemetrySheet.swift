@@ -15,11 +15,28 @@ struct TelemetryContentView: View {
     @State private var showQuotaDetails = false
     @State private var tokenWindowDays: Int = 30
 
-    private var telemetry: FleetTelemetry { store.snapshot.telemetry }
+    private var telemetry: FleetTelemetry { store.telemetrySnapshot }
 
     var body: some View {
-        let strip = FleetDashboardFormatter.healthStrip(snapshot: store.snapshot)
-        let groups = FleetDashboardFormatter.reviewGroups(snapshot: store.snapshot)
+        let baseSnapshot = store.snapshot
+        let liveSnapshot = DeskSnapshot(
+            schemaVersion: baseSnapshot.schemaVersion,
+            generatedAt: store.lastSnapshotGeneratedAt,
+            port: baseSnapshot.port,
+            portKind: baseSnapshot.portKind,
+            herdrOnline: baseSnapshot.herdrOnline,
+            herdrError: baseSnapshot.herdrError,
+            spaces: baseSnapshot.spaces,
+            decisions: baseSnapshot.decisions,
+            permissions: baseSnapshot.permissions,
+            rolloverCandidates: baseSnapshot.rolloverCandidates,
+            voice: baseSnapshot.voice,
+            telemetry: telemetry,
+            reviewQueue: baseSnapshot.reviewQueue,
+            security: baseSnapshot.security
+        )
+        let strip = FleetDashboardFormatter.healthStrip(snapshot: liveSnapshot)
+        let groups = FleetDashboardFormatter.reviewGroups(snapshot: baseSnapshot)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
