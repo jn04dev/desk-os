@@ -529,7 +529,8 @@ public final class DeskAPIClient: Sendable {
         biometricProof: DeskBiometricProof? = nil,
         expectedPairingGeneration: UInt64? = nil,
         expectedBiometricSessionEpoch: UInt64? = nil,
-        timeoutInterval: TimeInterval? = nil
+        timeoutInterval: TimeInterval? = nil,
+        extraHeaders: [String: String] = [:]
     ) async throws -> BuiltRequest {
         let snapshot = await auth.currentRequestSnapshot()
         if let expectedPairingGeneration, snapshot.generation != expectedPairingGeneration {
@@ -621,6 +622,12 @@ public final class DeskAPIClient: Sendable {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        for (header, value) in extraHeaders {
+            if isVoiceRoute && header.caseInsensitiveCompare(DeskProtocolConstants.localUnlockHeader) == .orderedSame {
+                continue
+            }
+            req.setValue(value, forHTTPHeaderField: header)
+        }
         if let expectedBiometricSessionEpoch,
            auth.currentBiometricSessionEpoch() != expectedBiometricSessionEpoch
         {
@@ -640,7 +647,8 @@ public final class DeskAPIClient: Sendable {
         queryItems: [URLQueryItem] = [],
         voiceTicket: String? = nil,
         allowLocalUnlockHeader: Bool = true,
-        expectedPairingGeneration: UInt64? = nil
+        expectedPairingGeneration: UInt64? = nil,
+        extraHeaders: [String: String] = [:]
     ) async throws -> URLRequest {
         let snapshot = await auth.currentRequestSnapshot()
         if let expectedPairingGeneration, snapshot.generation != expectedPairingGeneration {
@@ -692,6 +700,13 @@ public final class DeskAPIClient: Sendable {
         if let voiceTicket {
             let subprotocols = "\(DeskProtocolConstants.voiceSubprotocol), \(DeskProtocolConstants.ticketPrefix)\(voiceTicket)"
             req.setValue(subprotocols, forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        }
+
+        for (header, value) in extraHeaders {
+            if isVoiceRoute && header.caseInsensitiveCompare(DeskProtocolConstants.localUnlockHeader) == .orderedSame {
+                continue
+            }
+            req.setValue(value, forHTTPHeaderField: header)
         }
 
         return req
@@ -1707,7 +1722,8 @@ public final class DeskAPIClient: Sendable {
         spaceKey: String? = nil,
         paneId: String? = nil,
         speakReplies: Bool = true,
-        takeover: Bool? = nil
+        takeover: Bool? = nil,
+        capabilities: [String] = [DeskProtocolConstants.voiceDTXCapability]
     ) async throws -> VoiceSessionResponse {
         let payload = try encoder.encode(
             VoiceSessionRequest(
@@ -1718,12 +1734,20 @@ public final class DeskAPIClient: Sendable {
                 takeover: takeover
             )
         )
+        var extraHeaders: [String: String] = [:]
+        let cleanCaps = capabilities
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanCaps.isEmpty {
+            extraHeaders[DeskProtocolConstants.capabilitiesHeader] = cleanCaps.joined(separator: ",")
+        }
         let built = try await buildRequest(
             method: "POST",
             path: "/api/voice",
             body: payload,
             requiresAuth: true,
-            allowLocalUnlockHeader: false
+            allowLocalUnlockHeader: false,
+            extraHeaders: extraHeaders
         )
         return try await execute(built, decode: VoiceSessionResponse.self)
     }

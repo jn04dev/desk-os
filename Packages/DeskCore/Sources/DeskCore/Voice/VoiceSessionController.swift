@@ -115,6 +115,9 @@ public final class VoiceSessionController {
                 echoGuardTailTask?.cancel()
                 echoGuardTailTask = nil
                 isEchoGuardActive = false
+                if dtxState.pauseReason == .echoGuard {
+                    resetDTXPauseState()
+                }
             } else if isOpen {
                 let guardActive = shouldApplyEchoGuard(nowUptime: monotonicClock())
                 isEchoGuardActive = guardActive
@@ -143,6 +146,21 @@ public final class VoiceSessionController {
     // Live microphone capture, playout & latency diagnostics
     public private(set) var micFramesCaptured: Int = 0
     public private(set) var micFramesSent: Int = 0
+    public private(set) var serverSupportsVoiceDTX: Bool = false
+    public private(set) var isDTXPaused: Bool = false
+    public private(set) var dtxPauseReason: VoiceDTXReason?
+    public private(set) var dtxElidedFrames: Int = 0
+    public private(set) var dtxBytesSaved: Int = 0
+    public var voiceDTXEnabled: Bool = true
+    public var dtxSilenceThreshold: Float = VoiceUplinkDTX.defaultSilenceThreshold {
+        didSet { dtxState.silenceThreshold = dtxSilenceThreshold }
+    }
+    public var dtxSilenceHangoverInterval: TimeInterval = VoiceUplinkDTX.defaultSilenceHangoverInterval {
+        didSet { dtxState.silenceHangoverInterval = dtxSilenceHangoverInterval }
+    }
+    public var dtxPreRollFrameCount: Int = VoiceUplinkDTX.defaultPreRollFrameCount {
+        didSet { dtxState.preRollFrameCount = dtxPreRollFrameCount }
+    }
     public private(set) var lastMicFrameAt: Date?
     public private(set) var lastPlaybackReceivedAt: Date?
     public private(set) var lastResponseLatencyMs: Int?
@@ -193,7 +211,28 @@ public final class VoiceSessionController {
     private var deadMicWatchdogTask: Task<Void, Never>?
     private var echoGuardTailTask: Task<Void, Never>?
     private var playoutDrainedTask: Task<Void, Never>?
-    private var pendingAudioFrames: [(data: Data, isEchoGuarded: Bool)] = []
+    private enum OutboundVoiceFrame {
+        case audio(data: Data, isEchoGuarded: Bool)
+        case controlText(String)
+
+        var isAudio: Bool {
+            if case .audio = self { return true }
+            return false
+        }
+
+        var isEchoGuardedAudio: Bool {
+            if case .audio(_, let guarded) = self { return guarded }
+            return false
+        }
+
+        var isControlText: Bool {
+            if case .controlText = self { return true }
+            return false
+        }
+    }
+
+    private var pendingOutboundFrames: [OutboundVoiceFrame] = []
+    private var dtxState = VoiceUplinkDTX()
     private var audioSendWaiter: CheckedContinuation<Void, Never>?
     private var lastMicFrameUptime: TimeInterval?
     private var lastPlaybackReceivedUptime: TimeInterval?
@@ -276,6 +315,8 @@ public final class VoiceSessionController {
         autoMicRecoveryAttempts = 0
         micFramesCaptured = 0
         micFramesSent = 0
+        serverSupportsVoiceDTX = false
+        resetDTXAll()
         lastMicFrameAt = nil
         lastMicFrameUptime = nil
         lastPlaybackReceivedAt = nil
@@ -300,7 +341,7 @@ public final class VoiceSessionController {
         lastSendError = nil
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
-        pendingAudioFrames.removeAll()
+        pendingOutboundFrames.removeAll()
         syncNowPlaying()
 
         var openedWS: DeskWebSocketTaskProtocol?
@@ -311,7 +352,8 @@ public final class VoiceSessionController {
                 spaceKey: space?.spaceKey,
                 paneId: space?.primaryPaneId,
                 speakReplies: speakReplies,
-                takeover: takeover ? true : nil
+                takeover: takeover ? true : nil,
+                capabilities: voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : []
             )
 
             // Bail out cleanly if user hung up or restarted while awaiting /api/voice.
@@ -351,12 +393,21 @@ public final class VoiceSessionController {
                 engineStatus = eng
             }
 
-            // Build WS upgrade request with Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>
-            // and NO X-Desk-Local-Unlock header.
+            // Build WS upgrade request with Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>,
+            // opt-in voice-dtx-v1 capability negotiation, and NO X-Desk-Local-Unlock header.
+            let advertisedCaps = voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : []
+            let wsQueryItems: [URLQueryItem] = advertisedCaps.isEmpty
+                ? []
+                : [URLQueryItem(name: "caps", value: advertisedCaps.joined(separator: ","))]
+            let wsExtraHeaders: [String: String] = advertisedCaps.isEmpty
+                ? [:]
+                : [DeskProtocolConstants.capabilitiesHeader: advertisedCaps.joined(separator: ",")]
             let wsRequest = try await api.makeWebSocketRequest(
                 path: "/api/voicews",
+                queryItems: wsQueryItems,
                 voiceTicket: ticket,
-                allowLocalUnlockHeader: false
+                allowLocalUnlockHeader: false,
+                extraHeaders: wsExtraHeaders
             )
             guard sessionGeneration == myGen, isOpen else { return }
 
@@ -399,6 +450,7 @@ public final class VoiceSessionController {
                             self.echoGuardTailTask?.cancel()
                             self.echoGuardTailTask = nil
                             self.isEchoGuardActive = false
+                            self.resetDTXPauseState()
                             let diagErr = self.audioDiagnostics.lastAudioError
                             let msg = (diagErr?.isEmpty == false)
                                 ? "Mic paused: \(diagErr!)"
@@ -470,6 +522,7 @@ public final class VoiceSessionController {
             echoGuardTailTask = nil
             consecutiveBargeInFrames = 0
             isEchoGuardActive = false
+            resetDTXPauseState()
             isAutoRecoveringMic = false
             status = .muted
         } else if status == .muted {
@@ -495,9 +548,10 @@ public final class VoiceSessionController {
         awaitingFirstResponseAudio = false
         speechEndUptime = nil
         isEchoGuardActive = false
+        resetDTXPauseState()
         echoGuardBypassUntilUptime = nowUptime + Self.explicitInterruptEchoGuardBypassInterval
         playbackDropUntilUptime = nowUptime + Self.explicitInterruptPlaybackDropInterval
-        pendingAudioFrames.removeAll(where: \.isEchoGuarded)
+        pendingOutboundFrames.removeAll { $0.isEchoGuardedAudio || $0.isControlText }
         sendCommand(.bargeIn)
         if status == .speaking {
             status = .listening
@@ -589,7 +643,7 @@ public final class VoiceSessionController {
         deadMicWatchdogTask = nil
         audioSendTask?.cancel()
         audioSendTask = nil
-        pendingAudioFrames.removeAll()
+        pendingOutboundFrames.removeAll()
         wakeAudioSender()
 
         wsTask?.close(code: 1000, reason: "user hangup")
@@ -608,6 +662,8 @@ public final class VoiceSessionController {
         detail = ""
         micFramesCaptured = 0
         micFramesSent = 0
+        serverSupportsVoiceDTX = false
+        resetDTXAll()
         lastMicFrameAt = nil
         lastMicFrameUptime = nil
         lastPlaybackReceivedAt = nil
@@ -735,6 +791,35 @@ public final class VoiceSessionController {
             consecutiveBargeInFrames = 0
         }
 
+        if serverSupportsVoiceDTX && voiceDTXEnabled {
+            let decision = dtxState.processFrame(
+                pcm16: pcm16,
+                rms: rms,
+                sampleRate: sampleRateIn,
+                nowUptime: nowUptime,
+                echoGuardActive: echoGuardActive
+            )
+            syncDTXPublishedState()
+            if let controlCommand = decision.controlCommand {
+                if case .dtxPause(let reason, _) = controlCommand, reason == .echoGuard {
+                    pendingOutboundFrames.removeAll(where: \.isEchoGuardedAudio)
+                }
+                if let data = try? controlCommand.encodeJSON(),
+                   let jsonStr = String(data: data, encoding: .utf8)
+                {
+                    enqueueControlFrame(jsonStr)
+                }
+            }
+            for rawFrame in decision.framesToSend {
+                guard let packed = try? AudioFrameCodec.pack(pcm16: rawFrame, sampleRate: sampleRateIn) else {
+                    continue
+                }
+                enqueueAudioFrame(packed, isEchoGuarded: false)
+            }
+            return
+        }
+
+        // Legacy compatibility path (Desk Server <= 1.4.3 without `voice-dtx-v1`):
         // While Echo Guard is active on `native_cli`, send clean digital silence (same frame length)
         // so rxAudioFrames stays healthy and BlackHole 2ch never receives speaker echo or room noise.
         let outboundPCM16 = echoGuardActive ? Data(count: pcm16.count) : pcm16
@@ -783,11 +868,40 @@ public final class VoiceSessionController {
         sendCommand(.playoutDrained(sessionId: activeSessionId))
     }
 
+    private func syncDTXPublishedState() {
+        isDTXPaused = dtxState.isPaused
+        dtxPauseReason = dtxState.pauseReason
+        dtxElidedFrames = dtxState.elidedFrames
+        dtxBytesSaved = dtxState.bytesSaved
+    }
+
+    private func resetDTXPauseState() {
+        dtxState.resetPauseState()
+        syncDTXPublishedState()
+    }
+
+    private func resetDTXAll() {
+        dtxState.resetAll()
+        dtxState.silenceThreshold = dtxSilenceThreshold
+        dtxState.silenceHangoverInterval = dtxSilenceHangoverInterval
+        dtxState.preRollFrameCount = dtxPreRollFrameCount
+        syncDTXPublishedState()
+    }
+
+    private func enqueueControlFrame(_ jsonStr: String) {
+        pendingOutboundFrames.append(.controlText(jsonStr))
+        wakeAudioSender()
+    }
+
     private func enqueueAudioFrame(_ packed: Data, isEchoGuarded: Bool) {
-        if pendingAudioFrames.count >= Self.maxPendingAudioFrames {
-            pendingAudioFrames.removeFirst(pendingAudioFrames.count - Self.maxPendingAudioFrames + 1)
+        var audioCount = pendingOutboundFrames.reduce(0) { $0 + ($1.isAudio ? 1 : 0) }
+        while audioCount >= Self.maxPendingAudioFrames,
+              let oldestAudioIndex = pendingOutboundFrames.firstIndex(where: \.isAudio)
+        {
+            pendingOutboundFrames.remove(at: oldestAudioIndex)
+            audioCount -= 1
         }
-        pendingAudioFrames.append((data: packed, isEchoGuarded: isEchoGuarded))
+        pendingOutboundFrames.append(.audio(data: packed, isEchoGuarded: isEchoGuarded))
         wakeAudioSender()
     }
 
@@ -797,14 +911,14 @@ public final class VoiceSessionController {
         waiter?.resume()
     }
 
-    private func nextPendingAudioFrame(generation myGen: UInt64) async -> Data? {
+    private func nextPendingOutboundFrame(generation myGen: UInt64) async -> OutboundVoiceFrame? {
         while !Task.isCancelled && isOpen && sessionGeneration == myGen {
-            if !pendingAudioFrames.isEmpty {
-                return pendingAudioFrames.removeFirst().data
+            if !pendingOutboundFrames.isEmpty {
+                return pendingOutboundFrames.removeFirst()
             }
             await withTaskCancellationHandler {
                 await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    if Task.isCancelled || !self.isOpen || self.sessionGeneration != myGen || !self.pendingAudioFrames.isEmpty {
+                    if Task.isCancelled || !self.isOpen || self.sessionGeneration != myGen || !self.pendingOutboundFrames.isEmpty {
                         cont.resume()
                     } else {
                         self.audioSendWaiter = cont
@@ -825,16 +939,22 @@ public final class VoiceSessionController {
         audioSendTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled && self.isOpen && self.sessionGeneration == myGen {
-                guard let frame = await self.nextPendingAudioFrame(generation: myGen) else {
+                guard let frame = await self.nextPendingOutboundFrame(generation: myGen) else {
                     break
                 }
                 guard !Task.isCancelled && self.isOpen && self.sessionGeneration == myGen else {
                     break
                 }
                 do {
-                    try await ws.sendData(frame)
-                    guard self.isOpen && self.sessionGeneration == myGen else { break }
-                    self.micFramesSent += 1
+                    switch frame {
+                    case .audio(let data, _):
+                        try await ws.sendData(data)
+                        guard self.isOpen && self.sessionGeneration == myGen else { break }
+                        self.micFramesSent += 1
+                    case .controlText(let jsonStr):
+                        try await ws.sendText(jsonStr)
+                        guard self.isOpen && self.sessionGeneration == myGen else { break }
+                    }
                     if self.lastSendError != nil {
                         self.lastSendError = nil
                         if self.detail.hasPrefix("Mic upload failed:") && self.micSilenceWarning == nil {
@@ -995,10 +1115,12 @@ public final class VoiceSessionController {
 
     private func applyServerEvent(_ event: VoiceServerEvent) {
         switch event {
-        case .ready(let sessionId, let mode, let muted, let speakReplies, let spaceKey, let label, let paneId, let engine, _):
+        case .ready(let sessionId, let mode, let muted, let speakReplies, let spaceKey, let label, let paneId, let engine, _, let capabilities):
             if !sessionId.isEmpty {
                 self.activeSessionId = sessionId
             }
+            self.serverSupportsVoiceDTX = capabilities.contains(DeskProtocolConstants.voiceDTXCapability)
+            self.resetDTXPauseState()
             self.mode = mode
             self.isMuted = muted
             self.speakReplies = speakReplies
@@ -1047,6 +1169,7 @@ public final class VoiceSessionController {
                 echoGuardBypassUntilUptime = nil
                 playbackDropUntilUptime = nil
                 isEchoGuardActive = false
+                resetDTXPauseState()
                 isAutoRecoveringMic = false
                 if nextState == .idleReset {
                     audioEngine.flushPlaybackForBargeIn()
@@ -1086,6 +1209,7 @@ public final class VoiceSessionController {
             awaitingFirstResponseAudio = false
             speechEndUptime = nil
             isEchoGuardActive = false
+            resetDTXPauseState()
             if status == .speaking {
                 status = .listening
                 if !isMuted && !isAudioPaused {
@@ -1131,6 +1255,7 @@ public final class VoiceSessionController {
             self.targetLabel = label
             self.targetPaneId = paneId
             self.detail = "Connected to \(label)"
+            self.resetDTXPauseState()
             syncNowPlaying()
 
         case .mode(let mode):

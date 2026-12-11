@@ -19,6 +19,7 @@ public enum DeskProtocolConstants {
     public static let versionHeader = "X-Desk-Version"
     public static let buildHeader = "X-Desk-Build"
     public static let capabilitiesHeader = "X-Desk-Capabilities"
+    public static let voiceDTXCapability = "voice-dtx-v1"
     public static let snapshotDeltaCapability = "snapshot-delta-v1"
     public static let lazyFeedsCapability = "lazy-feeds-v1"
     public static let binaryPayloadsCapability = "binary-payloads-v1"
@@ -1173,6 +1174,11 @@ public struct VoiceSessionRequest: Codable, Sendable, Equatable {
     }
 }
 
+public enum VoiceDTXReason: String, Codable, Sendable, Equatable {
+    case echoGuard = "echo_guard"
+    case silence = "silence"
+}
+
 public struct VoiceSessionResponse: Codable, Sendable, Equatable {
     public let ok: Bool
     public let busy: Bool?
@@ -1183,6 +1189,7 @@ public struct VoiceSessionResponse: Codable, Sendable, Equatable {
     public let engine: VoiceEngineStatus?
     public let target: VoiceTargetSummary?
     public let idleResetS: Double?
+    public let capabilities: [String]?
     public let error: String?
 }
 
@@ -1213,6 +1220,9 @@ public enum VoiceCommand: Sendable, Equatable {
     case resume
     case bargeIn
     case endTurn
+    case dtxPause(reason: VoiceDTXReason, sampleRate: Int?)
+    case dtxResume
+    case dtxState(active: Bool, reason: VoiceDTXReason?, sampleRate: Int?)
     case playoutDrained(sessionId: String?)
     case setMode(VoiceMode)
     case setMute(Bool)
@@ -1234,6 +1244,23 @@ public enum VoiceCommand: Sendable, Equatable {
             dict["type"] = "barge_in"
         case .endTurn:
             dict["type"] = "end_turn"
+        case .dtxPause(let reason, let sampleRate):
+            dict["type"] = "dtx_pause"
+            dict["reason"] = reason.rawValue
+            if let sampleRate {
+                dict["sampleRate"] = sampleRate
+            }
+        case .dtxResume:
+            dict["type"] = "dtx_resume"
+        case .dtxState(let active, let reason, let sampleRate):
+            dict["type"] = "dtx_state"
+            dict["active"] = active
+            if let reason {
+                dict["reason"] = reason.rawValue
+            }
+            if let sampleRate {
+                dict["sampleRate"] = sampleRate
+            }
         case .playoutDrained(let sessionId):
             dict["type"] = "playout_drained"
             if let sessionId, !sessionId.isEmpty {
@@ -1285,7 +1312,8 @@ public enum VoiceServerEvent: Sendable, Equatable {
         targetLabel: String,
         targetPaneId: String?,
         engine: VoiceEngineStatus,
-        idleResetS: Double
+        idleResetS: Double,
+        capabilities: [String]
     )
     case state(state: VoiceStatus, detail: String?)
     case level(level: Double, speech: Bool?)
@@ -1309,7 +1337,7 @@ public enum VoiceServerEvent: Sendable, Equatable {
 extension VoiceServerEvent: Decodable {
     private enum CodingKeys: String, CodingKey {
         case type, sessionId, mode, muted, speakReplies, targetSpaceKey, targetLabel, targetPaneId
-        case engine, idleResetS, state, detail, level, speech, role, text, final
+        case engine, idleResetS, capabilities, state, detail, level, speech, role, text, final
         case spaceKey, label, localOnly, spokenText, source, confirm
         case ok, cancelled, recorded, decisionId, error, action, delivered, paneId, enabled, code, message
     }
@@ -1328,7 +1356,8 @@ extension VoiceServerEvent: Decodable {
                 targetLabel: try c.decode(String.self, forKey: .targetLabel),
                 targetPaneId: try c.decodeIfPresent(String.self, forKey: .targetPaneId),
                 engine: try c.decode(VoiceEngineStatus.self, forKey: .engine),
-                idleResetS: try c.decode(Double.self, forKey: .idleResetS)
+                idleResetS: try c.decode(Double.self, forKey: .idleResetS),
+                capabilities: try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
             )
         case "state":
             self = .state(

@@ -212,7 +212,7 @@ struct DeskModelsTests {
         }
         """
         let readyEvent = try JSONDecoder().decode(VoiceServerEvent.self, from: Data(readyJSON.utf8))
-        if case .ready(let sessionId, let mode, let muted, _, let key, let label, let paneId, let engine, let idle) = readyEvent {
+        if case .ready(let sessionId, let mode, let muted, _, let key, let label, let paneId, let engine, let idle, let capabilities) = readyEvent {
             #expect(sessionId == "s123")
             #expect(mode == .live)
             #expect(!muted)
@@ -221,6 +221,7 @@ struct DeskModelsTests {
             #expect(paneId == "w1:p1")
             #expect(engine.engine == .nativeCli)
             #expect(idle == 300)
+            #expect(capabilities.isEmpty)
         } else {
             Issue.record("Expected ready event")
         }
