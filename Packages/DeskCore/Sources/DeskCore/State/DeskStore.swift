@@ -131,6 +131,7 @@ public final class DeskStore {
 
     // Linear Roadmap & Personal Nightly Goal Staging
     public private(set) var linearRoadmap: LinearRoadmapSnapshot?
+    public private(set) var linearRoadmapETag: String?
     public private(set) var isLoadingRoadmap: Bool = false
     public private(set) var roadmapError: String?
     public private(set) var stagingIssueId: String?
@@ -587,6 +588,9 @@ public final class DeskStore {
         hasLocalUnlockCapability = false
         hasDeviceHardwareKey = false
         hasBiometricHardwareKey = false
+        linearRoadmap = nil
+        linearRoadmapETag = nil
+        roadmapGeneration &+= 1
         showToast("Paired as \(resp.device?.label ?? label)")
         await startLiveSync()
     }
@@ -636,6 +640,9 @@ public final class DeskStore {
         isLocalUnlocked = false
         localUnlockExpiresAt = nil
         backgroundedSinceLocalUnlock = false
+        linearRoadmap = nil
+        linearRoadmapETag = nil
+        roadmapGeneration &+= 1
         showToast("Connected to local Desk v2 (\(validatedServer.host ?? "127.0.0.1"))")
         await startLiveSync()
     }
@@ -674,6 +681,7 @@ public final class DeskStore {
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
         linearRoadmap = nil
+        linearRoadmapETag = nil
         isLoadingRoadmap = false
         roadmapError = nil
         stagingIssueId = nil
@@ -2660,10 +2668,23 @@ public final class DeskStore {
             }
         }
         do {
-            let fetched = try await api.fetchLinearRoadmap()
+            let ifNoneMatch: String? =
+                (linearRoadmap != nil && linearRoadmap?.isUnsupportedServer == false)
+                ? linearRoadmapETag
+                : nil
+            let result = try await api.fetchLinearRoadmap(ifNoneMatch: ifNoneMatch)
             guard roadmapGeneration == gen, isPaired else { return }
-            linearRoadmap = fetched
-            roadmapError = fetched.isUnsupportedServer ? nil : fetched.error
+            switch result {
+            case .notModified(let etag):
+                if let etag {
+                    linearRoadmapETag = etag
+                }
+                roadmapError = nil
+            case .updated(let fetched, let etag):
+                linearRoadmap = fetched
+                linearRoadmapETag = fetched.isUnsupportedServer ? nil : etag
+                roadmapError = fetched.isUnsupportedServer ? nil : fetched.error
+            }
         } catch {
             guard roadmapGeneration == gen, isPaired else { return }
             roadmapError = error.localizedDescription
@@ -2681,10 +2702,11 @@ public final class DeskStore {
             }
         }
         do {
-            let refreshed = try await api.refreshLinearRoadmap()
+            let refreshed = try await api.refreshLinearRoadmapWithETag()
             guard roadmapGeneration == gen, isPaired else { return }
-            linearRoadmap = refreshed
-            roadmapError = refreshed.isUnsupportedServer ? nil : refreshed.error
+            linearRoadmap = refreshed.snapshot
+            linearRoadmapETag = refreshed.snapshot.isUnsupportedServer ? nil : refreshed.etag
+            roadmapError = refreshed.snapshot.isUnsupportedServer ? nil : refreshed.snapshot.error
         } catch {
             guard roadmapGeneration == gen, isPaired else { return }
             roadmapError = error.localizedDescription
@@ -2774,6 +2796,7 @@ public final class DeskStore {
                     projects: updatedProjects,
                     isUnsupportedServer: snap.isUnsupportedServer
                 )
+                linearRoadmapETag = nil
             }
             showToast("\(res.identifier ?? "Issue") -> \(action.displayTitle)")
             Task { [weak self] in

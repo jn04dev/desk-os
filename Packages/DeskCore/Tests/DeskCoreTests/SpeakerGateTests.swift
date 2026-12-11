@@ -224,10 +224,11 @@ struct SpeakerGateTests {
 
         let enrollReq = try #require(transport.recordedRequests.last(where: { $0.url?.path == "/api/voice/enroll" && $0.httpMethod == "POST" }))
         let enrollBody = try #require(enrollReq.httpBody)
-        let enrollJSON = try #require(try JSONSerialization.jsonObject(with: enrollBody) as? [String: Any])
-        #expect(enrollJSON["condition"] as? String == "iphone")
-        #expect(enrollJSON["sampleRate"] as? Int == 16_000)
-        #expect(enrollJSON["pcm16Base64"] as? String == pcm16.base64EncodedString())
+        #expect(enrollReq.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
+        #expect(enrollReq.value(forHTTPHeaderField: DeskProtocolConstants.conditionHeader) == "iphone")
+        #expect(enrollReq.value(forHTTPHeaderField: DeskProtocolConstants.sampleRateHeader) == "16000")
+        #expect(enrollReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == DeskProtocolConstants.binaryPayloadsCapability)
+        #expect(enrollBody == pcm16)
 
         // 4. Now Strict + allowOwnerInterrupt + threshold succeed
         let strictOK = await store.updateSpeakerGate(mode: .strict, allowOwnerInterrupt: true, threshold: 0.64)
