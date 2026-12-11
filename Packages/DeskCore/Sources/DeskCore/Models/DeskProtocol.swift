@@ -21,14 +21,28 @@ public enum DeskProtocolConstants {
     public static let capabilitiesHeader = "X-Desk-Capabilities"
     public static let snapshotDeltaCapability = "snapshot-delta-v1"
     public static let lazyFeedsCapability = "lazy-feeds-v1"
+    public static let binaryPayloadsCapability = "binary-payloads-v1"
     public static let defaultCapabilities: [String] = [snapshotDeltaCapability, lazyFeedsCapability]
     public static let defaultCapabilitiesHeaderValue: String = defaultCapabilities.joined(separator: ",")
+    public static let sampleRateHeader = "X-Desk-Sample-Rate"
+    public static let conditionHeader = "X-Desk-Condition"
+    public static let artifactIdHeader = "X-Desk-Artifact-Id"
+    public static let artifactKindHeader = "X-Desk-Artifact-Kind"
+    public static let artifactTitleHeader = "X-Desk-Artifact-Title"
+    public static let artifactLocalHeader = "X-Desk-Artifact-Local"
+    public static let payloadFormatHeader = "X-Desk-Payload-Format"
     public static let deviceKeyAlgorithm = "ES256"
     public static let supportedSchemaVersions: Set<String> = ["desk-v2-1", "desk-v2-2"]
     public static let rolloverTimeoutInterval: TimeInterval = 90
     /// Sentinel token persisted solely for verified `http://127.0.0.1` / `http://localhost` local sessions.
     /// Never sent as a Bearer credential and refused on all non-loopback hosts.
     public static let localLoopbackToken = "__desk_local_loopback__"
+}
+
+/// Result of a conditional HTTP GET using `If-None-Match` / `ETag`.
+public enum ConditionalFetchResult<Value: Sendable & Equatable>: Sendable, Equatable {
+    case updated(Value, etag: String?)
+    case notModified(etag: String?)
 }
 
 /// Result of checking a server-advertised `schemaVersion` / `protocolVersion` against supported Desk v2 versions.
