@@ -4,7 +4,16 @@ import Foundation
 /// Metadata describing the latest staged Universal macOS build served by Desk v2
 /// at `GET /api/releases/mac/latest`.
 public struct MacReleaseInfo: Codable, Sendable, Equatable {
-    public static let expectedBundleId = "dev.jn04.desk.mac"
+    public static let defaultBundleId = "dev.jn04.desk.mac"
+    public static var expectedBundleId: String {
+        if let id = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !id.isEmpty,
+           !id.hasPrefix("com.apple.dt.")
+        {
+            return id
+        }
+        return defaultBundleId
+    }
     public static let requiredDownloadPathPrefix = "/api/releases/mac/"
 
     public let version: String
