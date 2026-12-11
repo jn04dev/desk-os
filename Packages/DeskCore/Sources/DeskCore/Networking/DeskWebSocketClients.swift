@@ -122,6 +122,10 @@ public actor SnapshotStreamClient {
         try? await activeTask?.sendText(#"{"type":"refresh"}"#)
     }
 
+    public func requestResync() async {
+        try? await activeTask?.sendText(#"{"type":"resync"}"#)
+    }
+
     public func stop() {
         generation &+= 1
         isRunning = false
@@ -409,6 +413,10 @@ public actor TerminalStreamClient {
         try? await activeTask?.sendText(#"{"type":"refresh"}"#)
     }
 
+    public func requestResync() async {
+        try? await activeTask?.sendText(#"{"type":"resync"}"#)
+    }
+
     private func isCurrent(_ gen: UInt64, paneId: String) -> Bool {
         generation == gen && activePaneId == paneId && !Task.isCancelled
     }
@@ -432,7 +440,7 @@ public actor TerminalStreamClient {
                 onEvent(.disconnected(error: "Pairing changed."))
                 return
             }
-            let request: URLRequest
+            var request: URLRequest
             do {
                 request = try await api.makeWebSocketRequest(
                     path: "/api/terminal/\(encodedPane)/ws",
@@ -440,9 +448,14 @@ public actor TerminalStreamClient {
                         URLQueryItem(name: "format", value: format.rawValue),
                         URLQueryItem(name: "source", value: source.rawValue),
                         URLQueryItem(name: "lines", value: String(lines)),
+                        URLQueryItem(name: "caps", value: DeskProtocolConstants.terminalDiffCapability),
                     ],
                     allowLocalUnlockHeader: true,
                     expectedPairingGeneration: streamPairingGen
+                )
+                request.setValue(
+                    DeskProtocolConstants.terminalDiffCapability,
+                    forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
                 )
             } catch {
                 if isCurrent(myGen, paneId: paneId) {
@@ -472,6 +485,8 @@ public actor TerminalStreamClient {
             }
 
             var opened = false
+            var diffBuffer = TerminalLineDiffBuffer()
+            var resyncInFlight = false
             while isCurrent(myGen, paneId: paneId) {
                 do {
                     let msg = try await ws.receive()
@@ -484,8 +499,20 @@ public actor TerminalStreamClient {
                     if case .text(let str) = msg, let data = str.data(using: .utf8) {
                         if let parsed = try? decoder.decode(TerminalWsServerMessage.self, from: data) {
                             switch parsed {
-                            case .terminal(let pid, _, _, let content, let at):
+                            case .terminal(let pid, _, _, let content, let at, let seq):
+                                resyncInFlight = false
+                                _ = diffBuffer.applyFullFrame(paneId: pid, lines: content, at: at, seq: seq)
                                 onEvent(.frame(paneId: pid, lines: content, at: at))
+                            case .frameDiff(let diff):
+                                switch diffBuffer.applyDiff(diff) {
+                                case .frame(let pid, let reconstructed, let at):
+                                    onEvent(.frame(paneId: pid, lines: reconstructed, at: at))
+                                case .needsResync:
+                                    if !resyncInFlight {
+                                        resyncInFlight = true
+                                        try? await ws.sendText(#"{"type":"resync"}"#)
+                                    }
+                                }
                             case .inputResult(let ok, _, let err):
                                 onEvent(.inputResult(ok: ok, error: err))
                             case .pong:

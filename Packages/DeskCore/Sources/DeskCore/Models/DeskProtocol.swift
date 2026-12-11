@@ -4,6 +4,8 @@ import Foundation
 
 public enum DeskProtocolConstants {
     public static let voiceSubprotocol = "desk-voice-v1"
+    public static let terminalDiffCapability = "terminal-diff-v1"
+    public static let capabilitiesHeader = "X-Desk-Capabilities"
     public static let ticketPrefix = "desk-ticket-"
     public static let audioMagic: UInt8 = 0x01
     public static let minSampleRate = 8000
@@ -719,8 +721,50 @@ public struct TerminalInputResponse: Codable, Sendable, Equatable {
     public let error: String?
 }
 
+public struct TerminalLineDiffPatch: Codable, Sendable, Equatable {
+    public let index: Int
+    public let text: String
+
+    public init(index: Int, text: String) {
+        self.index = index
+        self.text = text
+    }
+}
+
+public struct TerminalFrameDiff: Codable, Sendable, Equatable {
+    public let paneId: String
+    public let baseSeq: Int
+    public let seq: Int
+    public let format: TerminalFormat
+    public let source: TerminalSource
+    public let lineCount: Int
+    public let changedLines: [TerminalLineDiffPatch]
+    public let capturedAt: Double
+
+    public init(
+        paneId: String,
+        baseSeq: Int,
+        seq: Int,
+        format: TerminalFormat,
+        source: TerminalSource,
+        lineCount: Int,
+        changedLines: [TerminalLineDiffPatch],
+        capturedAt: Double
+    ) {
+        self.paneId = paneId
+        self.baseSeq = baseSeq
+        self.seq = seq
+        self.format = format
+        self.source = source
+        self.lineCount = lineCount
+        self.changedLines = changedLines
+        self.capturedAt = capturedAt
+    }
+}
+
 public enum TerminalWsServerMessage: Sendable, Equatable {
-    case terminal(paneId: String, format: TerminalFormat, source: TerminalSource, lines: String, at: Double)
+    case terminal(paneId: String, format: TerminalFormat, source: TerminalSource, lines: String, at: Double, seq: Int? = nil)
+    case frameDiff(TerminalFrameDiff)
     case inputResult(ok: Bool, paneId: String, error: String?)
     case pong(at: Double)
     case error(message: String)
@@ -728,7 +772,7 @@ public enum TerminalWsServerMessage: Sendable, Equatable {
 
 extension TerminalWsServerMessage: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, paneId, format, source, lines, at, ok, error, message
+        case type, paneId, format, source, lines, at, seq, baseSeq, lineCount, changedLines, capturedAt, ok, error, message
     }
 
     public init(from decoder: Decoder) throws {
@@ -741,7 +785,23 @@ extension TerminalWsServerMessage: Decodable {
                 format: try c.decode(TerminalFormat.self, forKey: .format),
                 source: try c.decode(TerminalSource.self, forKey: .source),
                 lines: try c.decode(String.self, forKey: .lines),
-                at: try c.decode(Double.self, forKey: .at)
+                at: try c.decode(Double.self, forKey: .at),
+                seq: try c.decodeIfPresent(Int.self, forKey: .seq)
+            )
+        case "frame_diff":
+            let capturedAt = try c.decodeIfPresent(Double.self, forKey: .capturedAt)
+                ?? (try c.decode(Double.self, forKey: .at))
+            self = .frameDiff(
+                TerminalFrameDiff(
+                    paneId: try c.decode(String.self, forKey: .paneId),
+                    baseSeq: try c.decode(Int.self, forKey: .baseSeq),
+                    seq: try c.decode(Int.self, forKey: .seq),
+                    format: try c.decode(TerminalFormat.self, forKey: .format),
+                    source: try c.decode(TerminalSource.self, forKey: .source),
+                    lineCount: try c.decode(Int.self, forKey: .lineCount),
+                    changedLines: try c.decode([TerminalLineDiffPatch].self, forKey: .changedLines),
+                    capturedAt: capturedAt
+                )
             )
         case "input_result":
             self = .inputResult(
