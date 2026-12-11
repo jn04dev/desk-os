@@ -475,7 +475,7 @@ public final class DeskAPIClient: Sendable {
     }
 
     private struct BuiltRequest: Sendable {
-        let request: URLRequest
+        var request: URLRequest
         let pairingGeneration: UInt64
         let attachedLocalUnlockHeader: Bool
         let expectedBiometricSessionEpoch: UInt64?
@@ -1126,13 +1126,46 @@ public final class DeskAPIClient: Sendable {
 
     // MARK: - Snapshot & Feed / Decisions / Permissions / Rollover
 
-    public func snapshot() async throws -> DeskSnapshot {
-        let built = try await buildRequest(method: "GET", path: "/api/snapshot")
+    public func snapshot(activeSpaceKey: String? = nil) async throws -> DeskSnapshot {
+        var queryItems: [URLQueryItem] = []
+        if let key = activeSpaceKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            queryItems.append(URLQueryItem(name: "activeSpace", value: key))
+        }
+        let built = try await buildRequest(method: "GET", path: "/api/snapshot", queryItems: queryItems)
         let snap = try await execute(built, decode: DeskSnapshot.self)
         if case .incompatible(let version) = DeskProtocolCompatibility.evaluate(snap.schemaVersion) {
             throw DeskAPIError.incompatibleProtocol(version)
         }
         return snap
+    }
+
+    /// Fetches a single Space's full feed via `GET /api/spaces/:spaceKey/feed?limit=<limit>` (used by `lazy-feeds-v1`).
+    /// Decodes `locked: true` responses cleanly on HTTP 403/423 so private remote boundaries fail closed.
+    public func fetchSpaceFeed(spaceKey: String, limit: Int = 150) async throws -> SpaceFeedResponse {
+        let encodedSpace = encodePathSegment(spaceKey)
+        let clampedLimit = max(1, min(limit, 150))
+        let built = try await buildRequest(
+            method: "GET",
+            path: "/api/spaces/\(encodedSpace)/feed",
+            queryItems: [URLQueryItem(name: "limit", value: String(clampedLimit))],
+            requiresAuth: true,
+            allowLocalUnlockHeader: true
+        )
+        let (data, http) = try await executeRaw(built, retrySessionOn401: true)
+        if (200...299).contains(http.statusCode) {
+            do {
+                return try decoder.decode(SpaceFeedResponse.self, from: data)
+            } catch {
+                throw DeskAPIError.decodingFailed(error.localizedDescription)
+            }
+        }
+        if (http.statusCode == 403 || http.statusCode == 423),
+           let decoded = try? decoder.decode(SpaceFeedResponse.self, from: data),
+           decoded.locked == true
+        {
+            return decoded
+        }
+        throw apiError(status: http.statusCode, data: data)
     }
 
     public func sendPrompt(paneId: String, text: String, requestId: String = UUID().uuidString) async throws -> SendPromptResponse {
@@ -1347,9 +1380,129 @@ public final class DeskAPIClient: Sendable {
     // MARK: - Artifacts & File Previews
 
     public func readArtifact(id: String) async throws -> ArtifactContentResponse {
+        let result = try await readArtifact(id: id, ifNoneMatch: nil, preferBinary: true)
+        switch result {
+        case .updated(let response, _):
+            return response
+        case .notModified:
+            throw DeskAPIError.invalidResponse
+        }
+    }
+
+    public func readArtifact(
+        id: String,
+        ifNoneMatch: String?,
+        preferBinary: Bool = true
+    ) async throws -> ConditionalFetchResult<ArtifactContentResponse> {
         let encodedId = encodePathSegment(id)
-        let built = try await buildRequest(method: "GET", path: "/api/artifacts/\(encodedId)")
-        return try await execute(built, decode: ArtifactContentResponse.self)
+        var built = try await buildRequest(method: "GET", path: "/api/artifacts/\(encodedId)")
+        if preferBinary {
+            built.request.setValue(
+                "application/octet-stream, text/plain, image/*, application/json;q=0.5",
+                forHTTPHeaderField: "Accept"
+            )
+            built.request.setValue(
+                DeskProtocolConstants.binaryPayloadsCapability,
+                forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
+            )
+        }
+        if let etag = Self.sanitizedHeaderValue(ifNoneMatch) {
+            built.request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+
+        let (data, http) = try await executeRaw(built, retrySessionOn401: true)
+        if http.statusCode == 304 {
+            let serverETag = Self.sanitizedHeaderValue(http.value(forHTTPHeaderField: "ETag"))
+            return .notModified(etag: serverETag ?? Self.sanitizedHeaderValue(ifNoneMatch))
+        }
+        if http.statusCode == 406 && preferBinary {
+            return try await readArtifact(id: id, ifNoneMatch: ifNoneMatch, preferBinary: false)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw apiError(status: http.statusCode, data: data)
+        }
+
+        let responseETag = Self.sanitizedHeaderValue(http.value(forHTTPHeaderField: "ETag"))
+        let contentTypeRaw = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let mediaType = contentTypeRaw
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+
+        if mediaType == "application/json" || mediaType.hasSuffix("+json") || mediaType.isEmpty {
+            do {
+                let decoded = try decoder.decode(ArtifactContentResponse.self, from: data)
+                return .updated(decoded, etag: responseETag)
+            } catch {
+                throw DeskAPIError.decodingFailed(error.localizedDescription)
+            }
+        }
+
+        // Reconstruct `ArtifactContentResponse` from negotiated raw/binary artifact payload.
+        let artId = Self.sanitizedHeaderValue(
+            http.value(forHTTPHeaderField: DeskProtocolConstants.artifactIdHeader)
+        ) ?? id
+        let rawKind = http.value(forHTTPHeaderField: DeskProtocolConstants.artifactKindHeader)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let kind: ArtifactKind
+        switch rawKind {
+        case "image":
+            kind = .image
+        case "html":
+            kind = .html
+        case "markdown":
+            kind = .markdown
+        default:
+            if mediaType.hasPrefix("image/") || mediaType == "application/octet-stream" {
+                kind = .image
+            } else if mediaType == "text/html" {
+                kind = .html
+            } else {
+                kind = .markdown
+            }
+        }
+        let encodedTitle = http.value(forHTTPHeaderField: DeskProtocolConstants.artifactTitleHeader)
+        let title = encodedTitle?.removingPercentEncoding ?? encodedTitle ?? artId
+        let localHeader = http.value(forHTTPHeaderField: DeskProtocolConstants.artifactLocalHeader)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let isLocal: Bool? = localHeader == "true" ? true : (localHeader == "false" ? false : nil)
+
+        if kind == .image {
+            let safeMime: String
+            switch mediaType {
+            case "image/png", "image/jpeg", "image/webp", "image/gif":
+                safeMime = mediaType
+            default:
+                safeMime = "image/png"
+            }
+            let reconstructed = ArtifactContentResponse(
+                ok: true,
+                id: artId,
+                kind: .image,
+                title: title,
+                local: isLocal,
+                content: nil,
+                dataUrl: "data:\(safeMime);base64,\(data.base64EncodedString())",
+                error: nil
+            )
+            return .updated(reconstructed, etag: responseETag)
+        }
+
+        let text = String(decoding: data, as: UTF8.self)
+        let reconstructed = ArtifactContentResponse(
+            ok: true,
+            id: artId,
+            kind: kind,
+            title: title,
+            local: isLocal,
+            content: text,
+            dataUrl: nil,
+            error: nil
+        )
+        return .updated(reconstructed, etag: responseETag)
     }
 
     /// Resolves a local file path via Desk v2 `POST /api/files/resolve`.
@@ -1673,6 +1826,48 @@ public final class DeskAPIClient: Sendable {
         guard pcm16.count <= SpeakerEnrollmentPolicy.serverMaxPCMBytes else {
             throw DeskAPIError.httpError(status: 413, message: "Recorded clip exceeds the 30-second limit.")
         }
+
+        // Binary PCM16 upload (`binary-payloads-v1`): ~25% smaller uplink vs base64 JSON.
+        var binaryBuilt = try await buildRequest(
+            method: "POST",
+            path: "/api/voice/enroll",
+            body: pcm16,
+            requiresAuth: true,
+            allowLocalUnlockHeader: false,
+            timeoutInterval: 30
+        )
+        binaryBuilt.request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        binaryBuilt.request.setValue(
+            condition.rawValue,
+            forHTTPHeaderField: DeskProtocolConstants.conditionHeader
+        )
+        binaryBuilt.request.setValue(
+            String(sampleRate),
+            forHTTPHeaderField: DeskProtocolConstants.sampleRateHeader
+        )
+        binaryBuilt.request.setValue(
+            DeskProtocolConstants.binaryPayloadsCapability,
+            forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
+        )
+
+        let (binaryData, binaryHTTP) = try await executeRaw(binaryBuilt, retrySessionOn401: true)
+        if (200...299).contains(binaryHTTP.statusCode) {
+            do {
+                return try decoder.decode(SpeakerEnrollResponse.self, from: binaryData)
+            } catch {
+                throw DeskAPIError.decodingFailed(error.localizedDescription)
+            }
+        }
+
+        // Older Desk Servers (1.4.3) reject raw PCM16 with 415 or 400 ("Invalid JSON payload").
+        // Fall back automatically to legacy JSON pcm16Base64 without masking real audio errors.
+        let shouldFallback =
+            binaryHTTP.statusCode == 415
+            || (binaryHTTP.statusCode == 400 && Self.isLegacyBinaryEnrollFallbackError(data: binaryData))
+        guard shouldFallback else {
+            throw apiError(status: binaryHTTP.statusCode, data: binaryData)
+        }
+
         let payload = try encoder.encode(
             SpeakerEnrollRequest(
                 condition: condition,
@@ -1689,6 +1884,17 @@ public final class DeskAPIClient: Sendable {
             timeoutInterval: 30
         )
         return try await execute(built, decode: SpeakerEnrollResponse.self)
+    }
+
+    private static func isLegacyBinaryEnrollFallbackError(data: Data) -> Bool {
+        guard let msg = extractServerErrorMessage(from: data)?.lowercased() else {
+            return false
+        }
+        return msg.contains("invalid json")
+            || msg.contains("json payload")
+            || msg.contains("pcm16base64")
+            || msg.contains("unsupported media")
+            || msg.contains("content-type")
     }
 
     public func deleteSpeakerEnrollment(condition: SpeakerEnrollmentCondition? = nil) async throws -> SpeakerGateState {
@@ -1710,23 +1916,48 @@ public final class DeskAPIClient: Sendable {
     // MARK: - Linear Roadmap (Read-Only; Never sends X-Desk-Local-Unlock)
 
     public func fetchLinearRoadmap() async throws -> LinearRoadmapSnapshot {
-        let req = try await makeRequest(
+        let result = try await fetchLinearRoadmap(ifNoneMatch: nil)
+        switch result {
+        case .updated(let snapshot, _):
+            return snapshot
+        case .notModified:
+            throw DeskAPIError.invalidResponse
+        }
+    }
+
+    public func fetchLinearRoadmap(
+        ifNoneMatch: String?
+    ) async throws -> ConditionalFetchResult<LinearRoadmapSnapshot> {
+        var built = try await buildRequest(
             method: "GET",
             path: "/api/linear/roadmap",
             requiresAuth: true,
             allowLocalUnlockHeader: false
         )
-        return try await executeLinearRoadmapRequest(req)
+        if let etag = Self.sanitizedHeaderValue(ifNoneMatch) {
+            built.request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        return try await executeConditionalLinearRoadmapRequest(built, sentIfNoneMatch: ifNoneMatch)
     }
 
     public func refreshLinearRoadmap() async throws -> LinearRoadmapSnapshot {
-        let req = try await makeRequest(
+        try await refreshLinearRoadmapWithETag().snapshot
+    }
+
+    public func refreshLinearRoadmapWithETag() async throws -> (snapshot: LinearRoadmapSnapshot, etag: String?) {
+        let built = try await buildRequest(
             method: "POST",
             path: "/api/linear/refresh",
             requiresAuth: true,
             allowLocalUnlockHeader: false
         )
-        return try await executeLinearRoadmapRequest(req)
+        let result = try await executeConditionalLinearRoadmapRequest(built, sentIfNoneMatch: nil)
+        switch result {
+        case .updated(let snapshot, let etag):
+            return (snapshot, etag)
+        case .notModified:
+            throw DeskAPIError.invalidResponse
+        }
     }
 
     public func stageLinearIssue(issueId: String, action: LinearStagingAction) async throws -> LinearStageIssueResponse {
@@ -1745,20 +1976,29 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: LinearStageIssueResponse.self)
     }
 
-    private func executeLinearRoadmapRequest(_ request: URLRequest) async throws -> LinearRoadmapSnapshot {
-        let (data, http) = try await transport.data(for: request)
+    private func executeConditionalLinearRoadmapRequest(
+        _ built: BuiltRequest,
+        sentIfNoneMatch: String?
+    ) async throws -> ConditionalFetchResult<LinearRoadmapSnapshot> {
+        let (data, http) = try await executeRaw(built, retrySessionOn401: true)
+        if http.statusCode == 304 {
+            let serverETag = Self.sanitizedHeaderValue(http.value(forHTTPHeaderField: "ETag"))
+            return .notModified(etag: serverETag ?? Self.sanitizedHeaderValue(sentIfNoneMatch))
+        }
         if http.statusCode == 404 || http.statusCode == 405 {
-            return .unsupportedServer
+            return .updated(.unsupportedServer, etag: nil)
         }
         guard (200...299).contains(http.statusCode) else {
             throw apiError(status: http.statusCode, data: data)
         }
         let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
         if contentType.contains("text/html") || Self.looksLikeHTMLPayload(data) {
-            return .unsupportedServer
+            return .updated(.unsupportedServer, etag: nil)
         }
         do {
-            return try decoder.decode(LinearRoadmapSnapshot.self, from: data)
+            let snapshot = try decoder.decode(LinearRoadmapSnapshot.self, from: data)
+            let etag = Self.sanitizedHeaderValue(http.value(forHTTPHeaderField: "ETag"))
+            return .updated(snapshot, etag: etag)
         } catch {
             throw DeskAPIError.decodingFailed(error.localizedDescription)
         }
@@ -1948,6 +2188,10 @@ public final class DeskAPIClient: Sendable {
         if let build = Self.sanitizedHeaderValue(clientMetadata.build) {
             request.setValue(build, forHTTPHeaderField: DeskProtocolConstants.buildHeader)
         }
+        request.setValue(
+            DeskProtocolConstants.defaultCapabilitiesHeaderValue,
+            forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
+        )
     }
 
     private static func sanitizedHeaderValue(_ raw: String?) -> String? {
