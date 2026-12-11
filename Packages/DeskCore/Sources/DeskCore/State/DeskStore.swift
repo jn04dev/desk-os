@@ -122,6 +122,7 @@ public final class DeskStore {
     public var selectedPaneId: String?
     public var selectedTab: SpaceTab = .feed
     public var appearance: DeskAppearance = .studioDark
+    private var inFlightFeedHydrations: Set<String> = []
 
     // Feature settings (persisted per device in UserDefaults)
     public private(set) var showSpacePreviewAndBranch: Bool = true
@@ -739,6 +740,7 @@ public final class DeskStore {
         wakeAllStartupSnapshotWaiters()
         selectedSpaceKey = nil
         selectedPaneId = nil
+        inFlightFeedHydrations.removeAll()
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
         linearRoadmap = nil
@@ -771,7 +773,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isSnapshotStreamConnected = false
         let streamGen = snapshotStreamGeneration
-        await snapshotStream.start { [weak self] event in
+        await snapshotStream.start(activeSpaceKey: selectedSpaceKey) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, self.snapshotStreamGeneration == streamGen else { return }
                 self.handleSnapshotEvent(event)
@@ -783,7 +785,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isSnapshotStreamConnected = false
         let streamGen = snapshotStreamGeneration
-        await snapshotStream.reconnect { [weak self] event in
+        await snapshotStream.reconnect(activeSpaceKey: selectedSpaceKey) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, self.snapshotStreamGeneration == streamGen else { return }
                 self.handleSnapshotEvent(event)
@@ -815,7 +817,7 @@ public final class DeskStore {
         guard snapshotApplySequence == sequenceBeforeStart else { return }
 
         do {
-            let initial = try await api.snapshot()
+            let initial = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
             guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
             if snapshotApplySequence == sequenceBeforeStart {
                 applySnapshot(initial, fromREST: true)
@@ -872,7 +874,7 @@ public final class DeskStore {
         guard isPaired else { return }
         let refreshGen = await auth.currentPairingGeneration()
         do {
-            let fresh = try await api.snapshot()
+            let fresh = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
             guard isPaired, await auth.currentPairingGeneration() == refreshGen else { return }
             applySnapshot(fresh, fromREST: true)
             connectionError = nil
@@ -1275,7 +1277,9 @@ public final class DeskStore {
                 blockedSince: space.blockedSince,
                 lastLine: nil,
                 gitBranch: nil,
-                queuedPrompts: []
+                queuedPrompts: [],
+                feedTotalCount: 0,
+                feedTruncated: false
             )
         }
         let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
@@ -1508,8 +1512,62 @@ public final class DeskStore {
         }
         defaults.set(space.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
         _ = feedSlice(for: space.spaceKey)
-        Task {
-            await voice.handleViewedSpaceChanged(space)
+        let spaceKey = space.spaceKey
+        let needsHydration = space.isFeedTruncated
+        Task { [weak self] in
+            guard let self else { return }
+            await self.voice.handleViewedSpaceChanged(space)
+            await self.snapshotStream.selectSpace(spaceKey)
+            if needsHydration {
+                await self.hydrateSpaceFeedIfNeeded(spaceKey: spaceKey)
+            }
+        }
+    }
+
+    /// Hydrates the full feed for a Space whose snapshot currently carries a lazy tail preview
+    /// (`feedTruncated == true`) via `GET /api/spaces/:spaceKey/feed`.
+    public func hydrateSpaceFeedIfNeeded(spaceKey: String, limit: Int = 150) async {
+        guard isPaired else { return }
+        guard let target = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+              target.isFeedTruncated
+        else {
+            return
+        }
+        if target.isPrivateLocal && !canAccessLocalSpaces {
+            return
+        }
+        guard inFlightFeedHydrations.insert(spaceKey).inserted else { return }
+        defer {
+            inFlightFeedHydrations.remove(spaceKey)
+        }
+        let pairingGen = await auth.currentPairingGeneration()
+        let unlockGen = localUnlockGeneration
+        do {
+            let res = try await api.fetchSpaceFeed(spaceKey: spaceKey, limit: limit)
+            guard isPaired,
+                  await auth.currentPairingGeneration() == pairingGen,
+                  unlockGen == localUnlockGeneration,
+                  res.ok,
+                  res.locked != true,
+                  let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+                  liveSpace.isFeedTruncated
+            else {
+                return
+            }
+            if liveSpace.isPrivateLocal && !canAccessLocalSpaces {
+                return
+            }
+            snapshot = snapshot.replacingFeed(
+                forSpaceKey: spaceKey,
+                feed: res.feed,
+                totalCount: res.totalCount,
+                truncated: res.hasMore,
+                updatedAt: res.updatedAt
+            )
+            reconcileOptimisticSends(against: snapshot, now: nowProvider())
+            syncFeedSlices(from: snapshot)
+        } catch {
+            // Non-fatal: WS select_space delta or next refresh will still hydrate the feed.
         }
     }
 
@@ -2155,7 +2213,9 @@ public final class DeskStore {
             blockedSince: space.blockedSince,
             lastLine: space.lastLine,
             gitBranch: space.gitBranch,
-            queuedPrompts: space.queuedPrompts
+            queuedPrompts: space.queuedPrompts,
+            feedTotalCount: space.feedTotalCount,
+            feedTruncated: space.feedTruncated
         )
     }
 
