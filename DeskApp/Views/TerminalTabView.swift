@@ -13,6 +13,12 @@ struct TerminalTabView: View {
     @State private var isStreamConnected: Bool = false
     @State private var streamError: String?
     @State private var isSealedOnMac: Bool = false
+    @State private var streamGeneration: UInt64 = 0
+    @State private var hasReceivedFrameForCurrentStream: Bool = false
+    @State private var hasAttemptedRestFallback: Bool = false
+    @State private var restFallbackTask: Task<Void, Never>?
+
+    private static let initialFrameFallbackGraceSeconds: Double = 1.5
 
     private var pane: Pane? { store.currentPane }
     private var space: Space? { store.currentSpace }
@@ -68,6 +74,9 @@ struct TerminalTabView: View {
             await connectTerminalStream()
         }
         .onDisappear {
+            streamGeneration &+= 1
+            restFallbackTask?.cancel()
+            restFallbackTask = nil
             Task { await store.terminalStream.disconnect() }
         }
     }
@@ -196,47 +205,119 @@ struct TerminalTabView: View {
     }
 
     private func connectTerminalStream() async {
+        streamGeneration &+= 1
+        let currentGen = streamGeneration
+        restFallbackTask?.cancel()
+        restFallbackTask = nil
+
         isSealedOnMac = false
         streamError = nil
         isStreamConnected = false
+        hasReceivedFrameForCurrentStream = false
+        hasAttemptedRestFallback = false
         latestAnsiFrame = ""
         frameSequence += 1
 
         guard let pane else { return }
+        let targetPaneId = pane.paneId
 
-        // Prime immediately via REST snapshot so first paint is instant even before WS handshake finishes
-        if let initial = try? await store.api.readTerminal(paneId: pane.paneId, format: .ansi, source: .visible, lines: 120),
-           initial.ok
-        {
-            guard !Task.isCancelled else { return }
-            latestAnsiFrame = initial.lines
-            frameSequence += 1
-        }
-
-        guard !Task.isCancelled else { return }
-
-        await store.terminalStream.connect(paneId: pane.paneId, format: .ansi, source: .visible, lines: 120) { event in
+        // Connect WebSocket-first: desk-server pushes the initial ANSI frame immediately on upgrade,
+        // avoiding a redundant REST + WS startup double-fetch. Fall back to REST readTerminal only
+        // if no initial frame arrives within the short grace window or if the WebSocket fails first.
+        await store.terminalStream.connect(paneId: targetPaneId, format: .ansi, source: .visible, lines: 120) { event in
             Task { @MainActor in
+                guard streamGeneration == currentGen else { return }
                 switch event {
                 case .connected:
                     isStreamConnected = true
                     streamError = nil
                 case .frame(_, let lines, _):
+                    hasReceivedFrameForCurrentStream = true
+                    restFallbackTask?.cancel()
+                    restFallbackTask = nil
                     latestAnsiFrame = lines
                     frameSequence += 1
                     isStreamConnected = true
+                    streamError = nil
                 case .inputResult(let ok, let error):
                     if !ok, let error {
                         streamError = error
                     }
                 case .localUnlockRequired:
+                    restFallbackTask?.cancel()
+                    restFallbackTask = nil
                     isSealedOnMac = true
                     isStreamConnected = false
                 case .disconnected(let err):
                     isStreamConnected = false
                     streamError = err
+                    if !hasReceivedFrameForCurrentStream && !isSealedOnMac && !hasAttemptedRestFallback {
+                        hasAttemptedRestFallback = true
+                        restFallbackTask?.cancel()
+                        restFallbackTask = Task { @MainActor in
+                            await fetchTerminalFallbackSnapshot(paneId: targetPaneId, generation: currentGen)
+                        }
+                    }
                 }
             }
+        }
+
+        guard !Task.isCancelled,
+              streamGeneration == currentGen,
+              !hasReceivedFrameForCurrentStream,
+              !isSealedOnMac
+        else {
+            return
+        }
+
+        restFallbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Self.initialFrameFallbackGraceSeconds))
+            guard !Task.isCancelled,
+                  streamGeneration == currentGen,
+                  !hasReceivedFrameForCurrentStream,
+                  !isSealedOnMac,
+                  !hasAttemptedRestFallback
+            else {
+                return
+            }
+            hasAttemptedRestFallback = true
+            await fetchTerminalFallbackSnapshot(paneId: targetPaneId, generation: currentGen)
+        }
+    }
+
+    private func fetchTerminalFallbackSnapshot(paneId: String, generation: UInt64) async {
+        guard !Task.isCancelled,
+              streamGeneration == generation,
+              !hasReceivedFrameForCurrentStream,
+              !isSealedOnMac
+        else {
+            return
+        }
+        do {
+            let initial = try await store.api.readTerminal(
+                paneId: paneId,
+                format: .ansi,
+                source: .visible,
+                lines: 120
+            )
+            guard !Task.isCancelled,
+                  streamGeneration == generation,
+                  !hasReceivedFrameForCurrentStream,
+                  !isSealedOnMac
+            else {
+                return
+            }
+            if initial.ok {
+                hasReceivedFrameForCurrentStream = true
+                latestAnsiFrame = initial.lines
+                frameSequence += 1
+            }
+        } catch DeskAPIError.forbidden {
+            guard streamGeneration == generation else { return }
+            isSealedOnMac = true
+            isStreamConnected = false
+        } catch {
+            // Preserve any active WS streamError; TerminalStreamClient handles reconnect backoff.
         }
     }
 }

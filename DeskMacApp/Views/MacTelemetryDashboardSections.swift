@@ -188,11 +188,12 @@ struct MacVoiceHealthPopover: View {
 
 struct MacServerHealthPopover: View {
     let snapshot: DeskSnapshot
+    let telemetry: FleetTelemetry
     let strip: FleetHealthStripSummary
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
-        let stats = snapshot.telemetry.techStats
+        let stats = telemetry.techStats
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 7) {
                 Circle()

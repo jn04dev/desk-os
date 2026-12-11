@@ -4,6 +4,8 @@ import Foundation
 
 public enum DeskProtocolConstants {
     public static let voiceSubprotocol = "desk-voice-v1"
+    public static let terminalDiffCapability = "terminal-diff-v1"
+    public static let capabilitiesHeader = "X-Desk-Capabilities"
     public static let ticketPrefix = "desk-ticket-"
     public static let audioMagic: UInt8 = 0x01
     public static let minSampleRate = 8000
@@ -17,7 +19,11 @@ public enum DeskProtocolConstants {
     public static let versionHeader = "X-Desk-Version"
     public static let buildHeader = "X-Desk-Build"
     public static let capabilitiesHeader = "X-Desk-Capabilities"
+    public static let snapshotDeltaCapability = "snapshot-delta-v1"
+    public static let lazyFeedsCapability = "lazy-feeds-v1"
     public static let binaryPayloadsCapability = "binary-payloads-v1"
+    public static let defaultCapabilities: [String] = [snapshotDeltaCapability, lazyFeedsCapability]
+    public static let defaultCapabilitiesHeaderValue: String = defaultCapabilities.joined(separator: ",")
     public static let sampleRateHeader = "X-Desk-Sample-Rate"
     public static let conditionHeader = "X-Desk-Condition"
     public static let artifactIdHeader = "X-Desk-Artifact-Id"
@@ -734,8 +740,50 @@ public struct TerminalInputResponse: Codable, Sendable, Equatable {
     public let error: String?
 }
 
+public struct TerminalLineDiffPatch: Codable, Sendable, Equatable {
+    public let index: Int
+    public let text: String
+
+    public init(index: Int, text: String) {
+        self.index = index
+        self.text = text
+    }
+}
+
+public struct TerminalFrameDiff: Codable, Sendable, Equatable {
+    public let paneId: String
+    public let baseSeq: Int
+    public let seq: Int
+    public let format: TerminalFormat
+    public let source: TerminalSource
+    public let lineCount: Int
+    public let changedLines: [TerminalLineDiffPatch]
+    public let capturedAt: Double
+
+    public init(
+        paneId: String,
+        baseSeq: Int,
+        seq: Int,
+        format: TerminalFormat,
+        source: TerminalSource,
+        lineCount: Int,
+        changedLines: [TerminalLineDiffPatch],
+        capturedAt: Double
+    ) {
+        self.paneId = paneId
+        self.baseSeq = baseSeq
+        self.seq = seq
+        self.format = format
+        self.source = source
+        self.lineCount = lineCount
+        self.changedLines = changedLines
+        self.capturedAt = capturedAt
+    }
+}
+
 public enum TerminalWsServerMessage: Sendable, Equatable {
-    case terminal(paneId: String, format: TerminalFormat, source: TerminalSource, lines: String, at: Double)
+    case terminal(paneId: String, format: TerminalFormat, source: TerminalSource, lines: String, at: Double, seq: Int? = nil)
+    case frameDiff(TerminalFrameDiff)
     case inputResult(ok: Bool, paneId: String, error: String?)
     case pong(at: Double)
     case error(message: String)
@@ -743,7 +791,7 @@ public enum TerminalWsServerMessage: Sendable, Equatable {
 
 extension TerminalWsServerMessage: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, paneId, format, source, lines, at, ok, error, message
+        case type, paneId, format, source, lines, at, seq, baseSeq, lineCount, changedLines, capturedAt, ok, error, message
     }
 
     public init(from decoder: Decoder) throws {
@@ -756,7 +804,23 @@ extension TerminalWsServerMessage: Decodable {
                 format: try c.decode(TerminalFormat.self, forKey: .format),
                 source: try c.decode(TerminalSource.self, forKey: .source),
                 lines: try c.decode(String.self, forKey: .lines),
-                at: try c.decode(Double.self, forKey: .at)
+                at: try c.decode(Double.self, forKey: .at),
+                seq: try c.decodeIfPresent(Int.self, forKey: .seq)
+            )
+        case "frame_diff":
+            let capturedAt = try c.decodeIfPresent(Double.self, forKey: .capturedAt)
+                ?? (try c.decode(Double.self, forKey: .at))
+            self = .frameDiff(
+                TerminalFrameDiff(
+                    paneId: try c.decode(String.self, forKey: .paneId),
+                    baseSeq: try c.decode(Int.self, forKey: .baseSeq),
+                    seq: try c.decode(Int.self, forKey: .seq),
+                    format: try c.decode(TerminalFormat.self, forKey: .format),
+                    source: try c.decode(TerminalSource.self, forKey: .source),
+                    lineCount: try c.decode(Int.self, forKey: .lineCount),
+                    changedLines: try c.decode([TerminalLineDiffPatch].self, forKey: .changedLines),
+                    capturedAt: capturedAt
+                )
             )
         case "input_result":
             self = .inputResult(
@@ -1345,8 +1409,585 @@ extension VoiceServerEvent: Decodable {
     }
 }
 
+// MARK: - Capability-Negotiated Snapshot Deltas & Lazy Per-Space Feeds
+
+public struct SpaceFeedResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let spaceKey: String
+    public let feed: [FeedItem]
+    public let totalCount: Int
+    public let hasMore: Bool
+    public let updatedAt: Double?
+    public let locked: Bool?
+    public let error: String?
+
+    public init(
+        ok: Bool,
+        spaceKey: String,
+        feed: [FeedItem],
+        totalCount: Int,
+        hasMore: Bool,
+        updatedAt: Double? = nil,
+        locked: Bool? = nil,
+        error: String? = nil
+    ) {
+        self.ok = ok
+        self.spaceKey = spaceKey
+        self.feed = feed
+        self.totalCount = totalCount
+        self.hasMore = hasMore
+        self.updatedAt = updatedAt
+        self.locked = locked
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, spaceKey, feed, totalCount, hasMore, updatedAt, locked, error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let feed = try c.decodeIfPresent([FeedItem].self, forKey: .feed) ?? []
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.spaceKey = try c.decodeIfPresent(String.self, forKey: .spaceKey) ?? ""
+        self.feed = feed
+        self.totalCount = try c.decodeIfPresent(Int.self, forKey: .totalCount) ?? feed.count
+        self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+        self.updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt)
+        self.locked = try c.decodeIfPresent(Bool.self, forKey: .locked)
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+/// Distinguishes an omitted JSON key (`.unchanged`) from an explicit value or explicit JSON `null` (`.value(nil)`).
+public enum DeltaField<Value: Equatable & Sendable>: Equatable, Sendable {
+    case unchanged
+    case value(Value)
+
+    public func applied(to current: Value) -> Value {
+        switch self {
+        case .unchanged: return current
+        case .value(let next): return next
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeDeltaValue<T: Decodable & Equatable & Sendable>(
+        _ type: T.Type,
+        forKey key: Key
+    ) throws -> DeltaField<T> {
+        guard contains(key) else { return .unchanged }
+        return .value(try decode(T.self, forKey: key))
+    }
+
+    func decodeDeltaNullable<T: Decodable & Equatable & Sendable>(
+        _ type: T.Type,
+        forKey key: Key
+    ) throws -> DeltaField<T?> {
+        guard contains(key) else { return .unchanged }
+        if try decodeNil(forKey: key) {
+            return .value(nil)
+        }
+        return .value(try decode(T.self, forKey: key))
+    }
+}
+
+private extension KeyedEncodingContainer {
+    mutating func encodeDeltaValue<T: Encodable & Equatable & Sendable>(
+        _ field: DeltaField<T>,
+        forKey key: Key
+    ) throws {
+        if case .value(let v) = field {
+            try encode(v, forKey: key)
+        }
+    }
+
+    mutating func encodeDeltaNullable<T: Encodable & Equatable & Sendable>(
+        _ field: DeltaField<T?>,
+        forKey key: Key
+    ) throws {
+        if case .value(let v) = field {
+            if let unwrapped = v {
+                try encode(unwrapped, forKey: key)
+            } else {
+                try encodeNil(forKey: key)
+            }
+        }
+    }
+}
+
+public struct SpaceFeedDelta: Codable, Sendable, Equatable {
+    public let spaceKey: String
+    public let space: Space?
+    public let workspaceId: DeltaField<String>
+    public let number: DeltaField<Int>
+    public let label: DeltaField<String>
+    public let isAthena: DeltaField<Bool>
+    public let focused: DeltaField<Bool>
+    public let status: DeltaField<PaneStatus>
+    public let summary: DeltaField<String>
+    public let checklist: DeltaField<[ChecklistItem]>
+    public let checklistSource: DeltaField<ChecklistSource>
+    public let ctxPct: DeltaField<Double?>
+    public let activeOffload: DeltaField<String?>
+    public let paneCount: DeltaField<Int>
+    public let tabCount: DeltaField<Int>
+    public let openDecisionCount: DeltaField<Int>
+    public let blockedCount: DeltaField<Int>
+    public let local: DeltaField<Bool>
+    public let primaryPaneId: DeltaField<String?>
+    public let panes: DeltaField<[Pane]>
+    public let artifacts: DeltaField<[ArtifactPreview]>
+    public let updatedAt: DeltaField<Double>
+    public let lastFinishedAt: DeltaField<String?>
+    public let blockedSince: DeltaField<String?>
+    public let lastLine: DeltaField<String?>
+    public let gitBranch: DeltaField<String?>
+    public let queuedPrompts: DeltaField<[QueuedPromptItem]?>
+    public let feedTotalCount: DeltaField<Int?>
+    public let feedTruncated: DeltaField<Bool?>
+    public let feedAppend: [FeedItem]?
+    public let feedWindowCap: Int?
+    public let feedReplace: [FeedItem]?
+
+    public init(
+        spaceKey: String,
+        space: Space? = nil,
+        workspaceId: DeltaField<String> = .unchanged,
+        number: DeltaField<Int> = .unchanged,
+        label: DeltaField<String> = .unchanged,
+        isAthena: DeltaField<Bool> = .unchanged,
+        focused: DeltaField<Bool> = .unchanged,
+        status: DeltaField<PaneStatus> = .unchanged,
+        summary: DeltaField<String> = .unchanged,
+        checklist: DeltaField<[ChecklistItem]> = .unchanged,
+        checklistSource: DeltaField<ChecklistSource> = .unchanged,
+        ctxPct: DeltaField<Double?> = .unchanged,
+        activeOffload: DeltaField<String?> = .unchanged,
+        paneCount: DeltaField<Int> = .unchanged,
+        tabCount: DeltaField<Int> = .unchanged,
+        openDecisionCount: DeltaField<Int> = .unchanged,
+        blockedCount: DeltaField<Int> = .unchanged,
+        local: DeltaField<Bool> = .unchanged,
+        primaryPaneId: DeltaField<String?> = .unchanged,
+        panes: DeltaField<[Pane]> = .unchanged,
+        artifacts: DeltaField<[ArtifactPreview]> = .unchanged,
+        updatedAt: DeltaField<Double> = .unchanged,
+        lastFinishedAt: DeltaField<String?> = .unchanged,
+        blockedSince: DeltaField<String?> = .unchanged,
+        lastLine: DeltaField<String?> = .unchanged,
+        gitBranch: DeltaField<String?> = .unchanged,
+        queuedPrompts: DeltaField<[QueuedPromptItem]?> = .unchanged,
+        feedTotalCount: DeltaField<Int?> = .unchanged,
+        feedTruncated: DeltaField<Bool?> = .unchanged,
+        feedAppend: [FeedItem]? = nil,
+        feedWindowCap: Int? = nil,
+        feedReplace: [FeedItem]? = nil
+    ) {
+        self.spaceKey = spaceKey
+        self.space = space
+        self.workspaceId = workspaceId
+        self.number = number
+        self.label = label
+        self.isAthena = isAthena
+        self.focused = focused
+        self.status = status
+        self.summary = summary
+        self.checklist = checklist
+        self.checklistSource = checklistSource
+        self.ctxPct = ctxPct
+        self.activeOffload = activeOffload
+        self.paneCount = paneCount
+        self.tabCount = tabCount
+        self.openDecisionCount = openDecisionCount
+        self.blockedCount = blockedCount
+        self.local = local
+        self.primaryPaneId = primaryPaneId
+        self.panes = panes
+        self.artifacts = artifacts
+        self.updatedAt = updatedAt
+        self.lastFinishedAt = lastFinishedAt
+        self.blockedSince = blockedSince
+        self.lastLine = lastLine
+        self.gitBranch = gitBranch
+        self.queuedPrompts = queuedPrompts
+        self.feedTotalCount = feedTotalCount
+        self.feedTruncated = feedTruncated
+        self.feedAppend = feedAppend
+        self.feedWindowCap = feedWindowCap
+        self.feedReplace = feedReplace
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case spaceKey, space, workspaceId, number, label, isAthena, focused, status
+        case summary, checklist, checklistSource, ctxPct, activeOffload
+        case paneCount, tabCount, openDecisionCount, blockedCount, local
+        case primaryPaneId, panes, artifacts, updatedAt
+        case lastFinishedAt, blockedSince, lastLine, gitBranch, queuedPrompts
+        case feedTotalCount, feedTruncated
+        case feedAppend, feedWindowCap, feedReplace
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.spaceKey = try c.decode(String.self, forKey: .spaceKey)
+        self.space = try c.decodeIfPresent(Space.self, forKey: .space)
+        self.workspaceId = try c.decodeDeltaValue(String.self, forKey: .workspaceId)
+        self.number = try c.decodeDeltaValue(Int.self, forKey: .number)
+        self.label = try c.decodeDeltaValue(String.self, forKey: .label)
+        self.isAthena = try c.decodeDeltaValue(Bool.self, forKey: .isAthena)
+        self.focused = try c.decodeDeltaValue(Bool.self, forKey: .focused)
+        self.status = try c.decodeDeltaValue(PaneStatus.self, forKey: .status)
+        self.summary = try c.decodeDeltaValue(String.self, forKey: .summary)
+        self.checklist = try c.decodeDeltaValue([ChecklistItem].self, forKey: .checklist)
+        self.checklistSource = try c.decodeDeltaValue(ChecklistSource.self, forKey: .checklistSource)
+        self.ctxPct = try c.decodeDeltaNullable(Double.self, forKey: .ctxPct)
+        self.activeOffload = try c.decodeDeltaNullable(String.self, forKey: .activeOffload)
+        self.paneCount = try c.decodeDeltaValue(Int.self, forKey: .paneCount)
+        self.tabCount = try c.decodeDeltaValue(Int.self, forKey: .tabCount)
+        self.openDecisionCount = try c.decodeDeltaValue(Int.self, forKey: .openDecisionCount)
+        self.blockedCount = try c.decodeDeltaValue(Int.self, forKey: .blockedCount)
+        self.local = try c.decodeDeltaValue(Bool.self, forKey: .local)
+        self.primaryPaneId = try c.decodeDeltaNullable(String.self, forKey: .primaryPaneId)
+        self.panes = try c.decodeDeltaValue([Pane].self, forKey: .panes)
+        self.artifacts = try c.decodeDeltaValue([ArtifactPreview].self, forKey: .artifacts)
+        self.updatedAt = try c.decodeDeltaValue(Double.self, forKey: .updatedAt)
+        self.lastFinishedAt = try c.decodeDeltaNullable(String.self, forKey: .lastFinishedAt)
+        self.blockedSince = try c.decodeDeltaNullable(String.self, forKey: .blockedSince)
+        self.lastLine = try c.decodeDeltaNullable(String.self, forKey: .lastLine)
+        self.gitBranch = try c.decodeDeltaNullable(String.self, forKey: .gitBranch)
+        self.queuedPrompts = try c.decodeDeltaNullable([QueuedPromptItem].self, forKey: .queuedPrompts)
+        self.feedTotalCount = try c.decodeDeltaNullable(Int.self, forKey: .feedTotalCount)
+        self.feedTruncated = try c.decodeDeltaNullable(Bool.self, forKey: .feedTruncated)
+        self.feedAppend = try c.decodeIfPresent([FeedItem].self, forKey: .feedAppend)
+        self.feedWindowCap = try c.decodeIfPresent(Int.self, forKey: .feedWindowCap)
+        self.feedReplace = try c.decodeIfPresent([FeedItem].self, forKey: .feedReplace)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(spaceKey, forKey: .spaceKey)
+        try c.encodeIfPresent(space, forKey: .space)
+        try c.encodeDeltaValue(workspaceId, forKey: .workspaceId)
+        try c.encodeDeltaValue(number, forKey: .number)
+        try c.encodeDeltaValue(label, forKey: .label)
+        try c.encodeDeltaValue(isAthena, forKey: .isAthena)
+        try c.encodeDeltaValue(focused, forKey: .focused)
+        try c.encodeDeltaValue(status, forKey: .status)
+        try c.encodeDeltaValue(summary, forKey: .summary)
+        try c.encodeDeltaValue(checklist, forKey: .checklist)
+        try c.encodeDeltaValue(checklistSource, forKey: .checklistSource)
+        try c.encodeDeltaNullable(ctxPct, forKey: .ctxPct)
+        try c.encodeDeltaNullable(activeOffload, forKey: .activeOffload)
+        try c.encodeDeltaValue(paneCount, forKey: .paneCount)
+        try c.encodeDeltaValue(tabCount, forKey: .tabCount)
+        try c.encodeDeltaValue(openDecisionCount, forKey: .openDecisionCount)
+        try c.encodeDeltaValue(blockedCount, forKey: .blockedCount)
+        try c.encodeDeltaValue(local, forKey: .local)
+        try c.encodeDeltaNullable(primaryPaneId, forKey: .primaryPaneId)
+        try c.encodeDeltaValue(panes, forKey: .panes)
+        try c.encodeDeltaValue(artifacts, forKey: .artifacts)
+        try c.encodeDeltaValue(updatedAt, forKey: .updatedAt)
+        try c.encodeDeltaNullable(lastFinishedAt, forKey: .lastFinishedAt)
+        try c.encodeDeltaNullable(blockedSince, forKey: .blockedSince)
+        try c.encodeDeltaNullable(lastLine, forKey: .lastLine)
+        try c.encodeDeltaNullable(gitBranch, forKey: .gitBranch)
+        try c.encodeDeltaNullable(queuedPrompts, forKey: .queuedPrompts)
+        try c.encodeDeltaNullable(feedTotalCount, forKey: .feedTotalCount)
+        try c.encodeDeltaNullable(feedTruncated, forKey: .feedTruncated)
+        try c.encodeIfPresent(feedAppend, forKey: .feedAppend)
+        try c.encodeIfPresent(feedWindowCap, forKey: .feedWindowCap)
+        try c.encodeIfPresent(feedReplace, forKey: .feedReplace)
+    }
+}
+
+public struct SnapshotDelta: Codable, Sendable, Equatable {
+    public let baseSeq: Int
+    public let seq: Int
+    public let generatedAt: Double
+    public let schemaVersion: DeltaField<String>
+    public let port: DeltaField<Int>
+    public let portKind: DeltaField<PortKind?>
+    public let herdrOnline: DeltaField<Bool>
+    public let herdrError: DeltaField<String?>
+    public let spaceOrder: [String]?
+    public let removedSpaceKeys: [String]?
+    public let updatedSpaces: [SpaceFeedDelta]?
+    public let decisions: DeltaField<[DecisionCard]>
+    public let permissions: DeltaField<[PermissionPrompt]>
+    public let rolloverCandidates: DeltaField<[RolloverCandidate]>
+    public let voice: DeltaField<VoiceEngineStatus>
+    public let telemetry: DeltaField<FleetTelemetry>
+    public let reviewQueue: DeltaField<ReviewQueueSummary?>
+    public let security: DeltaField<SnapshotSecurityPolicy?>
+
+    public init(
+        baseSeq: Int,
+        seq: Int,
+        generatedAt: Double,
+        schemaVersion: DeltaField<String> = .unchanged,
+        port: DeltaField<Int> = .unchanged,
+        portKind: DeltaField<PortKind?> = .unchanged,
+        herdrOnline: DeltaField<Bool> = .unchanged,
+        herdrError: DeltaField<String?> = .unchanged,
+        spaceOrder: [String]? = nil,
+        removedSpaceKeys: [String]? = nil,
+        updatedSpaces: [SpaceFeedDelta]? = nil,
+        decisions: DeltaField<[DecisionCard]> = .unchanged,
+        permissions: DeltaField<[PermissionPrompt]> = .unchanged,
+        rolloverCandidates: DeltaField<[RolloverCandidate]> = .unchanged,
+        voice: DeltaField<VoiceEngineStatus> = .unchanged,
+        telemetry: DeltaField<FleetTelemetry> = .unchanged,
+        reviewQueue: DeltaField<ReviewQueueSummary?> = .unchanged,
+        security: DeltaField<SnapshotSecurityPolicy?> = .unchanged
+    ) {
+        self.baseSeq = baseSeq
+        self.seq = seq
+        self.generatedAt = generatedAt
+        self.schemaVersion = schemaVersion
+        self.port = port
+        self.portKind = portKind
+        self.herdrOnline = herdrOnline
+        self.herdrError = herdrError
+        self.spaceOrder = spaceOrder
+        self.removedSpaceKeys = removedSpaceKeys
+        self.updatedSpaces = updatedSpaces
+        self.decisions = decisions
+        self.permissions = permissions
+        self.rolloverCandidates = rolloverCandidates
+        self.voice = voice
+        self.telemetry = telemetry
+        self.reviewQueue = reviewQueue
+        self.security = security
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, baseSeq, seq, generatedAt, schemaVersion, port, portKind
+        case herdrOnline, herdrError, spaceOrder, removedSpaceKeys, updatedSpaces
+        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, security
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.baseSeq = try c.decode(Int.self, forKey: .baseSeq)
+        self.seq = try c.decode(Int.self, forKey: .seq)
+        self.generatedAt = try c.decode(Double.self, forKey: .generatedAt)
+        self.schemaVersion = try c.decodeDeltaValue(String.self, forKey: .schemaVersion)
+        self.port = try c.decodeDeltaValue(Int.self, forKey: .port)
+        self.portKind = try c.decodeDeltaNullable(PortKind.self, forKey: .portKind)
+        self.herdrOnline = try c.decodeDeltaValue(Bool.self, forKey: .herdrOnline)
+        self.herdrError = try c.decodeDeltaNullable(String.self, forKey: .herdrError)
+        self.spaceOrder = try c.decodeIfPresent([String].self, forKey: .spaceOrder)
+        self.removedSpaceKeys = try c.decodeIfPresent([String].self, forKey: .removedSpaceKeys)
+        self.updatedSpaces = try c.decodeIfPresent([SpaceFeedDelta].self, forKey: .updatedSpaces)
+        self.decisions = try c.decodeDeltaValue([DecisionCard].self, forKey: .decisions)
+        self.permissions = try c.decodeDeltaValue([PermissionPrompt].self, forKey: .permissions)
+        self.rolloverCandidates = try c.decodeDeltaValue([RolloverCandidate].self, forKey: .rolloverCandidates)
+        self.voice = try c.decodeDeltaValue(VoiceEngineStatus.self, forKey: .voice)
+        self.telemetry = try c.decodeDeltaValue(FleetTelemetry.self, forKey: .telemetry)
+        self.reviewQueue = try c.decodeDeltaNullable(ReviewQueueSummary.self, forKey: .reviewQueue)
+        self.security = try c.decodeDeltaNullable(SnapshotSecurityPolicy.self, forKey: .security)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode("snapshot_delta", forKey: .type)
+        try c.encode(baseSeq, forKey: .baseSeq)
+        try c.encode(seq, forKey: .seq)
+        try c.encode(generatedAt, forKey: .generatedAt)
+        try c.encodeDeltaValue(schemaVersion, forKey: .schemaVersion)
+        try c.encodeDeltaValue(port, forKey: .port)
+        try c.encodeDeltaNullable(portKind, forKey: .portKind)
+        try c.encodeDeltaValue(herdrOnline, forKey: .herdrOnline)
+        try c.encodeDeltaNullable(herdrError, forKey: .herdrError)
+        try c.encodeIfPresent(spaceOrder, forKey: .spaceOrder)
+        try c.encodeIfPresent(removedSpaceKeys, forKey: .removedSpaceKeys)
+        try c.encodeIfPresent(updatedSpaces, forKey: .updatedSpaces)
+        try c.encodeDeltaValue(decisions, forKey: .decisions)
+        try c.encodeDeltaValue(permissions, forKey: .permissions)
+        try c.encodeDeltaValue(rolloverCandidates, forKey: .rolloverCandidates)
+        try c.encodeDeltaValue(voice, forKey: .voice)
+        try c.encodeDeltaValue(telemetry, forKey: .telemetry)
+        try c.encodeDeltaNullable(reviewQueue, forKey: .reviewQueue)
+        try c.encodeDeltaNullable(security, forKey: .security)
+    }
+}
+
+public typealias WsSnapshotDeltaMessage = SnapshotDelta
+
+public extension DeskSnapshot {
+    /// Pure patcher applying a `SnapshotDelta` onto `self` to produce the exact next `DeskSnapshot`.
+    func applying(delta: SnapshotDelta) -> DeskSnapshot {
+        let removed = Set(delta.removedSpaceKeys ?? [])
+        var spaceByKey: [String: Space] = [:]
+        var existingOrder: [String] = []
+        spaceByKey.reserveCapacity(spaces.count)
+        existingOrder.reserveCapacity(spaces.count)
+
+        for sp in spaces where !removed.contains(sp.spaceKey) {
+            spaceByKey[sp.spaceKey] = sp
+            existingOrder.append(sp.spaceKey)
+        }
+
+        for sd in delta.updatedSpaces ?? [] {
+            if let fullSpace = sd.space {
+                if spaceByKey[sd.spaceKey] == nil {
+                    existingOrder.append(sd.spaceKey)
+                }
+                spaceByKey[sd.spaceKey] = fullSpace
+                continue
+            }
+            guard let cur = spaceByKey[sd.spaceKey] else { continue }
+
+            let nextFeed: [FeedItem]
+            if let replaced = sd.feedReplace {
+                nextFeed = replaced
+            } else if let appended = sd.feedAppend {
+                var merged = cur.feed + appended
+                if let cap = sd.feedWindowCap, cap >= 0, merged.count > cap {
+                    merged = Array(merged.suffix(cap))
+                }
+                nextFeed = merged
+            } else {
+                nextFeed = cur.feed
+            }
+
+            spaceByKey[sd.spaceKey] = Space(
+                spaceKey: cur.spaceKey,
+                workspaceId: sd.workspaceId.applied(to: cur.workspaceId),
+                number: sd.number.applied(to: cur.number),
+                label: sd.label.applied(to: cur.label),
+                isAthena: sd.isAthena.applied(to: cur.isAthena),
+                focused: sd.focused.applied(to: cur.focused),
+                status: sd.status.applied(to: cur.status),
+                summary: sd.summary.applied(to: cur.summary),
+                checklist: sd.checklist.applied(to: cur.checklist),
+                checklistSource: sd.checklistSource.applied(to: cur.checklistSource),
+                ctxPct: sd.ctxPct.applied(to: cur.ctxPct),
+                activeOffload: sd.activeOffload.applied(to: cur.activeOffload),
+                paneCount: sd.paneCount.applied(to: cur.paneCount),
+                tabCount: sd.tabCount.applied(to: cur.tabCount),
+                openDecisionCount: sd.openDecisionCount.applied(to: cur.openDecisionCount),
+                blockedCount: sd.blockedCount.applied(to: cur.blockedCount),
+                local: sd.local.applied(to: cur.local),
+                primaryPaneId: sd.primaryPaneId.applied(to: cur.primaryPaneId),
+                panes: sd.panes.applied(to: cur.panes),
+                feed: nextFeed,
+                artifacts: sd.artifacts.applied(to: cur.artifacts),
+                updatedAt: sd.updatedAt.applied(to: cur.updatedAt),
+                lastFinishedAt: sd.lastFinishedAt.applied(to: cur.lastFinishedAt),
+                blockedSince: sd.blockedSince.applied(to: cur.blockedSince),
+                lastLine: sd.lastLine.applied(to: cur.lastLine),
+                gitBranch: sd.gitBranch.applied(to: cur.gitBranch),
+                queuedPrompts: sd.queuedPrompts.applied(to: cur.queuedPrompts),
+                feedTotalCount: sd.feedTotalCount.applied(to: cur.feedTotalCount),
+                feedTruncated: sd.feedTruncated.applied(to: cur.feedTruncated)
+            )
+        }
+
+        let nextSpaces: [Space]
+        if let orderedKeys = delta.spaceOrder {
+            var reordered: [Space] = []
+            reordered.reserveCapacity(spaceByKey.count)
+            var seen = Set<String>()
+            for key in orderedKeys {
+                if let sp = spaceByKey[key], seen.insert(key).inserted {
+                    reordered.append(sp)
+                }
+            }
+            for key in existingOrder where !seen.contains(key) {
+                if let sp = spaceByKey[key] {
+                    reordered.append(sp)
+                }
+            }
+            nextSpaces = reordered
+        } else {
+            nextSpaces = existingOrder.compactMap { spaceByKey[$0] }
+        }
+
+        return DeskSnapshot(
+            schemaVersion: delta.schemaVersion.applied(to: schemaVersion),
+            generatedAt: delta.generatedAt,
+            port: delta.port.applied(to: port),
+            portKind: delta.portKind.applied(to: portKind),
+            herdrOnline: delta.herdrOnline.applied(to: herdrOnline),
+            herdrError: delta.herdrError.applied(to: herdrError),
+            spaces: nextSpaces,
+            decisions: delta.decisions.applied(to: decisions),
+            permissions: delta.permissions.applied(to: permissions),
+            rolloverCandidates: delta.rolloverCandidates.applied(to: rolloverCandidates),
+            voice: delta.voice.applied(to: voice),
+            telemetry: delta.telemetry.applied(to: telemetry),
+            reviewQueue: delta.reviewQueue.applied(to: reviewQueue),
+            security: delta.security.applied(to: security)
+        )
+    }
+
+    /// Returns a copy of `self` with a single Space's feed replaced after lazy feed hydration.
+    func replacingFeed(
+        forSpaceKey spaceKey: String,
+        feed: [FeedItem],
+        totalCount: Int? = nil,
+        truncated: Bool = false,
+        updatedAt: Double? = nil
+    ) -> DeskSnapshot {
+        let nextSpaces = spaces.map { sp -> Space in
+            guard sp.spaceKey == spaceKey else { return sp }
+            return Space(
+                spaceKey: sp.spaceKey,
+                workspaceId: sp.workspaceId,
+                number: sp.number,
+                label: sp.label,
+                isAthena: sp.isAthena,
+                focused: sp.focused,
+                status: sp.status,
+                summary: sp.summary,
+                checklist: sp.checklist,
+                checklistSource: sp.checklistSource,
+                ctxPct: sp.ctxPct,
+                activeOffload: sp.activeOffload,
+                paneCount: sp.paneCount,
+                tabCount: sp.tabCount,
+                openDecisionCount: sp.openDecisionCount,
+                blockedCount: sp.blockedCount,
+                local: sp.local,
+                primaryPaneId: sp.primaryPaneId,
+                panes: sp.panes,
+                feed: feed,
+                artifacts: sp.artifacts,
+                updatedAt: updatedAt ?? sp.updatedAt,
+                lastFinishedAt: sp.lastFinishedAt,
+                blockedSince: sp.blockedSince,
+                lastLine: sp.lastLine,
+                gitBranch: sp.gitBranch,
+                queuedPrompts: sp.queuedPrompts,
+                feedTotalCount: totalCount ?? feed.count,
+                feedTruncated: truncated
+            )
+        }
+        return DeskSnapshot(
+            schemaVersion: schemaVersion,
+            generatedAt: generatedAt,
+            port: port,
+            portKind: portKind,
+            herdrOnline: herdrOnline,
+            herdrError: herdrError,
+            spaces: nextSpaces,
+            decisions: decisions,
+            permissions: permissions,
+            rolloverCandidates: rolloverCandidates,
+            voice: voice,
+            telemetry: telemetry,
+            reviewQueue: reviewQueue,
+            security: security
+        )
+    }
+}
+
 public enum DeskPushMessage: Sendable, Equatable {
-    case snapshot(DeskSnapshot)
+    case snapshot(DeskSnapshot, seq: Int? = nil)
+    case snapshotDelta(SnapshotDelta)
     case pong(at: Double)
     case error(message: String)
     case ignored(type: String)
@@ -1354,7 +1995,7 @@ public enum DeskPushMessage: Sendable, Equatable {
 
 extension DeskPushMessage: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, snapshot, at, message
+        case type, seq, snapshot, at, message
     }
 
     public init(from decoder: Decoder) throws {
@@ -1362,7 +2003,11 @@ extension DeskPushMessage: Decodable {
         let type = try c.decode(String.self, forKey: .type)
         switch type {
         case "snapshot":
-            self = .snapshot(try c.decode(DeskSnapshot.self, forKey: .snapshot))
+            let snap = try c.decode(DeskSnapshot.self, forKey: .snapshot)
+            let seq = try c.decodeIfPresent(Int.self, forKey: .seq)
+            self = .snapshot(snap, seq: seq)
+        case "snapshot_delta":
+            self = .snapshotDelta(try SnapshotDelta(from: decoder))
         case "pong":
             self = .pong(at: try c.decode(Double.self, forKey: .at))
         case "error":

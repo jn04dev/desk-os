@@ -47,11 +47,15 @@ struct FeedMarkdownShareItem: Identifiable {
 
 // MARK: - Feature #6: Sleek Compact Turn Receipt Card
 
-struct TurnReceiptCardView: View {
+struct TurnReceiptCardView: View, Equatable {
     let item: FeedItem
     let receipt: TurnReceipt
     @Environment(\.deskPalette) private var palette
     @State private var expanded = false
+
+    nonisolated static func == (lhs: TurnReceiptCardView, rhs: TurnReceiptCardView) -> Bool {
+        lhs.item == rhs.item && lhs.receipt == rhs.receipt
+    }
 
     private var hasFiles: Bool { !receipt.filesTouched.isEmpty }
     private var diffText: String? {

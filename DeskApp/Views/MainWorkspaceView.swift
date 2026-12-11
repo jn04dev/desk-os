@@ -6,6 +6,7 @@ struct MainWorkspaceView: View {
     let notificationManager: DeskNotificationManager
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     // Left slide-out navigation shelf state
     @State private var isShelfOpen = false
@@ -25,6 +26,10 @@ struct MainWorkspaceView: View {
     @State private var selectedRoadmapTarget: LinearRoadmapInspectTarget?
     @State private var lastFilePreviewRequest: FilePreviewSheetRequest?
     @State private var pulseUrgentBadge = false
+    @State private var showOfflineBanner = false
+    @State private var offlineBannerDebounceTask: Task<Void, Never>?
+
+    private static let offlineBannerDebounceSeconds: Double = 1.8
 
     private var openDecisionCount: Int { store.openDecisions.count }
     private var waitingPermissionCount: Int { store.visiblePermissions.count }
@@ -76,7 +81,7 @@ struct MainWorkspaceView: View {
                     {
                         rolloverCandidateBanner(space: space, candidate: candidate)
                     }
-                    if !store.isConnected, let err = store.connectionError {
+                    if showOfflineBanner, !store.isConnected, let err = store.connectionError {
                         offlineBanner(message: err)
                     }
 
@@ -180,6 +185,37 @@ struct MainWorkspaceView: View {
             if let nextError, !nextError.isEmpty, !store.voice.busyTakeoverPending {
                 store.showToast(nextError, isError: true)
             }
+        }
+        .onChange(of: scenePhase) { _, nextPhase in
+            if nextPhase == .active {
+                syncOfflineBannerVisibility(resetDebounce: true, showImmediately: false)
+            } else {
+                // Suppress stale banner across suspension so wake reconnect gets a full grace window
+                // without shifting the Feed ScrollView viewport height on unlock.
+                offlineBannerDebounceTask?.cancel()
+                offlineBannerDebounceTask = nil
+                if !store.isConnected {
+                    showOfflineBanner = false
+                }
+            }
+        }
+        .onChange(of: store.isConnected) { _, _ in
+            syncOfflineBannerVisibility(resetDebounce: false, showImmediately: false)
+        }
+        .onChange(of: store.connectionError) { _, _ in
+            syncOfflineBannerVisibility(resetDebounce: false, showImmediately: false)
+        }
+        .onChange(of: store.toast?.id) { _, _ in
+            if store.toast?.isError == true, !store.isConnected, store.connectionError != nil {
+                syncOfflineBannerVisibility(resetDebounce: false, showImmediately: true)
+            }
+        }
+        .onAppear {
+            syncOfflineBannerVisibility(resetDebounce: true, showImmediately: false)
+        }
+        .onDisappear {
+            offlineBannerDebounceTask?.cancel()
+            offlineBannerDebounceTask = nil
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(store: store, notificationManager: notificationManager)
@@ -741,6 +777,45 @@ struct MainWorkspaceView: View {
         .background(palette.accent.opacity(0.12))
         .overlay(alignment: .bottom) {
             Rectangle().fill(palette.accent.opacity(0.30)).frame(height: 1)
+        }
+    }
+
+    private func syncOfflineBannerVisibility(resetDebounce: Bool, showImmediately: Bool) {
+        guard !store.isConnected, store.connectionError != nil else {
+            offlineBannerDebounceTask?.cancel()
+            offlineBannerDebounceTask = nil
+            if showOfflineBanner {
+                showOfflineBanner = false
+            }
+            return
+        }
+
+        guard scenePhase == .active else {
+            offlineBannerDebounceTask?.cancel()
+            offlineBannerDebounceTask = nil
+            return
+        }
+
+        if showImmediately || showOfflineBanner {
+            offlineBannerDebounceTask?.cancel()
+            offlineBannerDebounceTask = nil
+            showOfflineBanner = true
+            return
+        }
+
+        if resetDebounce {
+            offlineBannerDebounceTask?.cancel()
+            offlineBannerDebounceTask = nil
+        }
+
+        guard offlineBannerDebounceTask == nil else { return }
+        offlineBannerDebounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Self.offlineBannerDebounceSeconds))
+            guard !Task.isCancelled else { return }
+            offlineBannerDebounceTask = nil
+            if !store.isConnected, store.connectionError != nil, scenePhase == .active {
+                showOfflineBanner = true
+            }
         }
     }
 
