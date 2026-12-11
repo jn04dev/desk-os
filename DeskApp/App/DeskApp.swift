@@ -9,7 +9,12 @@ struct DeskIOSApp: App {
 
     init() {
         let engine = IOSAudioDuplexEngine()
-        let deskStore = DeskStore(audioEngine: engine)
+        let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.ios"
+        let auth = DeskAuthManager(
+            secretStore: KeychainSecretStore(service: serviceId),
+            hardwareKeyStore: KeychainHardwareKeyStore(service: serviceId)
+        )
+        let deskStore = DeskStore(auth: auth, audioEngine: engine)
         deskStore.voice.remoteControlBridge = nowPlayingController
         deskStore.notifier = notificationManager
         notificationManager.onOpenSpace = { [weak deskStore] spaceKey in
