@@ -5,7 +5,6 @@ import Foundation
 public enum DeskProtocolConstants {
     public static let voiceSubprotocol = "desk-voice-v1"
     public static let terminalDiffCapability = "terminal-diff-v1"
-    public static let capabilitiesHeader = "X-Desk-Capabilities"
     public static let ticketPrefix = "desk-ticket-"
     public static let audioMagic: UInt8 = 0x01
     public static let minSampleRate = 8000
