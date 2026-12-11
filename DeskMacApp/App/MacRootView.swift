@@ -71,6 +71,7 @@ struct MacRootView: View {
                     updater.scheduleStartupCheckIfNeeded()
                 }
             } else {
+                MacInlineMarkdownCache.shared.removeAll()
                 router.destination = nil
                 router.showQuickJump = false
                 router.showSettings = false
