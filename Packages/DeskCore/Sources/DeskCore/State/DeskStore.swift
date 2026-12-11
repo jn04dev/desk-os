@@ -56,7 +56,10 @@ public final class DeskStore {
     public private(set) var serverURLString: String = DeskProtocolConstants.defaultRemoteHost
     public private(set) var pairedDevice: PairedDeviceSummary?
     public private(set) var isConnected: Bool = false
+    public private(set) var isSnapshotStreamConnected: Bool = false
     public private(set) var connectionError: String?
+
+    public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
 
     // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
     public private(set) var localLockMode: LocalLockMode = .off
@@ -70,11 +73,15 @@ public final class DeskStore {
     public private(set) var hasDeviceHardwareKey: Bool = false
     public private(set) var hasBiometricHardwareKey: Bool = false
     public private(set) var protocolVersionWarning: String?
-    private var securitySettingsGeneration: UInt64 = 0
-    private var securityPolicyEpoch: UInt64 = 0
-    private var snapshotApplySequence: UInt64 = 0
-    private var snapshotStreamGeneration: UInt64 = 0
-    private var backgroundEpoch: UInt64 = 0
+    @ObservationIgnored private var securitySettingsGeneration: UInt64 = 0
+    @ObservationIgnored private var securityPolicyEpoch: UInt64 = 0
+    @ObservationIgnored private var snapshotApplySequence: UInt64 = 0
+    @ObservationIgnored private var snapshotStreamGeneration: UInt64 = 0
+    @ObservationIgnored private var backgroundEpoch: UInt64 = 0
+    @ObservationIgnored private var hasAppliedInitialSnapshot: Bool = false
+    @ObservationIgnored private var pendingSelectSpaceKey: String?
+    @ObservationIgnored private var startupSnapshotWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var feedSlicesBySpace: [String: SpaceFeedSlice] = [:]
     private var backgroundedSinceLocalUnlock: Bool = false
     private var isAwaitingLocalUnlockGrant: Bool = false
     private var isTerminating: Bool = false
@@ -93,10 +100,29 @@ public final class DeskStore {
 
     // Live state
     public private(set) var snapshot: DeskSnapshot = .empty
-    public var selectedSpaceKey: String?
+    /// Live fleet telemetry including volatile per-tick fields (`techStats.serverUptimeS`, `serverRssMb`, `ageS`).
+    /// Separated from `snapshot` so non-telemetry views do not re-render on idle 2.5 s heartbeats.
+    public private(set) var telemetrySnapshot: FleetTelemetry = .empty
+    /// Server timestamp of the most recently applied snapshot (volatile per 2.5 s tick).
+    public private(set) var lastSnapshotGeneratedAt: Double = 0
+    /// Resolved key of the active Space (mirrors `currentSpace?.spaceKey` without observing `snapshot`).
+    public private(set) var effectiveSelectedSpaceKey: String?
+    public var selectedSpaceKey: String? {
+        didSet {
+            if selectedSpaceKey != oldValue {
+                let resolved = selectedSpaceKey
+                    ?? snapshot.spaces.first(where: { $0.isAthena })?.spaceKey
+                    ?? snapshot.spaces.first?.spaceKey
+                if effectiveSelectedSpaceKey != resolved {
+                    effectiveSelectedSpaceKey = resolved
+                }
+            }
+        }
+    }
     public var selectedPaneId: String?
     public var selectedTab: SpaceTab = .feed
     public var appearance: DeskAppearance = .studioDark
+    private var inFlightFeedHydrations: Set<String> = []
 
     // Feature settings (persisted per device in UserDefaults)
     public private(set) var showSpacePreviewAndBranch: Bool = true
@@ -173,6 +199,7 @@ public final class DeskStore {
     private let defaults: UserDefaults
     private let nowProvider: () -> Date
     private let optimisticSendTimeoutInterval: TimeInterval
+    private let startupSnapshotFallbackDelay: TimeInterval
     private var alertTracker = DeskAlertTracker()
     private var localUnlockExpiryTask: Task<Void, Never>?
     private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
@@ -193,7 +220,8 @@ public final class DeskStore {
         clientMetadata: DeskClientMetadata = .current(),
         defaults: UserDefaults = .standard,
         nowProvider: @escaping () -> Date = { Date() },
-        optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval
+        optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval,
+        startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay
     ) {
         self.auth = auth
         self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
@@ -203,6 +231,7 @@ public final class DeskStore {
         self.defaults = defaults
         self.nowProvider = nowProvider
         self.optimisticSendTimeoutInterval = optimisticSendTimeoutInterval
+        self.startupSnapshotFallbackDelay = startupSnapshotFallbackDelay
         self.viewedTracker = SpaceViewedTracker(defaults: defaults)
         self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
 
@@ -230,7 +259,35 @@ public final class DeskStore {
         }
     }
 
-    // MARK: - Computed Properties
+    // MARK: - Computed Properties & Per-Space Feed Slices
+
+    /// Returns a stable, fine-grained `@Observable` `SpaceFeedSlice` for `spaceKey`.
+    /// Accessing this method does NOT subscribe the caller to `store.snapshot`, so Feed views
+    /// only invalidate when this specific Space's feed or relevant metadata actually changes.
+    public func feedSlice(for spaceKey: String) -> SpaceFeedSlice {
+        if let existing = feedSlicesBySpace[spaceKey] {
+            return existing
+        }
+        let slice = SpaceFeedSlice(spaceKey: spaceKey)
+        if let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }) {
+            slice.update(
+                space: liveSpace,
+                optimisticSends: optimisticSends(for: liveSpace),
+                canAccessLocalSpaces: canAccessLocalSpaces,
+                showTurnReceipts: showTurnReceipts
+            )
+        }
+        feedSlicesBySpace[spaceKey] = slice
+        return slice
+    }
+
+    /// Fine-grained `@Observable` feed slice for the currently selected Space.
+    /// Reads `effectiveSelectedSpaceKey` instead of `snapshot` so idle 2.5 s ticks and
+    /// unrelated Space updates trigger zero Feed re-renders.
+    public var currentFeedSlice: SpaceFeedSlice? {
+        guard let key = effectiveSelectedSpaceKey else { return nil }
+        return feedSlice(for: key)
+    }
 
     public var sortedSpaces: [Space] {
         snapshot.sortedSpaces
@@ -655,6 +712,9 @@ public final class DeskStore {
         try? await auth.unpair()
         isPaired = false
         isConnected = false
+        isSnapshotStreamConnected = false
+        hasAppliedInitialSnapshot = false
+        pendingSelectSpaceKey = nil
         localLockMode = .off
         isUpdatingSecuritySettings = false
         securitySettingsGeneration &+= 1
@@ -669,8 +729,18 @@ public final class DeskStore {
         protocolVersionWarning = nil
         pairedDevice = nil
         snapshot = .empty
+        telemetrySnapshot = .empty
+        lastSnapshotGeneratedAt = 0
+        effectiveSelectedSpaceKey = nil
+        for slice in feedSlicesBySpace.values {
+            slice.reset(showTurnReceipts: showTurnReceipts)
+        }
+        feedSlicesBySpace.removeAll()
+        MarkdownBlockCache.shared.removeAll()
+        wakeAllStartupSnapshotWaiters()
         selectedSpaceKey = nil
         selectedPaneId = nil
+        inFlightFeedHydrations.removeAll()
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
         linearRoadmap = nil
@@ -701,8 +771,9 @@ public final class DeskStore {
 
     private func startSnapshotStream() async {
         snapshotStreamGeneration &+= 1
+        isSnapshotStreamConnected = false
         let streamGen = snapshotStreamGeneration
-        await snapshotStream.start { [weak self] event in
+        await snapshotStream.start(activeSpaceKey: selectedSpaceKey) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, self.snapshotStreamGeneration == streamGen else { return }
                 self.handleSnapshotEvent(event)
@@ -712,8 +783,9 @@ public final class DeskStore {
 
     private func reconnectSnapshotStream() async {
         snapshotStreamGeneration &+= 1
+        isSnapshotStreamConnected = false
         let streamGen = snapshotStreamGeneration
-        await snapshotStream.reconnect { [weak self] event in
+        await snapshotStream.reconnect(activeSpaceKey: selectedSpaceKey) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, self.snapshotStreamGeneration == streamGen else { return }
                 self.handleSnapshotEvent(event)
@@ -721,30 +793,88 @@ public final class DeskStore {
         }
     }
 
+    /// Starts live snapshot sync WebSocket-first to avoid double-fetching the initial snapshot over
+    /// both HTTP `GET /api/snapshot` and `/api/ws`. Falls back to HTTP `GET /api/snapshot` only if
+    /// `/api/ws` disconnects or does not deliver an initial snapshot within `startupSnapshotFallbackDelay`.
     public func startLiveSync() async {
         guard isPaired else { return }
         connectionError = nil
         let syncGen = await auth.currentPairingGeneration()
-        do {
-            let initial = try await api.snapshot()
-            guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
-            applySnapshot(initial, fromREST: true)
-            isConnected = true
-        } catch let err as DeskAPIError {
-            connectionError = err.localizedDescription
-        } catch {
-            connectionError = error.localizedDescription
+        guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
+
+        let sequenceBeforeStart = snapshotApplySequence
+        await startSnapshotStream()
+        guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
+
+        if snapshotApplySequence == sequenceBeforeStart {
+            await waitForInitialWebSocketSnapshot(
+                baselineSequence: sequenceBeforeStart,
+                timeout: startupSnapshotFallbackDelay
+            )
         }
 
         guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
-        await startSnapshotStream()
+        guard snapshotApplySequence == sequenceBeforeStart else { return }
+
+        do {
+            let initial = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
+            guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
+            if snapshotApplySequence == sequenceBeforeStart {
+                applySnapshot(initial, fromREST: true)
+                isConnected = true
+            }
+        } catch let err as DeskAPIError {
+            if snapshotApplySequence == sequenceBeforeStart {
+                connectionError = err.localizedDescription
+            }
+        } catch {
+            if snapshotApplySequence == sequenceBeforeStart {
+                connectionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func waitForInitialWebSocketSnapshot(baselineSequence: UInt64, timeout: TimeInterval) async {
+        guard snapshotApplySequence == baselineSequence else { return }
+        let clampedTimeout = max(0, timeout)
+        guard clampedTimeout > 0 else { return }
+
+        let token = UUID()
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(clampedTimeout))
+            self?.resumeStartupSnapshotWaiter(token: token)
+        }
+        defer { timeoutTask.cancel() }
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            if snapshotApplySequence != baselineSequence || !isPaired {
+                continuation.resume()
+                return
+            }
+            startupSnapshotWaiters[token] = continuation
+        }
+    }
+
+    private func resumeStartupSnapshotWaiter(token: UUID) {
+        if let continuation = startupSnapshotWaiters.removeValue(forKey: token) {
+            continuation.resume()
+        }
+    }
+
+    private func wakeAllStartupSnapshotWaiters() {
+        guard !startupSnapshotWaiters.isEmpty else { return }
+        let waiters = Array(startupSnapshotWaiters.values)
+        startupSnapshotWaiters.removeAll()
+        for continuation in waiters {
+            continuation.resume()
+        }
     }
 
     public func refreshNow() async {
         guard isPaired else { return }
         let refreshGen = await auth.currentPairingGeneration()
         do {
-            let fresh = try await api.snapshot()
+            let fresh = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
             guard isPaired, await auth.currentPairingGeneration() == refreshGen else { return }
             applySnapshot(fresh, fromREST: true)
             connectionError = nil
@@ -752,6 +882,15 @@ public final class DeskStore {
         } catch {
             connectionError = error.localizedDescription
         }
+    }
+
+    /// Issues an HTTP `GET /api/snapshot` refresh ONLY when `/api/ws` is not currently connected.
+    /// When the snapshot WebSocket is live, `desk-server` already broadcasts mutation updates over
+    /// `/api/ws`, avoiding redundant full-snapshot HTTP round-trips.
+    public func refreshIfWebSocketDisconnected() async {
+        guard isPaired else { return }
+        guard !isSnapshotStreamConnected else { return }
+        await refreshNow()
     }
 
     private func enforceLocalUnlockExpiryIfNeeded() async {
@@ -865,6 +1004,8 @@ public final class DeskStore {
                 backgroundedSinceLocalUnlock = false
                 scrubPrivateLocalStateInMemory(preRedactionSpaces: previousSpaces)
                 snapshot = Self.redactedSnapshotForLockedState(snapshot)
+                telemetrySnapshot = snapshot.telemetry
+                syncFeedSlices(from: snapshot)
                 let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
                 await auth.clearLocalUnlockSession()
                 if shouldDisconnectTerminal {
@@ -1046,6 +1187,7 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
         }
+        MarkdownBlockCache.shared.removeAll()
         DeskArtifactExporter.cleanupAll()
     }
 
@@ -1065,6 +1207,8 @@ public final class DeskStore {
         let preRedactionSpaces = snapshot.spaces
         scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
+        telemetrySnapshot = snapshot.telemetry
+        syncFeedSlices(from: snapshot)
         let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
         await auth.clearLocalUnlockSession()
         if shouldDisconnectTerminal {
@@ -1133,7 +1277,9 @@ public final class DeskStore {
                 blockedSince: space.blockedSince,
                 lastLine: nil,
                 gitBranch: nil,
-                queuedPrompts: []
+                queuedPrompts: [],
+                feedTotalCount: 0,
+                feedTruncated: false
             )
         }
         let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
@@ -1277,6 +1423,8 @@ public final class DeskStore {
         let preRedactionSpaces = snapshot.spaces
         scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
+        telemetrySnapshot = snapshot.telemetry
+        syncFeedSlices(from: snapshot)
         let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
         Task { [weak self] in
             guard let self else { return }
@@ -1353,11 +1501,73 @@ public final class DeskStore {
     // MARK: - Selection & Preferences
 
     public func selectSpace(_ space: Space) {
-        selectedSpaceKey = space.spaceKey
-        selectedPaneId = space.primaryPaneId
+        if selectedSpaceKey != space.spaceKey {
+            selectedSpaceKey = space.spaceKey
+        }
+        if effectiveSelectedSpaceKey != space.spaceKey {
+            effectiveSelectedSpaceKey = space.spaceKey
+        }
+        if selectedPaneId != space.primaryPaneId {
+            selectedPaneId = space.primaryPaneId
+        }
         defaults.set(space.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
-        Task {
-            await voice.handleViewedSpaceChanged(space)
+        _ = feedSlice(for: space.spaceKey)
+        let spaceKey = space.spaceKey
+        let needsHydration = space.isFeedTruncated
+        Task { [weak self] in
+            guard let self else { return }
+            await self.voice.handleViewedSpaceChanged(space)
+            await self.snapshotStream.selectSpace(spaceKey)
+            if needsHydration {
+                await self.hydrateSpaceFeedIfNeeded(spaceKey: spaceKey)
+            }
+        }
+    }
+
+    /// Hydrates the full feed for a Space whose snapshot currently carries a lazy tail preview
+    /// (`feedTruncated == true`) via `GET /api/spaces/:spaceKey/feed`.
+    public func hydrateSpaceFeedIfNeeded(spaceKey: String, limit: Int = 150) async {
+        guard isPaired else { return }
+        guard let target = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+              target.isFeedTruncated
+        else {
+            return
+        }
+        if target.isPrivateLocal && !canAccessLocalSpaces {
+            return
+        }
+        guard inFlightFeedHydrations.insert(spaceKey).inserted else { return }
+        defer {
+            inFlightFeedHydrations.remove(spaceKey)
+        }
+        let pairingGen = await auth.currentPairingGeneration()
+        let unlockGen = localUnlockGeneration
+        do {
+            let res = try await api.fetchSpaceFeed(spaceKey: spaceKey, limit: limit)
+            guard isPaired,
+                  await auth.currentPairingGeneration() == pairingGen,
+                  unlockGen == localUnlockGeneration,
+                  res.ok,
+                  res.locked != true,
+                  let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+                  liveSpace.isFeedTruncated
+            else {
+                return
+            }
+            if liveSpace.isPrivateLocal && !canAccessLocalSpaces {
+                return
+            }
+            snapshot = snapshot.replacingFeed(
+                forSpaceKey: spaceKey,
+                feed: res.feed,
+                totalCount: res.totalCount,
+                truncated: res.hasMore,
+                updatedAt: res.updatedAt
+            )
+            reconcileOptimisticSends(against: snapshot, now: nowProvider())
+            syncFeedSlices(from: snapshot)
+        } catch {
+            // Non-fatal: WS select_space delta or next refresh will still hydrate the feed.
         }
     }
 
@@ -1378,6 +1588,7 @@ public final class DeskStore {
         }
         guard snapshot.spaces.isEmpty else { return false }
         selectedSpaceKey = cleanKey
+        effectiveSelectedSpaceKey = cleanKey
         selectedPaneId = nil
         if let tab {
             selectedTab = tab
@@ -1426,6 +1637,9 @@ public final class DeskStore {
     public func setShowTurnReceipts(_ enabled: Bool) {
         showTurnReceipts = enabled
         defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showTurnReceipts)
+        for slice in feedSlicesBySpace.values {
+            slice.updateShowTurnReceipts(enabled)
+        }
     }
 
     public func setShowAgentOptionButtons(_ enabled: Bool) {
@@ -1578,7 +1792,7 @@ public final class DeskStore {
                         showToast("Queued for \(space.label)")
                     }
                 }
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             if stillAuthorizedForLocal {
@@ -1607,7 +1821,7 @@ public final class DeskStore {
             let res = try await api.updateQueuedPrompt(spaceKey: space.spaceKey, itemId: item.id, text: clean)
             if res.ok {
                 showToast("Updated queued prompt")
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             showToast(res.error ?? "Could not update queued prompt.", isError: true)
@@ -1629,7 +1843,7 @@ public final class DeskStore {
             let res = try await api.deleteQueuedPrompt(spaceKey: space.spaceKey, itemId: item.id)
             if res.ok {
                 showToast("Cancelled queued prompt")
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             showToast(res.error ?? "Could not cancel queued prompt.", isError: true)
@@ -1661,7 +1875,7 @@ public final class DeskStore {
                 if stillAuthorizedForLocal {
                     showToast("Selected \(option.key) (\(option.label)) in \(prompt.spaceLabel)")
                 }
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             if stillAuthorizedForLocal {
@@ -1672,7 +1886,7 @@ public final class DeskStore {
                 showToast((serverError?.isEmpty == false ? serverError! : fallback), isError: true)
             }
             if res.stillBlocked == true {
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
             }
             return false
         } catch {
@@ -1699,7 +1913,7 @@ public final class DeskStore {
             )
             if res.recorded {
                 showToast("Recorded decision for \(card.space)")
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             showToast(res.error ?? "Decision was refused.", isError: true)
@@ -1746,7 +1960,7 @@ public final class DeskStore {
                     }
                     showToast(message)
                 }
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             if stillAuthorizedForLocal {
@@ -1757,7 +1971,7 @@ public final class DeskStore {
                 showToast((serverError?.isEmpty == false ? serverError! : fallback), isError: true)
             }
             if res.stillBlocked == true {
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
             }
             return false
         } catch {
@@ -1781,9 +1995,13 @@ public final class DeskStore {
             let res = try await api.createSpace(req)
             if res.ok {
                 showToast("Created Space \(res.label ?? label)")
-                await refreshNow()
-                if let newKey = res.spaceKey, let match = snapshot.spaces.first(where: { $0.spaceKey == newKey }) {
-                    selectSpace(match)
+                await refreshIfWebSocketDisconnected()
+                if let newKey = res.spaceKey {
+                    if let match = snapshot.spaces.first(where: { $0.spaceKey == newKey }) {
+                        selectSpace(match)
+                    } else {
+                        pendingSelectSpaceKey = newKey
+                    }
                 }
                 return true
             }
@@ -1802,7 +2020,7 @@ public final class DeskStore {
             let res = try await api.renameSpace(spaceKey: space.spaceKey, label: newLabel.trimmingCharacters(in: .whitespacesAndNewlines))
             if res.ok {
                 showToast("Renamed Space to \(res.label ?? newLabel)")
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             showToast(res.error ?? "Could not rename Space.", isError: true)
@@ -1821,10 +2039,12 @@ public final class DeskStore {
             if res.ok {
                 showToast("Closed Space \(space.label)")
                 if selectedSpaceKey == space.spaceKey {
-                    selectedSpaceKey = snapshot.spaces.first(where: { $0.isAthena })?.spaceKey
+                    let fallbackKey = snapshot.spaces.first(where: { $0.isAthena })?.spaceKey
+                    selectedSpaceKey = fallbackKey
+                    effectiveSelectedSpaceKey = fallbackKey
                     selectedPaneId = nil
                 }
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return (true, false)
             }
             showToast(res.error ?? "Could not close Space.", isError: true)
@@ -1921,20 +2141,21 @@ public final class DeskStore {
             reviewQueue: snapshot.reviewQueue,
             security: snapshot.security
         )
+        syncFeedSlices(from: snapshot)
 
         do {
             let res = try await api.reorderSpaces(workspaceIds: finalIds)
             if res.ok {
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 return true
             }
             restoreSpaceOrder(from: previousSnapshot)
-            await refreshNow()
+            await refreshIfWebSocketDisconnected()
             showToast(res.error ?? "Could not reorder Spaces.", isError: true)
             return false
         } catch {
             restoreSpaceOrder(from: previousSnapshot)
-            await refreshNow()
+            await refreshIfWebSocketDisconnected()
             showToast(error.localizedDescription, isError: true)
             return false
         }
@@ -1961,6 +2182,7 @@ public final class DeskStore {
             reviewQueue: snapshot.reviewQueue,
             security: snapshot.security
         )
+        syncFeedSlices(from: snapshot)
     }
 
     private static func copySpace(_ space: Space, number: Int) -> Space {
@@ -1991,7 +2213,9 @@ public final class DeskStore {
             blockedSince: space.blockedSince,
             lastLine: space.lastLine,
             gitBranch: space.gitBranch,
-            queuedPrompts: space.queuedPrompts
+            queuedPrompts: space.queuedPrompts,
+            feedTotalCount: space.feedTotalCount,
+            feedTruncated: space.feedTruncated
         )
     }
 
@@ -2037,7 +2261,7 @@ public final class DeskStore {
             )
             let res = try await api.triggerRollover(req)
             if res.ok {
-                await refreshNow()
+                await refreshIfWebSocketDisconnected()
                 if selectedSpaceKey == liveSpace.spaceKey,
                    let newPaneId = res.newPaneId,
                    !newPaneId.isEmpty
@@ -2071,21 +2295,28 @@ public final class DeskStore {
     private func handleSnapshotEvent(_ event: SnapshotStreamEvent) {
         switch event {
         case .connected:
-            isConnected = true
-            connectionError = nil
+            if !isSnapshotStreamConnected { isSnapshotStreamConnected = true }
+            if !isConnected { isConnected = true }
+            if connectionError != nil { connectionError = nil }
         case .snapshot(let snap):
-            isConnected = true
-            connectionError = nil
+            if !isSnapshotStreamConnected { isSnapshotStreamConnected = true }
+            if !isConnected { isConnected = true }
+            if connectionError != nil { connectionError = nil }
             applySnapshot(snap)
         case .disconnected(let err):
-            isConnected = false
-            connectionError = err
+            if isSnapshotStreamConnected { isSnapshotStreamConnected = false }
+            if isConnected { isConnected = false }
+            if connectionError != err { connectionError = err }
+            wakeAllStartupSnapshotWaiters()
         case .deviceRevoked:
+            isSnapshotStreamConnected = false
+            wakeAllStartupSnapshotWaiters()
             Task {
                 await unpair()
                 showToast("This iPhone was revoked from Desk v2. Pair again to reconnect.", isError: true)
             }
         case .localUnlockExpired:
+            wakeAllStartupSnapshotWaiters()
             Task { [weak self] in
                 guard let self, self.localLockMode != .off else { return }
                 await self.lockLocalSpaces(notifyServer: false, showFeedback: true)
@@ -2094,21 +2325,45 @@ public final class DeskStore {
     }
 
     private func applySnapshot(_ snap: DeskSnapshot, fromREST: Bool = false) {
+        let nextProtocolWarning: String?
         switch DeskProtocolCompatibility.evaluate(snap.schemaVersion) {
         case .compatible:
-            protocolVersionWarning = nil
+            nextProtocolWarning = nil
         case .newerMinor(let version):
-            protocolVersionWarning = "Desk server uses newer protocol (\(version)). Update Desk for full support."
+            nextProtocolWarning = "Desk server uses newer protocol (\(version)). Update Desk for full support."
         case .incompatible(let version):
             let message = "Incompatible Desk v2 protocol version (\(version)). Update Desk to continue."
-            protocolVersionWarning = message
-            connectionError = message
+            if protocolVersionWarning != message { protocolVersionWarning = message }
+            if connectionError != message { connectionError = message }
+            wakeAllStartupSnapshotWaiters()
             return
+        }
+        if protocolVersionWarning != nextProtocolWarning {
+            protocolVersionWarning = nextProtocolWarning
         }
 
         snapshotApplySequence &+= 1
-        localLockMode = snap.resolvedSecurity.localLockMode
-        snapshot = snap
+        let nextLockMode = snap.resolvedSecurity.localLockMode
+        if localLockMode != nextLockMode {
+            localLockMode = nextLockMode
+        }
+
+        // Volatile heartbeat fields live on dedicated properties so idle 2.5 s ticks do not
+        // invalidate non-telemetry views observing `snapshot` or `SpaceFeedSlice`.
+        if telemetrySnapshot != snap.telemetry {
+            telemetrySnapshot = snap.telemetry
+        }
+        if lastSnapshotGeneratedAt != snap.generatedAt {
+            lastSnapshotGeneratedAt = snap.generatedAt
+        }
+
+        let shouldReplaceSnapshot = !hasAppliedInitialSnapshot
+            || !snapshot.isSemanticallyEqualIgnoringVolatileMetadata(to: snap)
+        hasAppliedInitialSnapshot = true
+        if shouldReplaceSnapshot {
+            snapshot = snap
+        }
+
         let snapPrivateKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
         if !snapPrivateKeys.isEmpty {
             bookmarkStore.scrubPersistedForPrivateSpaces(privateSpaceKeys: snapPrivateKeys, defaults: defaults)
@@ -2116,22 +2371,79 @@ public final class DeskStore {
         reconcileOptimisticSends(against: snap, now: nowProvider())
         voice.enforceLocalPrivacyGuard(snapshot: snap)
 
-        // Default selection: last Space -> ATHENA -> first Space
-        if let key = selectedSpaceKey, snap.spaces.contains(where: { $0.spaceKey == key }) {
-            if let space = snap.spaces.first(where: { $0.spaceKey == key }) {
-                if selectedPaneId == nil || !space.panes.contains(where: { $0.paneId == selectedPaneId }) {
+        // Complete deferred selection of a newly created Space once it lands via WebSocket.
+        if let pendingKey = pendingSelectSpaceKey,
+           let createdSpace = snap.spaces.first(where: { $0.spaceKey == pendingKey })
+        {
+            pendingSelectSpaceKey = nil
+            selectedSpaceKey = createdSpace.spaceKey
+            selectedPaneId = createdSpace.primaryPaneId
+            defaults.set(createdSpace.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
+        }
+
+        // Default selection: last Space -> ATHENA -> first Space (only mutate on real change).
+        let resolvedSpaceKey: String?
+        if let key = selectedSpaceKey, let space = snap.spaces.first(where: { $0.spaceKey == key }) {
+            resolvedSpaceKey = space.spaceKey
+            if selectedPaneId == nil || !space.panes.contains(where: { $0.paneId == selectedPaneId }) {
+                if selectedPaneId != space.primaryPaneId {
                     selectedPaneId = space.primaryPaneId
                 }
             }
         } else if let athena = snap.spaces.first(where: { $0.isAthena }) {
-            selectedSpaceKey = athena.spaceKey
-            selectedPaneId = athena.primaryPaneId
+            resolvedSpaceKey = athena.spaceKey
+            if selectedSpaceKey != athena.spaceKey { selectedSpaceKey = athena.spaceKey }
+            if selectedPaneId != athena.primaryPaneId { selectedPaneId = athena.primaryPaneId }
         } else if let first = snap.sortedSpaces.first {
-            selectedSpaceKey = first.spaceKey
-            selectedPaneId = first.primaryPaneId
+            resolvedSpaceKey = first.spaceKey
+            if selectedSpaceKey != first.spaceKey { selectedSpaceKey = first.spaceKey }
+            if selectedPaneId != first.primaryPaneId { selectedPaneId = first.primaryPaneId }
+        } else {
+            resolvedSpaceKey = nil
         }
 
+        if effectiveSelectedSpaceKey != resolvedSpaceKey {
+            effectiveSelectedSpaceKey = resolvedSpaceKey
+        }
+
+        syncFeedSlices(from: snap)
+        wakeAllStartupSnapshotWaiters()
         detectAndDispatchLocalAlerts(snap)
+    }
+
+    private func syncFeedSlices(from snap: DeskSnapshot) {
+        let liveKeys = Set(snap.spaces.map(\.spaceKey))
+        for space in snap.spaces {
+            let slice = feedSlicesBySpace[space.spaceKey] ?? {
+                let created = SpaceFeedSlice(spaceKey: space.spaceKey)
+                feedSlicesBySpace[space.spaceKey] = created
+                return created
+            }()
+            slice.update(
+                space: space,
+                optimisticSends: optimisticSends(for: space),
+                canAccessLocalSpaces: canAccessLocalSpaces,
+                showTurnReceipts: showTurnReceipts
+            )
+        }
+
+        // Reset or prune cached slices for Spaces that disappeared from the snapshot.
+        for key in Array(feedSlicesBySpace.keys) where !liveKeys.contains(key) {
+            if key == effectiveSelectedSpaceKey {
+                feedSlicesBySpace[key]?.reset(showTurnReceipts: showTurnReceipts)
+            } else {
+                feedSlicesBySpace.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func syncOptimisticSendsForSlice(spaceKey: String) {
+        guard let slice = feedSlicesBySpace[spaceKey] else { return }
+        if let space = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }) {
+            slice.updateOptimisticSends(optimisticSends(for: space))
+        } else {
+            slice.updateOptimisticSends([])
+        }
     }
 
     private func detectAndDispatchLocalAlerts(_ snap: DeskSnapshot) {
@@ -2152,6 +2464,7 @@ public final class DeskStore {
         list.append(send)
         optimisticSendsBySpace[send.spaceKey] = list
         scheduleOptimisticExpiry(id: send.id, spaceKey: send.spaceKey)
+        syncOptimisticSendsForSlice(spaceKey: send.spaceKey)
     }
 
     private func markOptimisticSendDelivered(id: String, spaceKey: String) {
@@ -2167,6 +2480,7 @@ public final class DeskStore {
         list[idx].phase = .delivered
         optimisticSendsBySpace[spaceKey] = list
         reconcileOptimisticSends(against: snapshot, now: nowProvider())
+        syncOptimisticSendsForSlice(spaceKey: spaceKey)
     }
 
     private func removeOptimisticSend(id: String, spaceKey: String) {
@@ -2178,6 +2492,7 @@ public final class DeskStore {
         } else {
             optimisticSendsBySpace[spaceKey] = list
         }
+        syncOptimisticSendsForSlice(spaceKey: spaceKey)
     }
 
     private func scheduleOptimisticExpiry(id: String, spaceKey: String) {
@@ -2244,7 +2559,11 @@ public final class DeskStore {
         }
 
         if updated != optimisticSendsBySpace {
+            let affectedKeys = Set(optimisticSendsBySpace.keys).union(updated.keys)
             optimisticSendsBySpace = updated
+            for key in affectedKeys {
+                syncOptimisticSendsForSlice(spaceKey: key)
+            }
         }
     }
 
@@ -2272,7 +2591,11 @@ public final class DeskStore {
             optimisticExpiryTasks.removeValue(forKey: id)
         }
 
+        let affectedKeys = Set(optimisticSendsBySpace.keys).union(updated.keys)
         optimisticSendsBySpace = updated
+        for key in affectedKeys {
+            syncOptimisticSendsForSlice(spaceKey: key)
+        }
     }
 
     private func clearAllOptimisticSends() {
@@ -2280,7 +2603,11 @@ public final class DeskStore {
             task.cancel()
         }
         optimisticExpiryTasks.removeAll()
+        let affectedKeys = Array(optimisticSendsBySpace.keys)
         optimisticSendsBySpace.removeAll()
+        for key in affectedKeys {
+            syncOptimisticSendsForSlice(spaceKey: key)
+        }
     }
 
     // MARK: - Clickable File Links & In-App Preview
@@ -2518,7 +2845,7 @@ public final class DeskStore {
             } else {
                 removeOptimisticReviewItem(id: tempId)
             }
-            await refreshNow()
+            await refreshIfWebSocketDisconnected()
             return true
         } catch {
             removeOptimisticReviewItem(id: tempId)
@@ -2560,7 +2887,7 @@ public final class DeskStore {
                 let reconciled = existing.map { $0.id == updatedItem.id ? updatedItem : $0 }
                 applyReviewQueueUpdate(ReviewQueueSummary.recomputed(items: reconciled))
             }
-            await refreshNow()
+            await refreshIfWebSocketDisconnected()
             return true
         } catch {
             restoreReviewItem(originalItem)
@@ -2596,7 +2923,7 @@ public final class DeskStore {
             if let serverQueue = res.resolvedQueue {
                 applyReviewQueueUpdate(serverQueue)
             }
-            await refreshNow()
+            await refreshIfWebSocketDisconnected()
             return true
         } catch {
             restoreReviewItem(originalItem)
@@ -2734,10 +3061,12 @@ public final class DeskStore {
                 return false
             }
 
+            var didPatchExistingIssue = false
             if let snap = linearRoadmap {
                 let updatedProjects = snap.projects.map { proj -> LinearProject in
                     let updatedIssues = proj.issues.map { issue -> LinearIssue in
                         guard issue.id == cleanId || issue.identifier == cleanId else { return issue }
+                        didPatchExistingIssue = true
                         return issue.updatingStaging(
                             stateName: res.stateName,
                             stateType: res.stateType,
@@ -2776,8 +3105,10 @@ public final class DeskStore {
                 )
             }
             showToast("\(res.identifier ?? "Issue") -> \(action.displayTitle)")
-            Task { [weak self] in
-                await self?.refreshLinearRoadmap()
+            if !didPatchExistingIssue {
+                Task { [weak self] in
+                    await self?.loadLinearRoadmap(force: true)
+                }
             }
             return true
         } catch {

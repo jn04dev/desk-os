@@ -41,11 +41,21 @@ struct RootView: View {
         .onChange(of: store.isPaired) { _, paired in
             if paired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
+            } else {
+                IOSInlineMarkdownCache.shared.removeAll()
+                MarkdownBlockCache.shared.removeAll()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active, store.isPaired {
-                Task { await store.refreshNow() }
+                Task {
+                    if store.isSnapshotStreamConnected {
+                        // Tiny WS refresh probe tests suspended-socket liveness without a redundant HTTP GET.
+                        await store.snapshotStream.requestRefresh()
+                    } else {
+                        await store.refreshNow()
+                    }
+                }
             }
         }
     }

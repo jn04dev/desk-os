@@ -549,9 +549,15 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
     public let lastLine: String?
     public let gitBranch: String?
     public let queuedPrompts: [QueuedPromptItem]?
+    public let feedTotalCount: Int?
+    public let feedTruncated: Bool?
 
     public var activeQueuedPrompts: [QueuedPromptItem] {
         queuedPrompts ?? []
+    }
+
+    public var isFeedTruncated: Bool {
+        feedTruncated == true
     }
 
     public var isBlocked: Bool {
@@ -640,7 +646,9 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
         blockedSince: String? = nil,
         lastLine: String? = nil,
         gitBranch: String? = nil,
-        queuedPrompts: [QueuedPromptItem]? = nil
+        queuedPrompts: [QueuedPromptItem]? = nil,
+        feedTotalCount: Int? = nil,
+        feedTruncated: Bool? = nil
     ) {
         self.spaceKey = spaceKey
         self.workspaceId = workspaceId
@@ -669,6 +677,8 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
         self.lastLine = lastLine
         self.gitBranch = gitBranch
         self.queuedPrompts = queuedPrompts
+        self.feedTotalCount = feedTotalCount
+        self.feedTruncated = feedTruncated
     }
 }
 

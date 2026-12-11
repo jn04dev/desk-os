@@ -97,16 +97,25 @@ public actor SnapshotStreamClient {
     private var activeTask: DeskWebSocketTaskProtocol?
     private var runLoopTask: Task<Void, Never>?
     private var isRunning = false
+    private var lastSnapshot: DeskSnapshot?
+    private var lastSeq: Int?
+    private var activeSpaceKey: String?
 
     public init(api: DeskAPIClient, wsFactory: DeskWebSocketFactory = URLSessionWebSocketFactory()) {
         self.api = api
         self.wsFactory = wsFactory
     }
 
-    public func start(onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) {
+    public func start(
+        activeSpaceKey: String? = nil,
+        onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void
+    ) {
         stop()
         generation &+= 1
         let myGen = generation
+        if let key = activeSpaceKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            self.activeSpaceKey = key
+        }
         isRunning = true
         runLoopTask = Task { [weak self] in
             await self?.connectionLoop(generation: myGen, onEvent: onEvent)
@@ -114,8 +123,11 @@ public actor SnapshotStreamClient {
     }
 
     /// Reconnects immediately (for example after Face ID local unlock/lock changes `X-Desk-Local-Unlock`).
-    public func reconnect(onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) {
-        start(onEvent: onEvent)
+    public func reconnect(
+        activeSpaceKey: String? = nil,
+        onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void
+    ) {
+        start(activeSpaceKey: activeSpaceKey, onEvent: onEvent)
     }
 
     public func requestRefresh() async {
@@ -123,9 +135,25 @@ public actor SnapshotStreamClient {
     }
 
     public func requestResync() async {
+        lastSnapshot = nil
+        lastSeq = nil
         try? await activeTask?.sendText(#"{"type":"resync"}"#)
     }
 
+    /// Notifies the server of the user's active Space so `lazy-feeds-v1` streams its full feed.
+    public func selectSpace(_ spaceKey: String) async {
+        let clean = spaceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        activeSpaceKey = clean
+        guard let ws = activeTask else { return }
+        let payload: [String: String] = ["type": "select_space", "spaceKey": clean]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let text = String(data: data, encoding: .utf8)
+        else {
+            return
+        }
+        try? await ws.sendText(text)
+    }
     public func stop() {
         generation &+= 1
         isRunning = false
@@ -133,6 +161,8 @@ public actor SnapshotStreamClient {
         runLoopTask = nil
         activeTask?.close(code: 1000, reason: "client stop")
         activeTask = nil
+        lastSnapshot = nil
+        lastSeq = nil
     }
 
     private func isCurrent(_ gen: UInt64) -> Bool {
@@ -143,9 +173,22 @@ public actor SnapshotStreamClient {
         var backoffSeconds: Double = 1.0
 
         while isCurrent(myGen) {
+            lastSnapshot = nil
+            lastSeq = nil
+            var queryItems = [
+                URLQueryItem(name: "caps", value: DeskProtocolConstants.defaultCapabilitiesHeaderValue)
+            ]
+            if let spaceKey = activeSpaceKey, !spaceKey.isEmpty {
+                queryItems.append(URLQueryItem(name: "activeSpace", value: spaceKey))
+            }
+
             let request: URLRequest
             do {
-                request = try await api.makeWebSocketRequest(path: "/api/ws", allowLocalUnlockHeader: true)
+                request = try await api.makeWebSocketRequest(
+                    path: "/api/ws",
+                    queryItems: queryItems,
+                    allowLocalUnlockHeader: true
+                )
             } catch {
                 if isCurrent(myGen) {
                     onEvent(.disconnected(error: error.localizedDescription))
@@ -180,8 +223,21 @@ public actor SnapshotStreamClient {
                     if case .text(let jsonStr) = message, let data = jsonStr.data(using: .utf8) {
                         if let push = try? decoder.decode(DeskPushMessage.self, from: data) {
                             switch push {
-                            case .snapshot(let snap):
+                            case .snapshot(let snap, let seq):
+                                lastSnapshot = snap
+                                lastSeq = seq
                                 onEvent(.snapshot(snap))
+                            case .snapshotDelta(let delta):
+                                if let base = lastSnapshot, let expectedSeq = lastSeq, delta.baseSeq == expectedSeq {
+                                    let patched = base.applying(delta: delta)
+                                    lastSnapshot = patched
+                                    lastSeq = delta.seq
+                                    onEvent(.snapshot(patched))
+                                } else {
+                                    lastSnapshot = nil
+                                    lastSeq = nil
+                                    try? await ws.sendText(#"{"type":"resync"}"#)
+                                }
                             case .pong, .ignored:
                                 break
                             case .error(let msg):
@@ -196,6 +252,8 @@ public actor SnapshotStreamClient {
                     if code == 4401 {
                         isRunning = false
                         activeTask = nil
+                        lastSnapshot = nil
+                        lastSeq = nil
                         onEvent(.deviceRevoked)
                         return
                     }
@@ -213,6 +271,8 @@ public actor SnapshotStreamClient {
             ws.close(code: 1000, reason: "reconnecting")
             if generation == myGen {
                 activeTask = nil
+                lastSnapshot = nil
+                lastSeq = nil
             }
 
             guard isCurrent(myGen) else { break }
