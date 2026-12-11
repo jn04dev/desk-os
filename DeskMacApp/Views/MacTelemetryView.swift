@@ -14,14 +14,35 @@ struct MacTelemetryView: View {
     @State private var showQuotaDetails = false
     @State private var tokenWindowDays: Int = 7
 
-    private var telemetry: FleetTelemetry { store.snapshot.telemetry }
+    private var telemetry: FleetTelemetry { store.telemetrySnapshot }
+
+    private var liveTelemetrySnapshot: DeskSnapshot {
+        let base = store.snapshot
+        return DeskSnapshot(
+            schemaVersion: base.schemaVersion,
+            generatedAt: store.lastSnapshotGeneratedAt > 0 ? store.lastSnapshotGeneratedAt : base.generatedAt,
+            port: base.port,
+            portKind: base.portKind,
+            herdrOnline: base.herdrOnline,
+            herdrError: base.herdrError,
+            spaces: base.spaces,
+            decisions: base.decisions,
+            permissions: base.permissions,
+            rolloverCandidates: base.rolloverCandidates,
+            voice: base.voice,
+            telemetry: telemetry,
+            reviewQueue: base.reviewQueue,
+            security: base.security
+        )
+    }
 
     private let providerColumns = [
         GridItem(.adaptive(minimum: 230, maximum: 460), spacing: 12)
     ]
 
     var body: some View {
-        let healthStrip = FleetDashboardFormatter.healthStrip(snapshot: store.snapshot)
+        let liveSnapshot = liveTelemetrySnapshot
+        let healthStrip = FleetDashboardFormatter.healthStrip(snapshot: liveSnapshot)
         let reviewGroups = FleetDashboardFormatter.reviewGroups(snapshot: store.snapshot)
         let providerCards = FleetDashboardFormatter.providerReviewCards(from: telemetry)
 
@@ -184,9 +205,13 @@ struct MacTelemetryView: View {
                 }
                 .buttonStyle(MacScalePressButtonStyle())
                 .popover(isPresented: $showServerPopover, arrowEdge: .bottom) {
-                    MacServerHealthPopover(snapshot: store.snapshot, strip: strip)
-                        .environment(\.deskPalette, palette)
-                        .preferredColorScheme(palette.isDark ? .dark : .light)
+                    MacServerHealthPopover(
+                        snapshot: store.snapshot,
+                        telemetry: telemetry,
+                        strip: strip
+                    )
+                    .environment(\.deskPalette, palette)
+                    .preferredColorScheme(palette.isDark ? .dark : .light)
                 }
                 .help("Click to inspect Desk v2 runtime stats")
 

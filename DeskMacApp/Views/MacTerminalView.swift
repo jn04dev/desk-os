@@ -56,6 +56,11 @@ struct MacTerminalView: View {
     @State private var showQuickKeys: Bool = true
     @State private var inputDispatcher = TerminalInputDispatcher()
     @State private var streamGeneration: UInt64 = 0
+    @State private var hasReceivedInitialFrame: Bool = false
+    @State private var didAttemptInitialRestFallback: Bool = false
+    @State private var restFallbackTask: Task<Void, Never>?
+
+    private static let initialRestFallbackGraceDelay: Duration = .milliseconds(1500)
 
     private var pane: Pane? { store.currentPane }
 
@@ -96,6 +101,8 @@ struct MacTerminalView: View {
             await connectTerminalStream()
         }
         .onDisappear {
+            restFallbackTask?.cancel()
+            restFallbackTask = nil
             inputDispatcher.stop()
             Task { await store.terminalStream.disconnect() }
         }
@@ -245,28 +252,25 @@ struct MacTerminalView: View {
     }
 
     private func connectTerminalStream() async {
+        restFallbackTask?.cancel()
+        restFallbackTask = nil
+
         streamGeneration &+= 1
         let myGen = streamGeneration
 
         isSealedLocal = false
         streamError = nil
         isStreamConnected = false
+        hasReceivedInitialFrame = false
+        didAttemptInitialRestFallback = false
         latestAnsiFrame = ""
         frameSequence += 1
 
         guard let pane else { return }
         let targetPaneId = pane.paneId
 
-        if let initial = try? await store.api.readTerminal(paneId: targetPaneId, format: .ansi, source: .visible, lines: 140),
-           initial.ok
-        {
-            guard !Task.isCancelled, streamGeneration == myGen, store.currentPane?.paneId == targetPaneId else { return }
-            latestAnsiFrame = initial.lines
-            frameSequence += 1
-        }
-
-        guard !Task.isCancelled, streamGeneration == myGen else { return }
-
+        // Connect WebSocket-first so startup never double-fetches over both REST and WS;
+        // the server pushes the initial frame immediately on upgrade.
         await store.terminalStream.connect(paneId: targetPaneId, format: .ansi, source: .visible, lines: 140) { event in
             Task { @MainActor in
                 guard streamGeneration == myGen, store.currentPane?.paneId == targetPaneId else { return }
@@ -277,14 +281,21 @@ struct MacTerminalView: View {
                     streamError = nil
                 case .frame(let pid, let lines, _):
                     guard pid == targetPaneId else { return }
+                    hasReceivedInitialFrame = true
+                    restFallbackTask?.cancel()
+                    restFallbackTask = nil
                     latestAnsiFrame = lines
                     frameSequence += 1
                     isStreamConnected = true
+                    streamError = nil
                 case .inputResult(let ok, let error):
                     if !ok, let error {
                         streamError = error
                     }
                 case .localUnlockRequired:
+                    hasReceivedInitialFrame = true
+                    restFallbackTask?.cancel()
+                    restFallbackTask = nil
                     isSealedLocal = true
                     isStreamConnected = false
                     latestAnsiFrame = ""
@@ -292,8 +303,57 @@ struct MacTerminalView: View {
                 case .disconnected(let err):
                     isStreamConnected = false
                     streamError = err
+                    if !hasReceivedInitialFrame && !isSealedLocal && !didAttemptInitialRestFallback {
+                        didAttemptInitialRestFallback = true
+                        restFallbackTask?.cancel()
+                        restFallbackTask = Task { @MainActor in
+                            await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen, alreadyClaimed: true)
+                        }
+                    }
                 }
             }
+        }
+
+        guard !Task.isCancelled, streamGeneration == myGen else { return }
+
+        // Fall back to a single REST `readTerminal` only if WS has not delivered an initial frame within 1.5 s.
+        restFallbackTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.initialRestFallbackGraceDelay)
+            guard !Task.isCancelled,
+                  streamGeneration == myGen,
+                  !hasReceivedInitialFrame,
+                  !isSealedLocal,
+                  store.currentPane?.paneId == targetPaneId
+            else { return }
+            await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen)
+        }
+    }
+
+    private func fetchInitialRestFallback(
+        paneId targetPaneId: String,
+        generation myGen: UInt64,
+        alreadyClaimed: Bool = false
+    ) async {
+        guard (alreadyClaimed || !didAttemptInitialRestFallback),
+              !hasReceivedInitialFrame,
+              !isSealedLocal,
+              streamGeneration == myGen,
+              store.currentPane?.paneId == targetPaneId
+        else { return }
+        didAttemptInitialRestFallback = true
+
+        if let initial = try? await store.api.readTerminal(paneId: targetPaneId, format: .ansi, source: .visible, lines: 140),
+           initial.ok
+        {
+            guard !Task.isCancelled,
+                  streamGeneration == myGen,
+                  !hasReceivedInitialFrame,
+                  !isSealedLocal,
+                  store.currentPane?.paneId == targetPaneId
+            else { return }
+            hasReceivedInitialFrame = true
+            latestAnsiFrame = initial.lines
+            frameSequence += 1
         }
     }
 }
