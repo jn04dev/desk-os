@@ -566,4 +566,32 @@ struct DeskStoreOptimizationAndNBRTests {
 
         await store.snapshotStream.stop()
     }
+
+    @Test("Direct selectedSpaceKey binding assignment immediately updates effectiveSelectedSpaceKey and currentFeedSlice")
+    func directSelectedSpaceKeyAssignmentSyncsCurrentFeedSlice() async throws {
+        let auth = try await makePairedAuth()
+        let wsTask = MockWebSocketTask()
+        let spaceA = makeSpace(key: "alpha", number: 0, label: "ALPHA")
+        let spaceB = makeSpace(key: "beta", number: 1, label: "BETA")
+        wsTask.pushIncoming(try encodeWsSnapshot(makeSnapshot(generatedAt: 1_000, spaces: [spaceA, spaceB])))
+
+        let store = DeskStore(
+            auth: auth,
+            transport: MockHTTPTransport(),
+            wsFactory: MockWebSocketFactory(task: wsTask),
+            audioEngine: MockAudioDuplexEngine(),
+            defaults: UserDefaults(suiteName: "NBRSpaceKeySync-\(UUID().uuidString)")!,
+            startupSnapshotFallbackDelay: 0.5
+        )
+        await store.bootstrap()
+        #expect(store.effectiveSelectedSpaceKey == "alpha")
+        #expect(store.currentFeedSlice?.spaceKey == "alpha")
+
+        // Direct binding write (e.g. SwiftUI List(selection: $store.selectedSpaceKey))
+        store.selectedSpaceKey = "beta"
+        #expect(store.effectiveSelectedSpaceKey == "beta")
+        #expect(store.currentFeedSlice?.spaceKey == "beta")
+
+        await store.snapshotStream.stop()
+    }
 }

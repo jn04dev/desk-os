@@ -304,9 +304,10 @@ struct MacTerminalView: View {
                     isStreamConnected = false
                     streamError = err
                     if !hasReceivedInitialFrame && !isSealedLocal && !didAttemptInitialRestFallback {
+                        didAttemptInitialRestFallback = true
                         restFallbackTask?.cancel()
                         restFallbackTask = Task { @MainActor in
-                            await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen)
+                            await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen, alreadyClaimed: true)
                         }
                     }
                 }
@@ -328,8 +329,12 @@ struct MacTerminalView: View {
         }
     }
 
-    private func fetchInitialRestFallback(paneId targetPaneId: String, generation myGen: UInt64) async {
-        guard !didAttemptInitialRestFallback,
+    private func fetchInitialRestFallback(
+        paneId targetPaneId: String,
+        generation myGen: UInt64,
+        alreadyClaimed: Bool = false
+    ) async {
+        guard (alreadyClaimed || !didAttemptInitialRestFallback),
               !hasReceivedInitialFrame,
               !isSealedLocal,
               streamGeneration == myGen,

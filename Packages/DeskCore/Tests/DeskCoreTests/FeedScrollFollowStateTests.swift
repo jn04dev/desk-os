@@ -73,22 +73,22 @@ struct FeedScrollFollowStateTests {
         #expect(!state.isProgrammaticScrollInFlight)
     }
 
-    @Test("Non-user upward geometry shift, programmatic scroll bounce, and .animating phase NEVER disengage")
+    @Test("Programmatic scroll bounce (guarded) and .animating phase NEVER disengage")
     func nonUserAndProgrammaticScrollNeverDisengage() {
         var state = FeedScrollFollowState()
         #expect(state.isFollowingBottom)
 
-        // 1. Idle non-user upward jitter (e.g., layout pass or non-animated scrollTo settling).
-        let idleShift = state.handleScrollMetrics(
+        // 1. Non-animated programmatic scroll settling upward by 12pt (guarded by beginProgrammaticScroll).
+        state.beginProgrammaticScroll()
+        let guardedProgrammaticShift = state.handleScrollMetrics(
             from: metrics(content: 2000, visible: 600, minY: 1400),
             to: metrics(content: 2000, visible: 600, minY: 1388),
             isUserScrollActive: false
         )
-        #expect(idleShift == .none)
+        #expect(guardedProgrammaticShift == .none)
         #expect(state.isFollowingBottom)
 
         // 2. Programmatic scroll in `.animating` phase with temporary upward bounce.
-        state.beginProgrammaticScroll()
         _ = state.handleScrollPhaseChange(from: .idle, to: .animating)
         #expect(!state.isUserScrollActive)
         let animatingBounce = state.handleScrollMetrics(
@@ -99,7 +99,7 @@ struct FeedScrollFollowStateTests {
         #expect(animatingBounce == .none)
         #expect(state.isFollowingBottom)
 
-        // 3. Deceleration following `.animating` (not user-initiated) never disengages.
+        // 3. Deceleration following `.animating` (not user-initiated) while programmatic scroll is in flight never disengages.
         _ = state.handleScrollPhaseChange(from: .animating, to: .decelerating)
         #expect(!state.isUserScrollActive)
         let postAnimDecel = state.handleScrollMetrics(
@@ -113,6 +113,49 @@ struct FeedScrollFollowStateTests {
         _ = state.handleScrollPhaseChange(from: .decelerating, to: .idle)
         #expect(!state.isProgrammaticScrollInFlight)
         #expect(state.isFollowingBottom)
+    }
+
+    @Test("macOS keyboard Page Up (.animating without programmatic guard) and idle wheel/scrollbar scrolls disengage cleanly")
+    func macNonGestureKeyboardAndWheelScrollsDisengageCleanly() {
+        // 1. Discrete mouse wheel / scrollbar click in `.idle` with zero layout shift disengages immediately.
+        var wheelState = FeedScrollFollowState()
+        let wheelEffect = wheelState.handleScrollMetrics(
+            from: metrics(content: 2400, visible: 600, minY: 1800),
+            to: metrics(content: 2400, visible: 600, minY: 1680),
+            isUserScrollActive: false
+        )
+        #expect(wheelEffect == .cancelPendingScroll)
+        #expect(!wheelState.isFollowingBottom)
+
+        // Subsequent content growth while disengaged does NOT repin back to bottom.
+        let growthAfterWheel = wheelState.handleScrollMetrics(
+            from: metrics(content: 2400, visible: 600, minY: 1680),
+            to: metrics(content: 2560, visible: 600, minY: 1680),
+            isUserScrollActive: false
+        )
+        #expect(growthAfterWheel == .none)
+        #expect(!wheelState.isFollowingBottom)
+
+        // 2. Keyboard Page Up firing `.animating` WITHOUT `beginProgrammaticScroll()` also disengages.
+        var keyState = FeedScrollFollowState()
+        _ = keyState.handleScrollPhaseChange(from: .idle, to: .animating)
+        #expect(!keyState.isProgrammaticScrollInFlight)
+        let pageUpEffect = keyState.handleScrollMetrics(
+            from: metrics(content: 2400, visible: 600, minY: 1800),
+            to: metrics(content: 2400, visible: 600, minY: 1260),
+            isUserScrollActive: false
+        )
+        #expect(pageUpEffect == .cancelPendingScroll)
+        #expect(!keyState.isFollowingBottom)
+
+        // Discrete Page Down / scrollbar drag back within 32pt re-latches cleanly.
+        let pageDownEffect = keyState.handleScrollMetrics(
+            from: metrics(content: 2400, visible: 600, minY: 1260),
+            to: metrics(content: 2400, visible: 600, minY: 1785), // dist = 15 <= 32
+            isUserScrollActive: false
+        )
+        #expect(pageDownEffect == .none)
+        #expect(keyState.isFollowingBottom)
     }
 
     @Test("150-item top eviction, status-card resize, and contentInsetBottom shift never falsely disengage and request repin when bottom drifts")

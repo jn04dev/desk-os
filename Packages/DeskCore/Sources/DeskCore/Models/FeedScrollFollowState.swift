@@ -340,11 +340,42 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         let didViewportResize = abs(new.visibleHeight - old.visibleHeight) > Self.viewportResizeEpsilon
         let didContentSizeShift = abs(new.contentHeight - old.contentHeight) > Self.scrollDeltaEpsilon
         let didInsetShift = abs(new.contentInsetBottom - old.contentInsetBottom) > Self.scrollDeltaEpsilon
+        let hasAnyLayoutShift = didViewportResize || didContentSizeShift || didInsetShift
 
-        // CRITICAL INVARIANT: Never disengage `isFollowingBottom` and never silently re-latch when
-        // the user is NOT actively scrolling (programmatic scroll, `.animating`, 150-item eviction,
-        // status-card resize, or `contentInsetBottom` shift).
+        let deltaMinY = new.visibleMinY - old.visibleMinY
+        let deltaMaxY = new.visibleMaxY - old.visibleMaxY
+        let deltaDistanceFromBottom = new.distanceFromBottom - old.distanceFromBottom
+
+        let isAboveBottom = new.distanceFromBottom > Self.bottomRubberBandTolerance
+        let movedUpward =
+            (deltaMaxY < -Self.scrollDeltaEpsilon || deltaMinY < -Self.scrollDeltaEpsilon)
+            && deltaDistanceFromBottom > Self.scrollDeltaEpsilon
+        let movedDownward =
+            (deltaMaxY > Self.scrollDeltaEpsilon || deltaMinY > Self.scrollDeltaEpsilon)
+            && deltaDistanceFromBottom < -Self.scrollDeltaEpsilon
+
+        // CRITICAL INVARIANT:
+        // - Programmatic scrolls (`isProgrammaticScrollInFlight == true`) and layout/inset/viewport
+        //   shifts while not actively dragging NEVER disengage `isFollowingBottom`.
+        // - Non-gesture macOS user scrolls (keyboard Page Up / Arrow Up / Space, scrollbar clicks,
+        //   or discrete mouse wheels that may fire in `.idle`/`.tracking`/`.animating` WITHOUT
+        //   `isProgrammaticScrollInFlight`) produce a pure upward offset move with ZERO change to
+        //   `contentHeight`, `visibleHeight`, or `contentInsetBottom` -> disengage immediately so
+        //   `.repinToBottom` never pulls the reader back down.
         guard effectiveUserScrollActive else {
+            if !isProgrammaticScrollInFlight, !hasAnyLayoutShift {
+                if isAboveBottom && movedUpward {
+                    isFollowingBottom = false
+                    pendingScrollToBottom = false
+                    return .cancelPendingScroll
+                }
+                if !isFollowingBottom && movedDownward && new.distanceFromBottom <= Self.reLatchBottomThreshold {
+                    isFollowingBottom = true
+                    hasUnreadBelow = false
+                    return .none
+                }
+            }
+
             if isFollowingBottom,
                !isProgrammaticScrollInFlight,
                scrollPhase != .animating,
@@ -360,18 +391,6 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             }
             return .none
         }
-
-        let deltaMinY = new.visibleMinY - old.visibleMinY
-        let deltaMaxY = new.visibleMaxY - old.visibleMaxY
-        let deltaDistanceFromBottom = new.distanceFromBottom - old.distanceFromBottom
-
-        let isAboveBottom = new.distanceFromBottom > Self.bottomRubberBandTolerance
-        let movedUpward =
-            (deltaMaxY < -Self.scrollDeltaEpsilon || deltaMinY < -Self.scrollDeltaEpsilon)
-            && deltaDistanceFromBottom > Self.scrollDeltaEpsilon
-        let movedDownward =
-            (deltaMaxY > Self.scrollDeltaEpsilon || deltaMinY > Self.scrollDeltaEpsilon)
-            && deltaDistanceFromBottom < -Self.scrollDeltaEpsilon
 
         let isPureLayoutShift = didViewportResize || (didContentSizeShift && abs(deltaMinY) <= Self.scrollDeltaEpsilon) || (didInsetShift && abs(deltaMinY) <= Self.scrollDeltaEpsilon)
         let isScrollingUpward = !isPureLayoutShift && isAboveBottom && movedUpward

@@ -968,6 +968,9 @@ private struct MacFeedEntriesListView: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.spaceKey == rhs.spaceKey
             && lhs.hasSpace == rhs.hasSpace
+            && lhs.spaceLabel == rhs.spaceLabel
+            && lhs.spaceIsPrivateLocal == rhs.spaceIsPrivateLocal
+            && lhs.openDecisionCount == rhs.openDecisionCount
             && lhs.feedRevision == rhs.feedRevision
             && lhs.metadataRevision == rhs.metadataRevision
             && lhs.optimisticSends == rhs.optimisticSends
@@ -2314,7 +2317,7 @@ private struct MacFeedBubbleView: View {
 }
 
 /// Cache key for styled inline Markdown `AttributedString` runs in `MacRichMarkdownView`.
-private struct MacInlineMarkdownCacheKey: Hashable, Sendable {
+struct MacInlineMarkdownCacheKey: Hashable, Sendable {
     let text: String
     let isDark: Bool
     let isQuoted: Bool

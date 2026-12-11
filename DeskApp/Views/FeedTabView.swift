@@ -169,6 +169,7 @@ struct FeedTabView: View {
                                 .padding(.vertical, 48)
                             } else {
                                 let spaceKey = currentSlice.spaceKey
+                                let rowIsPrivate = currentSlice.isPrivateLocal
                                 ForEach(entries) { entry in
                                     switch entry {
                                     case .message(let item):
@@ -180,7 +181,7 @@ struct FeedTabView: View {
                                                 handleFeedItemContextAction(
                                                     action,
                                                     spaceKey: spaceKey,
-                                                    rowSpaceIsPrivateLocal: slice.isPrivateLocal,
+                                                    rowSpaceIsPrivateLocal: rowIsPrivate,
                                                     item: item,
                                                     entryId: entry.id
                                                 )
@@ -203,7 +204,7 @@ struct FeedTabView: View {
                                                 handleActivityGroupContextAction(
                                                     action,
                                                     spaceKey: spaceKey,
-                                                    rowSpaceIsPrivateLocal: slice.isPrivateLocal,
+                                                    rowSpaceIsPrivateLocal: rowIsPrivate,
                                                     group: group
                                                 )
                                             },
@@ -211,7 +212,7 @@ struct FeedTabView: View {
                                                 handleFeedItemContextAction(
                                                     action,
                                                     spaceKey: spaceKey,
-                                                    rowSpaceIsPrivateLocal: slice.isPrivateLocal,
+                                                    rowSpaceIsPrivateLocal: rowIsPrivate,
                                                     item: step,
                                                     entryId: "step:\(step.id)"
                                                 )

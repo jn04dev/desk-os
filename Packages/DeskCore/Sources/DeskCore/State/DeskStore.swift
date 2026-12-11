@@ -107,7 +107,18 @@ public final class DeskStore {
     public private(set) var lastSnapshotGeneratedAt: Double = 0
     /// Resolved key of the active Space (mirrors `currentSpace?.spaceKey` without observing `snapshot`).
     public private(set) var effectiveSelectedSpaceKey: String?
-    public var selectedSpaceKey: String?
+    public var selectedSpaceKey: String? {
+        didSet {
+            if selectedSpaceKey != oldValue {
+                let resolved = selectedSpaceKey
+                    ?? snapshot.spaces.first(where: { $0.isAthena })?.spaceKey
+                    ?? snapshot.spaces.first?.spaceKey
+                if effectiveSelectedSpaceKey != resolved {
+                    effectiveSelectedSpaceKey = resolved
+                }
+            }
+        }
+    }
     public var selectedPaneId: String?
     public var selectedTab: SpaceTab = .feed
     public var appearance: DeskAppearance = .studioDark
@@ -2245,7 +2256,6 @@ public final class DeskStore {
                 showToast("This iPhone was revoked from Desk v2. Pair again to reconnect.", isError: true)
             }
         case .localUnlockExpired:
-            isSnapshotStreamConnected = false
             wakeAllStartupSnapshotWaiters()
             Task { [weak self] in
                 guard let self, self.localLockMode != .off else { return }
