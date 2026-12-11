@@ -1111,13 +1111,46 @@ public final class DeskAPIClient: Sendable {
 
     // MARK: - Snapshot & Feed / Decisions / Permissions / Rollover
 
-    public func snapshot() async throws -> DeskSnapshot {
-        let built = try await buildRequest(method: "GET", path: "/api/snapshot")
+    public func snapshot(activeSpaceKey: String? = nil) async throws -> DeskSnapshot {
+        var queryItems: [URLQueryItem] = []
+        if let key = activeSpaceKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            queryItems.append(URLQueryItem(name: "activeSpace", value: key))
+        }
+        let built = try await buildRequest(method: "GET", path: "/api/snapshot", queryItems: queryItems)
         let snap = try await execute(built, decode: DeskSnapshot.self)
         if case .incompatible(let version) = DeskProtocolCompatibility.evaluate(snap.schemaVersion) {
             throw DeskAPIError.incompatibleProtocol(version)
         }
         return snap
+    }
+
+    /// Fetches a single Space's full feed via `GET /api/spaces/:spaceKey/feed?limit=<limit>` (used by `lazy-feeds-v1`).
+    /// Decodes `locked: true` responses cleanly on HTTP 403/423 so private remote boundaries fail closed.
+    public func fetchSpaceFeed(spaceKey: String, limit: Int = 150) async throws -> SpaceFeedResponse {
+        let encodedSpace = encodePathSegment(spaceKey)
+        let clampedLimit = max(1, min(limit, 150))
+        let built = try await buildRequest(
+            method: "GET",
+            path: "/api/spaces/\(encodedSpace)/feed",
+            queryItems: [URLQueryItem(name: "limit", value: String(clampedLimit))],
+            requiresAuth: true,
+            allowLocalUnlockHeader: true
+        )
+        let (data, http) = try await executeRaw(built, retrySessionOn401: true)
+        if (200...299).contains(http.statusCode) {
+            do {
+                return try decoder.decode(SpaceFeedResponse.self, from: data)
+            } catch {
+                throw DeskAPIError.decodingFailed(error.localizedDescription)
+            }
+        }
+        if (http.statusCode == 403 || http.statusCode == 423),
+           let decoded = try? decoder.decode(SpaceFeedResponse.self, from: data),
+           decoded.locked == true
+        {
+            return decoded
+        }
+        throw apiError(status: http.statusCode, data: data)
     }
 
     public func sendPrompt(paneId: String, text: String, requestId: String = UUID().uuidString) async throws -> SendPromptResponse {
@@ -1924,6 +1957,10 @@ public final class DeskAPIClient: Sendable {
         if let build = Self.sanitizedHeaderValue(clientMetadata.build) {
             request.setValue(build, forHTTPHeaderField: DeskProtocolConstants.buildHeader)
         }
+        request.setValue(
+            DeskProtocolConstants.defaultCapabilitiesHeaderValue,
+            forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
+        )
     }
 
     private static func sanitizedHeaderValue(_ raw: String?) -> String? {
