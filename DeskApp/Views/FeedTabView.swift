@@ -1678,8 +1678,8 @@ private struct FeedActivityGroupRow: View, Equatable {
     let isBookmarked: Bool
     let bookmarkedStepIDs: Set<String>
     let referenceDate: Date
-    let onGroupAction: (FeedBlockContextAction) -> Void
-    let onStepAction: (FeedItem, FeedBlockContextAction) -> Void
+    let onGroupAction: @MainActor (FeedBlockContextAction) -> Void
+    let onStepAction: @MainActor (FeedItem, FeedBlockContextAction) -> Void
     @Environment(\.deskPalette) private var palette
     @State private var expanded = false
 
@@ -1822,10 +1822,11 @@ private struct FeedActivityGroupRow: View, Equatable {
     }
 }
 
+@MainActor
 @ViewBuilder
 private func feedBlockContextMenuButtons(
     isBookmarked: Bool,
-    onAction: @escaping (FeedBlockContextAction) -> Void
+    onAction: @MainActor @escaping (FeedBlockContextAction) -> Void
 ) -> some View {
     Button {
         onAction(.copyOutput)
@@ -1862,7 +1863,7 @@ private struct FeedBubbleView: View, Equatable {
     let item: FeedItem
     let isBookmarked: Bool
     let referenceDate: Date
-    let onContextAction: (FeedBlockContextAction) -> Void
+    let onContextAction: @MainActor (FeedBlockContextAction) -> Void
     @Environment(\.deskPalette) private var palette
 
     nonisolated static func == (lhs: FeedBubbleView, rhs: FeedBubbleView) -> Bool {
