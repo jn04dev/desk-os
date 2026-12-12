@@ -71,6 +71,58 @@ struct DeskAuthManagerTests {
         #expect(localSpec.accessibleAttribute == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String))
     }
 
+    @Test("Keychain store reads and migrates a legacy iOS service")
+    func keychainStoreMigratesLegacyService() throws {
+        let currentService = "dev.jn04.desk.tests.current.\(UUID().uuidString)"
+        let legacyService = "dev.jn04.desk.tests.legacy.\(UUID().uuidString)"
+        let value = Data("legacy-pairing-value".utf8)
+        let account = DeskSecretKey.bearerToken.rawValue
+
+        func query(service: String) -> [String: Any] {
+            [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+            ]
+        }
+
+        defer {
+            _ = SecItemDelete(query(service: currentService) as CFDictionary)
+            _ = SecItemDelete(query(service: legacyService) as CFDictionary)
+        }
+
+        var legacyQuery = query(service: legacyService)
+        legacyQuery[kSecValueData as String] = value
+        legacyQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = SecItemAdd(legacyQuery as CFDictionary, nil)
+        if addStatus == errSecNotAvailable || addStatus == errSecInteractionNotAllowed || addStatus == errSecMissingEntitlement {
+            return
+        }
+        #expect(addStatus == errSecSuccess)
+
+        let store = KeychainSecretStore(service: currentService, legacyService: legacyService)
+        #expect(try store.load(for: .bearerToken, biometricPrompt: nil) == value)
+
+        var currentRead: AnyObject?
+        var currentQuery = query(service: currentService)
+        currentQuery[kSecReturnData as String] = kCFBooleanTrue as Any
+        currentQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+        #expect(SecItemCopyMatching(currentQuery as CFDictionary, &currentRead) == errSecSuccess)
+        #expect(currentRead as? Data == value)
+        #expect(SecItemCopyMatching(query(service: legacyService) as CFDictionary, nil) == errSecItemNotFound)
+    }
+
+    @Test("Keychain hardware store normalizes legacy service names")
+    func keychainHardwareStoreNormalizesLegacyServiceNames() {
+        let store = KeychainHardwareKeyStore(
+            service: "com.example.desk.ios",
+            legacyService: "dev.jn04.desk.ios"
+        )
+        #expect(store.service == "com.example.desk.ios.hwkeys")
+        #expect(store.legacyService == "dev.jn04.desk.ios.hwkeys")
+    }
+
     @Test("Pairing input parses fragment URL and raw code, rejects invalid")
     func pairingInputParsesFragmentURLAndRawCode() {
         let fallback = URL(string: "https://desk.example.ts.net/")!

@@ -243,6 +243,7 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
     }
 
     public let service: String
+    public let legacyService: String?
     public let useDataProtectionKeychain: Bool
     private let sessionLock = NSLock()
     private var biometricSessionEpoch: UInt64 = 0
@@ -254,9 +255,13 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
 
     public init(
         service: String = "dev.jn04.desk.ios",
+        legacyService: String? = nil,
         useDataProtectionKeychain: Bool? = nil
     ) {
-        self.service = service.hasSuffix(".hwkeys") ? service : "\(service).hwkeys"
+        let normalizedService = service.hasSuffix(".hwkeys") ? service : "\(service).hwkeys"
+        self.service = normalizedService
+        let normalizedLegacyService = legacyService.map { $0.hasSuffix(".hwkeys") ? $0 : "\($0).hwkeys" }
+        self.legacyService = normalizedLegacyService.flatMap { $0 == normalizedService ? nil : $0 }
         #if os(macOS)
         self.useDataProtectionKeychain = useDataProtectionKeychain ?? true
         #else
@@ -600,26 +605,28 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
         }
         // Delete all hardware-key items stored under this isolated `.hwkeys` service in one sweep
         // (including active keys, pointer, and any crash-orphaned staged claim keys).
-        var sweepQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-        ]
-        if useDataProtectionKeychain {
-            sweepQuery[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue as Any
-        }
-        let status = SecItemDelete(sweepQuery as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
-            throw mapKeychainStatus(status)
+        for keychainService in [service, legacyService].compactMap({ $0 }) {
+            var sweepQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+            ]
+            if useDataProtectionKeychain {
+                sweepQuery[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue as Any
+            }
+            let status = SecItemDelete(sweepQuery as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
+                throw mapKeychainStatus(status)
+            }
         }
         // Also clear any legacy unscoped hardware-key accounts under the base service if present.
-        if service.hasSuffix(".hwkeys") {
-            let legacyService = String(service.dropLast(".hwkeys".count))
+        for keychainService in [service, legacyService].compactMap({ $0 }) where keychainService.hasSuffix(".hwkeys") {
+            let baseService = String(keychainService.dropLast(".hwkeys".count))
             for kind in DeskHardwareKeyKind.allCases {
                 for acct in [kind.rawValue, "\(kind.rawValue).pub"] {
                     var legacyQuery: [String: Any] = [
                         kSecClass as String: kSecClassGenericPassword,
-                        kSecAttrService as String: legacyService,
+                        kSecAttrService as String: baseService,
                         kSecAttrAccount as String: acct,
                         kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
                     ]
@@ -813,6 +820,10 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
     }
 
     private func baseQuery(account: String) -> [String: Any] {
+        baseQuery(account: account, service: service)
+    }
+
+    private func baseQuery(account: String, service: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -868,7 +879,34 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
         biometricPrompt: String?,
         authenticationContext: LAContext? = nil
     ) throws -> Data? {
-        var query = baseQuery(account: account)
+        guard let data = try loadItem(account: account, service: service, biometricPrompt: biometricPrompt, authenticationContext: authenticationContext) else {
+            guard let legacyService,
+                  let legacyData = try loadItem(
+                      account: account,
+                      service: legacyService,
+                      biometricPrompt: biometricPrompt,
+                      authenticationContext: authenticationContext
+                  )
+            else {
+                return nil
+            }
+            do {
+                try saveMigratedItem(legacyData, account: account, requiresBiometry: isBiometricPrivateAccount(account))
+                try deleteItem(account: account, service: legacyService)
+            } catch {
+            }
+            return legacyData
+        }
+        return data
+    }
+
+    private func loadItem(
+        account: String,
+        service: String,
+        biometricPrompt: String?,
+        authenticationContext: LAContext?
+    ) throws -> Data? {
+        var query = baseQuery(account: account, service: service)
         query[kSecReturnData as String] = kCFBooleanTrue as Any
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         if let authenticationContext {
@@ -893,8 +931,45 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
     }
 
     private func deleteItem(account: String) throws {
-        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        try deleteItem(account: account, service: service)
+        if let legacyService {
+            try deleteItem(account: account, service: legacyService)
+        }
+    }
+
+    private func deleteItem(account: String, service: String) throws {
+        let status = SecItemDelete(baseQuery(account: account, service: service) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
+            throw mapKeychainStatus(status)
+        }
+    }
+
+    private func isBiometricPrivateAccount(_ account: String) -> Bool {
+        account == DeskHardwareKeyKind.biometric.rawValue ||
+            account.hasPrefix("\(DeskHardwareKeyKind.biometric.rawValue).") && !account.hasSuffix(".pub")
+    }
+
+    private func saveMigratedItem(_ data: Data, account: String, requiresBiometry: Bool) throws {
+        try deleteItem(account: account, service: service)
+        var query = baseQuery(account: account)
+        query[kSecValueData as String] = data
+        if requiresBiometry {
+            var error: Unmanaged<CFError>?
+            guard let accessControl = SecAccessControlCreateWithFlags(
+                kCFAllocatorDefault,
+                kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                .biometryCurrentSet,
+                &error
+            ) else {
+                let code = (error?.takeRetainedValue() as Error? as NSError?)?.code ?? -1
+                throw KeychainError.accessControlFailed(Int32(code))
+            }
+            query[kSecAttrAccessControl as String] = accessControl
+        } else {
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else {
             throw mapKeychainStatus(status)
         }
     }

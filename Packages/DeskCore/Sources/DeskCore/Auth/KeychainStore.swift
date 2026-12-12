@@ -82,9 +82,11 @@ public struct KeychainQuerySpec: Equatable, Sendable {
 /// Production Apple Keychain store with Face-ID-bound Secure Enclave access control for `localUnlockSecret`.
 public final class KeychainSecretStore: DeskSecretStore, @unchecked Sendable {
     public let service: String
+    public let legacyService: String?
 
-    public init(service: String = "dev.jn04.desk.ios") {
+    public init(service: String = "dev.jn04.desk.ios", legacyService: String? = nil) {
         self.service = service
+        self.legacyService = legacyService.flatMap { $0 == service ? nil : $0 }
     }
 
     public func querySpec(for key: DeskSecretKey) -> KeychainQuerySpec {
@@ -92,6 +94,10 @@ public final class KeychainSecretStore: DeskSecretStore, @unchecked Sendable {
     }
 
     public func save(_ data: Data, for key: DeskSecretKey) throws {
+        try save(data, for: key, service: service)
+    }
+
+    private func save(_ data: Data, for key: DeskSecretKey, service: String) throws {
         if !key.requiresBiometry {
             // Update in place atomically when the item already exists so crashes never leave a deleted gap.
             let matchQuery: [String: Any] = [
@@ -113,7 +119,7 @@ public final class KeychainSecretStore: DeskSecretStore, @unchecked Sendable {
             }
         } else {
             // Biometric items are recreated cleanly so `.biometryCurrentSet` ACL cannot linger stale.
-            try? delete(for: key)
+            try? delete(for: key, service: service)
         }
 
         var query: [String: Any] = [
@@ -147,6 +153,21 @@ public final class KeychainSecretStore: DeskSecretStore, @unchecked Sendable {
     }
 
     public func load(for key: DeskSecretKey, biometricPrompt: String?) throws -> Data? {
+        guard let data = try loadData(for: key, service: service, biometricPrompt: biometricPrompt) else {
+            guard let legacyService, let legacyData = try loadData(for: key, service: legacyService, biometricPrompt: biometricPrompt) else {
+                return nil
+            }
+            do {
+                try save(legacyData, for: key, service: service)
+                try delete(for: key, service: legacyService)
+            } catch {
+            }
+            return legacyData
+        }
+        return data
+    }
+
+    private func loadData(for key: DeskSecretKey, service: String, biometricPrompt: String?) throws -> Data? {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -177,6 +198,13 @@ public final class KeychainSecretStore: DeskSecretStore, @unchecked Sendable {
     }
 
     public func delete(for key: DeskSecretKey) throws {
+        try delete(for: key, service: service)
+        if let legacyService {
+            try delete(for: key, service: legacyService)
+        }
+    }
+
+    private func delete(for key: DeskSecretKey, service: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
