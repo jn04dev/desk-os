@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Studio Dark (default) and Warm Light visual tokens for Desk iOS.
 /// Follows concentric border radii, subtle structural hairlines, and crisp SF Pro + SF Mono typography.
-public struct DeskPalette: Sendable {
+public struct DeskPalette: Sendable, Equatable {
     public let isDark: Bool
     public let canvas: Color
     public let surface: Color

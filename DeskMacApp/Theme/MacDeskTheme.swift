@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Studio Dark (default) and Warm Light visual tokens for Desk on macOS.
 /// Keeps visual parity with Desk iOS while honoring macOS desktop ergonomics and pointer feedback.
-public struct DeskPalette: Sendable {
+public struct DeskPalette: Sendable, Equatable {
     public let isDark: Bool
     public let canvas: Color
     public let sidebarBG: Color

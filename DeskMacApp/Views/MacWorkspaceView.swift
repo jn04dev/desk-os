@@ -2,6 +2,11 @@ import AppKit
 import DeskCore
 import SwiftUI
 
+@MainActor
+private final class MacWorkspaceActionCache {
+    var openURLAction: OpenURLAction?
+}
+
 struct MacWorkspaceView: View {
     @Bindable var store: DeskStore
     @Bindable var router: DeskMacRouter
@@ -12,6 +17,28 @@ struct MacWorkspaceView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var filePreviewSplitFraction: CGFloat = 0.5
     @State private var isFilePreviewFullWidth = false
+    @State private var actionCache = MacWorkspaceActionCache()
+
+    private func resolvedFeedOpenURLAction() -> OpenURLAction {
+        if let existing = actionCache.openURLAction {
+            return existing
+        }
+        let deskStore = store
+        let action = OpenURLAction { url in
+            let result = deskStore.openFileLink(url)
+            switch result {
+            case .openFilePreview:
+                return .handled
+            case .openExternalInBrowser(let extURL):
+                NSWorkspace.shared.open(extURL)
+                return .handled
+            case .unsupported:
+                return .discarded
+            }
+        }
+        actionCache.openURLAction = action
+        return action
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -19,16 +46,18 @@ struct MacWorkspaceView: View {
                 .navigationSplitViewColumnWidth(min: 215, ideal: 245, max: 310)
         } detail: {
             VStack(spacing: 0) {
-                operationsTopHeaderBar
+                MacOperationsTopHeaderBar(
+                    store: store,
+                    router: router,
+                    updater: updater,
+                    isViewingSpace: isViewingSpace
+                )
 
                 splitAwareDetailContainer
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Compact active-call bar ONLY while a call is live (or takeover/confirm is pending).
-                // Zero idle voice banner!
-                if store.voice.isOpen || store.voice.busyTakeoverPending || store.voice.pendingConfirm != nil {
-                    MacActiveVoiceBar(store: store)
-                }
+                // Compact active-call bar isolated from MacWorkspaceView.body
+                MacActiveVoiceBarHost(store: store)
             }
             .background(palette.canvas)
             .onChange(of: store.activeFilePreviewRequest == nil) { _, isClosed in
@@ -207,8 +236,175 @@ struct MacWorkspaceView: View {
         return isViewingSpace && store.selectedTab == .feed && !isFilePreviewCoveringFeed
     }
 
-    /// Lean 4-destination top navigation bar (`Spaces`, `Queue`, `Roadmap`, `Fleet Summary`).
-    private var operationsTopHeaderBar: some View {
+    @ViewBuilder
+    private var detailContent: some View {
+        ZStack {
+            // Keep spaceWorkspaceColumn (and its MacFeedView) mounted across Queue / Roadmap / Fleet switches
+            // so Feed scroll position and unsent drafts are preserved seamlessly.
+            spaceWorkspaceColumn
+                .opacity(isViewingSpace ? 1 : 0)
+                .allowsHitTesting(isViewingSpace)
+                .disabled(!isViewingSpace)
+                .accessibilityHidden(!isViewingSpace)
+                .zIndex(isViewingSpace ? 1 : 0)
+
+            switch router.destination {
+            case .queue:
+                MacDecisionsView(store: store, router: router)
+                    .zIndex(2)
+            case .roadmap:
+                MacRoadmapView(store: store, router: router)
+                    .zIndex(2)
+            case .fleet:
+                MacTelemetryView(store: store, router: router)
+                    .zIndex(2)
+            case .space, .none:
+                EmptyView()
+            }
+        }
+    }
+
+    private var spaceWorkspaceColumn: some View {
+        VStack(spacing: 0) {
+            MacSpaceTopBar(
+                store: store,
+                router: router,
+                isViewingSpace: isViewingSpace
+            )
+
+            MacCrossSpaceBlockerBanner(store: store, router: router)
+
+            MacRolloverBannerView(store: store)
+
+            if let err = store.connectionError, !store.isConnected {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.waiting)
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Retry") {
+                        Task { await store.refreshNow() }
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(palette.waiting.opacity(0.10))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                }
+            }
+
+            // Keep MacFeedView mounted across Feed <-> Terminal <-> Files and top-nav switches so
+            // ScrollView scroll offset stays intact; when `isActive == false`, MacFeedView freezes its
+            // render state and unsubscribes from `SpaceFeedSlice` / `DeskStore` so hidden CPU is 0%
+            // (composer drafts remain persisted in `store.composerDrafts`).
+            // Keep MacTerminalView conditional so its WebSocket disconnects cleanly when inactive.
+            ZStack {
+                MacFeedView(
+                    store: store,
+                    router: router,
+                    isActive: isFeedActive
+                )
+                .equatable()
+                .environment(\.openURL, resolvedFeedOpenURLAction())
+                .opacity(store.selectedTab == .feed ? 1 : 0)
+                .allowsHitTesting(isFeedActive)
+                .disabled(!isFeedActive)
+                .accessibilityHidden(!isFeedActive)
+                .zIndex(store.selectedTab == .feed ? 1 : 0)
+
+                if isViewingSpace && store.selectedTab == .terminal {
+                    MacTerminalHostView(store: store)
+                        .zIndex(2)
+                }
+
+                if isViewingSpace && store.selectedTab == .files {
+                    MacFilesView(store: store, selectedArtifactId: $router.selectedArtifactId)
+                        .zIndex(2)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// Isolated active-call bar host so voice session state ticks never invalidate `MacWorkspaceView.body`.
+private struct MacActiveVoiceBarHost: View {
+    let store: DeskStore
+
+    var body: some View {
+        if store.voice.isOpen || store.voice.busyTakeoverPending || store.voice.pendingConfirm != nil {
+            MacActiveVoiceBar(store: store)
+        }
+    }
+}
+
+/// Isolated rollover status banner so `MacWorkspaceView.body` never observes `store.currentSpace`.
+private struct MacRolloverBannerView: View {
+    let store: DeskStore
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        if store.isRollingOver {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Rolling over \(store.rollingOverSpaceLabel ?? store.currentFeedSlice?.label ?? "Lead")...")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Spacer()
+                Text("Starting fresh lead session")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            .background(palette.accent.opacity(0.11))
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(palette.accent.opacity(0.28)).frame(height: 1)
+            }
+        }
+    }
+}
+
+/// Isolated terminal host reading fine-grained `SpaceFeedSlice` + `selectedPaneId` instead of `store.snapshot`.
+private struct MacTerminalHostView: View {
+    let store: DeskStore
+
+    var body: some View {
+        let slice = store.currentFeedSlice
+        let resolvedPaneId: String? = {
+            if let selected = store.selectedPaneId, slice?.paneTitlesById[selected] != nil {
+                return selected
+            }
+            return slice?.activePaneId
+        }()
+        let resolvedTitle = resolvedPaneId.flatMap { slice?.paneTitlesById[$0] } ?? ""
+        MacTerminalView(
+            store: store,
+            paneId: resolvedPaneId,
+            paneTitle: resolvedTitle
+        )
+    }
+}
+
+/// Isolated 4-destination top navigation bar (`Spaces`, `Queue`, `Roadmap`, `Fleet Summary`)
+/// so `store.snapshot` reads here never invalidate `MacWorkspaceView` or `MacFeedView`.
+private struct MacOperationsTopHeaderBar: View {
+    let store: DeskStore
+    @Bindable var router: DeskMacRouter
+    @Bindable var updater: MacUpdateManager
+    let isViewingSpace: Bool
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
         let queueBadgeCount = store.unifiedQueueBadgeCount
         let hasPermissionBlocker = !store.visiblePermissions.isEmpty
         let hasApprovalOrDecision = store.unifiedQueueNeedsApprovalCount > 0
@@ -221,7 +417,7 @@ struct MacWorkspaceView: View {
         let waitingSpaces = store.waitingSpaces
         let fleetTone = FleetDashboardFormatter.healthStrip(snapshot: store.snapshot).overallTone
 
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             HStack(spacing: 2) {
                 // 1. Active Space / Spaces
                 Button {
@@ -350,13 +546,13 @@ struct MacWorkspaceView: View {
                     router.showBookmarks = true
                 } label: {
                     ZStack(alignment: .topTrailing) {
-                        Image(systemName: store.visibleBookmarks.isEmpty ? "bookmark" : "bookmark.fill")
+                        Image(systemName: store.hasVisibleBookmarks ? "bookmark.fill" : "bookmark")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(store.visibleBookmarks.isEmpty ? palette.inkSecondary : palette.accent)
+                            .foregroundStyle(store.hasVisibleBookmarks ? palette.accent : palette.inkSecondary)
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
 
-                        if !store.visibleBookmarks.isEmpty {
+                        if store.hasVisibleBookmarks {
                             Circle()
                                 .fill(palette.accent)
                                 .frame(width: 5, height: 5)
@@ -428,119 +624,73 @@ struct MacWorkspaceView: View {
     }
 
     @ViewBuilder
-    private var detailContent: some View {
-        ZStack {
-            // Keep spaceWorkspaceColumn (and its MacFeedView) mounted across Queue / Roadmap / Fleet switches
-            // so Feed scroll position and unsent drafts are preserved seamlessly.
-            spaceWorkspaceColumn
-                .opacity(isViewingSpace ? 1 : 0)
-                .allowsHitTesting(isViewingSpace)
-                .disabled(!isViewingSpace)
-                .accessibilityHidden(!isViewingSpace)
-                .zIndex(isViewingSpace ? 1 : 0)
-
-            switch router.destination {
-            case .queue:
-                MacDecisionsView(store: store, router: router)
-                    .zIndex(2)
-            case .roadmap:
-                MacRoadmapView(store: store, router: router)
-                    .zIndex(2)
-            case .fleet:
-                MacTelemetryView(store: store, router: router)
-                    .zIndex(2)
-            case .space, .none:
-                EmptyView()
-            }
-        }
-    }
-
-    private var spaceWorkspaceColumn: some View {
-        VStack(spacing: 0) {
-            spaceTopBar
-
-            if !store.crossSpaceBlockers.isEmpty {
-                MacCrossSpaceBlockerBanner(store: store, router: router)
-            }
-
-            if store.isRollingOver {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Rolling over \(store.rollingOverSpaceLabel ?? store.currentSpace?.label ?? "Lead")...")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.inkPrimary)
-                    Spacer()
-                    Text("Starting fresh lead session")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.inkSecondary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                .background(palette.accent.opacity(0.11))
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(palette.accent.opacity(0.28)).frame(height: 1)
-                }
-            }
-
-            if let err = store.connectionError, !store.isConnected {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.waiting)
-                    Text(err)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.inkSecondary)
+    private var updateToolbarPill: some View {
+        Button {
+            updater.openUpdateSheet()
+        } label: {
+            HStack(spacing: 5) {
+                switch updater.state {
+                case .available(let release):
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Update \(release.displayVersion)")
+                        .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
-                    Spacer()
-                    Button("Retry") {
-                        Task { await store.refreshNow() }
-                    }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.accent)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(palette.waiting.opacity(0.10))
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(palette.hairline).frame(height: 1)
-                }
-            }
-
-            // Keep MacFeedView mounted across Feed <-> Terminal <-> Files and top-nav switches so
-            // ScrollView scroll offset stays intact; when `isActive == false`, MacFeedView freezes its
-            // render state and unsubscribes from `SpaceFeedSlice` / `DeskStore` so hidden CPU is 0%
-            // (composer drafts remain persisted in `store.composerDrafts`).
-            // Keep MacTerminalView conditional so its WebSocket disconnects cleanly when inactive.
-            ZStack {
-                MacFeedView(
-                    store: store,
-                    isActive: isFeedActive,
-                    onOpenArtifact: { router.openArtifact($0, store: store) },
-                    onOpenDecisions: { router.destination = .queue }
-                )
-                .opacity(store.selectedTab == .feed ? 1 : 0)
-                .allowsHitTesting(isFeedActive)
-                .disabled(!isFeedActive)
-                .accessibilityHidden(!isFeedActive)
-                .zIndex(store.selectedTab == .feed ? 1 : 0)
-
-                if isViewingSpace && store.selectedTab == .terminal {
-                    MacTerminalView(store: store)
-                        .zIndex(2)
-                }
-
-                if isViewingSpace && store.selectedTab == .files {
-                    MacFilesView(store: store, selectedArtifactId: $router.selectedArtifactId)
-                        .zIndex(2)
+                case .downloading(_, let progress):
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Updating \(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                case .verifying:
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Verifying...")
+                        .font(.system(size: 11.5, weight: .medium))
+                case .installing:
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Relaunching...")
+                        .font(.system(size: 11.5, weight: .medium))
+                case .failed:
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Update Failed")
+                        .font(.system(size: 11.5, weight: .medium))
+                case .idle, .checking, .upToDate:
+                    EmptyView()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(isFailedUpdateState ? palette.blocked : palette.accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                (isFailedUpdateState ? palette.blocked : palette.accent).opacity(0.14),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder((isFailedUpdateState ? palette.blocked : palette.accent).opacity(0.32), lineWidth: 1)
+            )
         }
+        .buttonStyle(MacScalePressButtonStyle())
+        .help("Review and install Desk macOS update")
     }
 
-    private var spaceTopBar: some View {
+    private var isFailedUpdateState: Bool {
+        if case .failed = updater.state { return true }
+        return false
+    }
+}
+
+/// Isolated Space top header bar so `store.currentSpace` / `store.currentPane` reads never
+/// invalidate `MacWorkspaceView` or `MacFeedView`.
+private struct MacSpaceTopBar: View {
+    let store: DeskStore
+    @Bindable var router: DeskMacRouter
+    let isViewingSpace: Bool
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
         HStack(spacing: 8) {
             // Left: Space title + status dot + folded inline Model/Effort/Context % pill
             if let space = store.currentSpace {
@@ -818,64 +968,6 @@ struct MacWorkspaceView: View {
                 .help("Active offloaded job: \(offload)")
             }
         }
-    }
-
-    @ViewBuilder
-    private var updateToolbarPill: some View {
-        Button {
-            updater.openUpdateSheet()
-        } label: {
-            HStack(spacing: 5) {
-                switch updater.state {
-                case .available(let release):
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text("Update \(release.displayVersion)")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                case .downloading(_, let progress):
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("Updating \(Int((progress * 100).rounded()))%")
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                case .verifying:
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("Verifying...")
-                        .font(.system(size: 11.5, weight: .medium))
-                case .installing:
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("Relaunching...")
-                        .font(.system(size: 11.5, weight: .medium))
-                case .failed:
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Update Failed")
-                        .font(.system(size: 11.5, weight: .medium))
-                case .idle, .checking, .upToDate:
-                    EmptyView()
-                }
-            }
-            .foregroundStyle(isFailedUpdateState ? palette.blocked : palette.accent)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                (isFailedUpdateState ? palette.blocked : palette.accent).opacity(0.14),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder((isFailedUpdateState ? palette.blocked : palette.accent).opacity(0.32), lineWidth: 1)
-            )
-        }
-        .buttonStyle(MacScalePressButtonStyle())
-        .help("Review and install Desk macOS update")
-    }
-
-    private var isFailedUpdateState: Bool {
-        if case .failed = updater.state { return true }
-        return false
     }
 }
 

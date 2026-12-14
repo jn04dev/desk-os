@@ -2,6 +2,45 @@ import DeskCore
 import SwiftUI
 import UIKit
 
+@MainActor
+private final class FeedTabRuntimeCache {
+    var isActive: Bool = false
+    var openURLAction: OpenURLAction?
+}
+
+/// Isolated "Jump to latest" pill observing only `scrollController.shouldShowJumpToLatestPill`
+/// so scroll state transitions never invalidate `FeedTabView.body`.
+private struct FeedJumpToLatestPill: View {
+    let scrollController: FeedScrollController
+    let onJump: () -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        Group {
+            if scrollController.shouldShowJumpToLatestPill {
+                Button(action: onJump) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Jump to latest")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.inkPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(palette.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                    .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
+                }
+                .buttonStyle(ScalePressButtonStyle())
+                .padding(.bottom, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: scrollController.shouldShowJumpToLatestPill)
+    }
+}
+
 struct FeedTabView: View {
     @Bindable var store: DeskStore
     let isActive: Bool
@@ -12,10 +51,8 @@ struct FeedTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isSending: Bool = false
-    @State private var scrollFollow = FeedScrollFollowState()
-    @State private var scrollPosition = ScrollPosition(edge: .bottom)
-    @State private var scrollTask: Task<Void, Never>?
-    @State private var scrollTaskGeneration: UInt64 = 0
+    @State private var scrollController = FeedScrollController()
+    @State private var runtimeCache = FeedTabRuntimeCache()
     @State private var lastObservedSpaceKey: String?
     @State private var bookmarkedEntryIDs: Set<String> = []
     @State private var sendToSpacePayload: SendToSpacePayload?
@@ -23,7 +60,30 @@ struct FeedTabView: View {
     @State private var shareMarkdownItem: FeedMarkdownShareItem?
     @FocusState private var composerFocused: Bool
 
+    private static let bottomAnchorID = "feed-bottom-anchor"
     private static let liveStatusCardID = "feed-live-status-card"
+
+    private func resolvedOpenURLAction() -> OpenURLAction {
+        runtimeCache.isActive = isActive
+        if let existing = runtimeCache.openURLAction {
+            return existing
+        }
+        let deskStore = store
+        let action = OpenURLAction { url in
+            let result = deskStore.openFileLink(url)
+            switch result {
+            case .openFilePreview:
+                DeskHaptics.light()
+                return .handled
+            case .openExternalInBrowser(let extURL):
+                return .systemAction(extURL)
+            case .unsupported:
+                return .discarded
+            }
+        }
+        runtimeCache.openURLAction = action
+        return action
+    }
 
     private var slice: SpaceFeedSlice? { store.currentFeedSlice }
     private var activeSpaceKey: String { slice?.spaceKey ?? FeedDraftStore.fallbackSpaceKey }
@@ -39,6 +99,7 @@ struct FeedTabView: View {
     }
 
     var body: some View {
+        let cachedOpenURL = resolvedOpenURLAction()
         let currentSlice = slice
         let entries = currentSlice?.groupedEntries ?? []
         let optimisticSends = currentSlice?.optimisticSends ?? []
@@ -71,15 +132,12 @@ struct FeedTabView: View {
         )
 
         VStack(spacing: 0) {
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    // Bounded feed (<=150 items from desk-v2): plain VStack guarantees exact measured
-                    // heights with zero LazyVStack viewport-culling blank-outs or height-estimation
-                    // scroll jumps under ScrollPosition(edge: .bottom) and variable-height Markdown.
-                    // SpaceFeedSlice diffing, .equatable() rows, lazy context menus, and LRU Markdown
-                    // caches keep body evaluation and redraws O(changed rows).
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let currentSlice {
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottom) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            VStack(alignment: .leading, spacing: 10) {
+                            if let currentSlice {
                             // Open decision alert banner for this Space (blocked-pane prompts are pinned above the feed)
                             if currentSlice.openDecisionCount > 0 {
                                 Button {
@@ -252,20 +310,24 @@ struct FeedTabView: View {
                             }
                         }
                     )
-                }
+
+                        if currentSlice != nil {
+                            // Placed outside vertical padding so scrollTo(.bottom) reaches true bottom (0pt gap).
+                            Color.clear
+                                .frame(height: 1)
+                                .id(Self.bottomAnchorID)
+                        }
+                        }
+                    }
                 .scrollDismissesKeyboard(.interactively)
-                .scrollPosition($scrollPosition)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(scrollFollow.isFollowingBottom ? .bottom : .top, for: .sizeChanges)
                 .id(activeSpaceKey)
                 .onScrollPhaseChange { oldPhase, newPhase in
-                    let effect = scrollFollow.handleScrollPhaseChange(
+                    guard runtimeCache.isActive else { return }
+                    _ = scrollController.handleScrollPhaseChange(
                         from: Self.mapScrollPhase(oldPhase),
                         to: Self.mapScrollPhase(newPhase)
                     )
-                    if effect == .cancelPendingScroll {
-                        cancelPendingScrollTask()
-                    }
                 }
                 .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
                     FeedScrollMetrics(
@@ -274,48 +336,34 @@ struct FeedTabView: View {
                         visibleMinY: Double(geo.visibleRect.minY),
                         visibleMaxY: Double(geo.visibleRect.maxY),
                         contentInsetBottom: Double(geo.contentInsets.bottom)
-                    )
+                    ).quantized()
                 } action: { oldMetrics, newMetrics in
-                    let effect = scrollFollow.handleScrollMetrics(
+                    guard runtimeCache.isActive else { return }
+                    let effect = scrollController.handleScrollMetrics(
                         from: oldMetrics,
                         to: newMetrics
                     )
-                    switch effect {
-                    case .none:
-                        break
-                    case .cancelPendingScroll:
-                        cancelPendingScrollTask()
-                    case .repinToBottom:
-                        scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                    if effect == .repinToBottom {
+                        scheduleScrollToBottom(
+                            proxy: proxy,
+                            animated: false,
+                            isExplicitUserAction: false
+                        )
                     }
                 }
                 .refreshable {
                     await store.refreshNow()
                 }
 
-                // Minimalist floating jump pill only when scrolled up AND new items arrived below
-                if scrollFollow.shouldShowJumpToLatestPill {
-                    Button {
-                        DeskHaptics.light()
-                        scrollFollow.jumpToLatest()
-                        scheduleScrollToBottom(animated: true, isExplicitUserAction: true)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("Jump to latest")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundStyle(palette.inkPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(palette.surfaceElevated, in: Capsule())
-                        .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
-                        .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
-                    }
-                    .buttonStyle(ScalePressButtonStyle())
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                // Isolated minimalist floating jump pill only when scrolled up AND new items arrived below
+                FeedJumpToLatestPill(scrollController: scrollController) {
+                    DeskHaptics.light()
+                    scrollController.jumpToLatest()
+                    scheduleScrollToBottom(
+                        proxy: proxy,
+                        animated: true,
+                        isExplicitUserAction: true
+                    )
                 }
             }
             .background {
@@ -325,41 +373,40 @@ struct FeedTabView: View {
                     bookmarkedEntryIDs: $bookmarkedEntryIDs
                 )
             }
-            .animation(.easeOut(duration: 0.18), value: scrollFollow.shouldShowJumpToLatestPill)
             .onAppear {
+                runtimeCache.isActive = isActive
                 lastObservedSpaceKey = activeSpaceKey
                 if isActive {
                     store.markSpaceFeedViewed(currentSlice?.space)
                 }
             }
             .onDisappear {
-                cancelPendingScrollTask()
+                scrollController.cancelPendingScroll()
             }
             .onChange(of: scenePhase) { _, newPhase in
-                guard newPhase == .active, isActive else { return }
-                let effect = scrollFollow.handleBecameActive()
+                guard newPhase == .active, runtimeCache.isActive else { return }
+                let effect = scrollController.handleBecameActive()
                 if effect == .repinToBottomWithoutAnimation {
-                    scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                    scheduleScrollToBottom(proxy: proxy, animated: false, isExplicitUserAction: false)
                 }
             }
             .onChange(of: isActive) { _, active in
+                runtimeCache.isActive = active
                 if !active {
                     composerFocused = false
-                    cancelPendingScrollTask()
+                    scrollController.cancelPendingScroll()
                 } else {
                     store.markSpaceFeedViewed(currentSlice?.space)
-                    let effect = scrollFollow.handleBecameActive()
+                    let effect = scrollController.handleBecameActive()
                     if effect == .repinToBottomWithoutAnimation {
-                        scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                        scheduleScrollToBottom(proxy: proxy, animated: false, isExplicitUserAction: false)
                     }
                 }
             }
             .onChange(of: activeSpaceKey) { _, newKey in
                 guard newKey != lastObservedSpaceKey else { return }
                 lastObservedSpaceKey = newKey
-                cancelPendingScrollTask()
-                scrollFollow.resetForContextChange()
-                scrollPosition = ScrollPosition(edge: .bottom)
+                scrollController.resetForContextChange()
                 if isActive {
                     store.markSpaceFeedViewed(currentSlice?.space)
                 }
@@ -371,22 +418,29 @@ struct FeedTabView: View {
             }
             .onChange(of: tailSignature) { oldSig, newSig in
                 guard activeSpaceKey == lastObservedSpaceKey else { return }
-                let effect = scrollFollow.handleTailChange(
+                let effect = scrollController.handleTailChange(
                     from: oldSig,
                     to: newSig,
                     hasVisibleContent: !entries.isEmpty
                 )
+                guard runtimeCache.isActive else { return }
                 switch effect {
                 case .none:
                     break
                 case .scrollToBottom(let isExplicitUserAction):
                     scheduleScrollToBottom(
+                        proxy: proxy,
                         animated: isExplicitUserAction,
                         isExplicitUserAction: isExplicitUserAction
                     )
                 case .repinToBottomWithoutAnimation:
-                    scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                    scheduleScrollToBottom(
+                        proxy: proxy,
+                        animated: false,
+                        isExplicitUserAction: false
+                    )
                 }
+            }
             }
 
             // Queued prompt chips above composer when prompts are queued
@@ -429,18 +483,7 @@ struct FeedTabView: View {
             ActivityShareSheet(activityItems: [item.fileURL])
                 .presentationDetents([.medium, .large])
         }
-        .environment(\.openURL, OpenURLAction { url in
-            let action = store.openFileLink(url)
-            switch action {
-            case .openFilePreview:
-                DeskHaptics.light()
-                return .handled
-            case .openExternalInBrowser(let extURL):
-                return .systemAction(extURL)
-            case .unsupported:
-                return .discarded
-            }
-        })
+        .environment(\.openURL, cachedOpenURL)
     }
 
     private static func mapScrollPhase(_ phase: ScrollPhase) -> FeedScrollPhase {
@@ -453,49 +496,31 @@ struct FeedTabView: View {
         }
     }
 
-    private func cancelPendingScrollTask() {
-        scrollTaskGeneration &+= 1
-        scrollTask?.cancel()
-        scrollTask = nil
-        scrollFollow.endProgrammaticScroll()
-    }
-
     private func scheduleScrollToBottom(
+        proxy: ScrollViewProxy,
         animated: Bool,
         isExplicitUserAction: Bool
     ) {
-        cancelPendingScrollTask()
-        let myGen = scrollTaskGeneration
-        scrollFollow.beginProgrammaticScroll()
-        scrollTask = Task { @MainActor in
-            defer {
-                if scrollTaskGeneration == myGen {
-                    scrollFollow.endProgrammaticScroll()
-                    scrollTask = nil
+        let cache = runtimeCache
+        scrollController.scheduleScrollToBottom(
+            animated: animated,
+            isExplicitUserAction: isExplicitUserAction,
+            reduceMotion: reduceMotion,
+            isActive: { cache.isActive },
+            performScroll: { shouldAnimate in
+                if shouldAnimate {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
+                } else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
                 }
             }
-            // Wait one layout pass so composer height collapse, wake inset changes, or new bubble
-            // layout settle before pinning cleanly to the true ScrollView bottom edge.
-            await Task.yield()
-            guard !Task.isCancelled, scrollTaskGeneration == myGen else { return }
-            guard scrollFollow.isFollowingBottom else { return }
-            if !isExplicitUserAction && scrollFollow.isUserScrollActive { return }
-
-            let shouldAnimate = animated && isExplicitUserAction && !reduceMotion
-            if shouldAnimate {
-                withAnimation(.easeOut(duration: 0.22)) {
-                    scrollPosition.scrollTo(edge: .bottom)
-                }
-                try? await Task.sleep(for: .milliseconds(260))
-            } else {
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollPosition.scrollTo(edge: .bottom)
-                }
-                await Task.yield()
-            }
-        }
+        )
     }
 
     private func composerBar(slice: SpaceFeedSlice?, isBusyTarget: Bool) -> some View {
@@ -871,14 +896,14 @@ struct FeedTabView: View {
         guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
-        scrollFollow.userSubmittedPrompt()
+        scrollController.userSubmittedPrompt()
         DeskHaptics.light()
 
         isSending = true
         defer { isSending = false }
         let ok = await store.sendPrompt(text: rawText)
         if !ok {
-            scrollFollow.clearPendingScrollIfUnused()
+            scrollController.clearPendingScrollIfUnused()
             DeskHaptics.warning()
             store.restoreFailedComposerDraft(rawText, for: targetKey)
         }
@@ -893,19 +918,15 @@ struct FeedTabView: View {
     }
 }
 
-/// Isolates `store.visibleBookmarks` observation from `FeedTabView.body` so snapshot changes in
-/// unrelated Spaces never invalidate the active Space's feed rows.
+/// Isolates bookmark observation strictly to `store.bookmarksRevision` so snapshot changes never
+/// invalidate the active Space's feed rows.
 private struct FeedBookmarkObserver: View {
     let store: DeskStore
     let spaceKey: String
     @Binding var bookmarkedEntryIDs: Set<String>
 
     var body: some View {
-        let currentIDs = Set(
-            store.visibleBookmarks
-                .filter { $0.spaceKey == spaceKey }
-                .map(\.entryId)
-        )
+        let currentIDs = store.bookmarkedEntryIDs(for: spaceKey)
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)

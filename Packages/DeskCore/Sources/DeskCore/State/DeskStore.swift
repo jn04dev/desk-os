@@ -60,6 +60,7 @@ public final class DeskStore {
     public private(set) var connectionError: String?
 
     public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
+    public static let defaultLazyFeedRestFallbackDelay: TimeInterval = 0.4
 
     // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
     public private(set) var localLockMode: LocalLockMode = .off
@@ -82,11 +83,15 @@ public final class DeskStore {
     @ObservationIgnored private var pendingSelectSpaceKey: String?
     @ObservationIgnored private var startupSnapshotWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored private var feedSlicesBySpace: [String: SpaceFeedSlice] = [:]
-    private var backgroundedSinceLocalUnlock: Bool = false
-    private var isAwaitingLocalUnlockGrant: Bool = false
-    private var isTerminating: Bool = false
-    private var isRevokingForLifecycle: Bool = false
-    private var unlockCompletionWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var protocolSnapshot: DeskSnapshot = .empty
+    @ObservationIgnored private var hydratedFeedLRU: SpaceFeedLRUCache
+    @ObservationIgnored private var lazyFeedFallbackTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedPrivateSpaceKeys: Set<String> = []
+    @ObservationIgnored private var backgroundedSinceLocalUnlock: Bool = false
+    @ObservationIgnored private var isAwaitingLocalUnlockGrant: Bool = false
+    @ObservationIgnored private var isTerminating: Bool = false
+    @ObservationIgnored private var isRevokingForLifecycle: Bool = false
+    @ObservationIgnored private var unlockCompletionWaiters: [CheckedContinuation<Void, Never>] = []
 
     // Local Device Pairing & Management (local loopback Mac sessions only)
     public private(set) var pairedDevices: [PairedDeviceSummary] = []
@@ -96,10 +101,17 @@ public final class DeskStore {
     public private(set) var isGeneratingPairingCode: Bool = false
     public private(set) var forgettingDeviceId: String?
     public private(set) var pairedDevicesError: String?
-    private var pairedDevicesGeneration: UInt64 = 0
+    @ObservationIgnored private var pairedDevicesGeneration: UInt64 = 0
 
     // Live state
     public private(set) var snapshot: DeskSnapshot = .empty
+    /// Ordered list of active Space keys (mutated strictly when Space membership or order changes so
+    /// root/router observers never subscribe to full `snapshot` updates).
+    public private(set) var spaceKeys: [String] = []
+    /// Monotonically incremented only when bookmark membership or local-bookmark visibility changes.
+    public private(set) var bookmarksRevision: UInt64 = 0
+    /// Lightweight boolean mirroring `!visibleBookmarks.isEmpty` without observing `snapshot`.
+    public private(set) var hasVisibleBookmarks: Bool = false
     /// Live fleet telemetry including volatile per-tick fields (`techStats.serverUptimeS`, `serverRssMb`, `ageS`).
     /// Separated from `snapshot` so non-telemetry views do not re-render on idle 2.5 s heartbeats.
     public private(set) var telemetrySnapshot: FleetTelemetry = .empty
@@ -122,7 +134,7 @@ public final class DeskStore {
     public var selectedPaneId: String?
     public var selectedTab: SpaceTab = .feed
     public var appearance: DeskAppearance = .studioDark
-    private var inFlightFeedHydrations: Set<String> = []
+    @ObservationIgnored private var inFlightFeedHydrations: Set<String> = []
 
     // Feature settings (persisted per device in UserDefaults)
     public private(set) var showSpacePreviewAndBranch: Bool = true
@@ -164,8 +176,8 @@ public final class DeskStore {
     public private(set) var stagingAction: LinearStagingAction?
     public private(set) var stagingError: String?
     public private(set) var stagingErrorIssueId: String?
-    private var roadmapGeneration: UInt64 = 0
-    private var stagingSessionGeneration: UInt64 = 0
+    @ObservationIgnored private var roadmapGeneration: UInt64 = 0
+    @ObservationIgnored private var stagingSessionGeneration: UInt64 = 0
 
     // Owner-Only Speaker Gate & Voice Enrollment
     public private(set) var speakerGate: SpeakerGateState?
@@ -173,7 +185,7 @@ public final class DeskStore {
     public private(set) var isUpdatingSpeakerGate: Bool = false
     public private(set) var isEnrollingVoiceprint: Bool = false
     public private(set) var speakerGateError: String?
-    private var speakerGateGeneration: UInt64 = 0
+    @ObservationIgnored private var speakerGateGeneration: UInt64 = 0
 
     public var isRollingOver: Bool {
         rollingOverSpaceKey != nil
@@ -197,13 +209,14 @@ public final class DeskStore {
         return entries
     }
 
-    private let defaults: UserDefaults
-    private let nowProvider: () -> Date
-    private let optimisticSendTimeoutInterval: TimeInterval
-    private let startupSnapshotFallbackDelay: TimeInterval
-    private var alertTracker = DeskAlertTracker()
-    private var localUnlockExpiryTask: Task<Void, Never>?
-    private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let nowProvider: () -> Date
+    @ObservationIgnored private let optimisticSendTimeoutInterval: TimeInterval
+    @ObservationIgnored private let startupSnapshotFallbackDelay: TimeInterval
+    @ObservationIgnored private let lazyFeedRestFallbackDelay: TimeInterval
+    @ObservationIgnored private var alertTracker = DeskAlertTracker()
+    @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
+    @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
 
     private enum DefaultsKeys {
         static let lastSpaceKey = "desk.ios.lastSpaceKey"
@@ -222,7 +235,9 @@ public final class DeskStore {
         defaults: UserDefaults = .standard,
         nowProvider: @escaping () -> Date = { Date() },
         optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval,
-        startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay
+        startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay,
+        lazyFeedRestFallbackDelay: TimeInterval = DeskStore.defaultLazyFeedRestFallbackDelay,
+        hydratedFeedLRUCapacity: Int = SpaceFeedLRUCache.defaultCapacity
     ) {
         self.auth = auth
         self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
@@ -233,8 +248,14 @@ public final class DeskStore {
         self.nowProvider = nowProvider
         self.optimisticSendTimeoutInterval = optimisticSendTimeoutInterval
         self.startupSnapshotFallbackDelay = startupSnapshotFallbackDelay
+        self.lazyFeedRestFallbackDelay = lazyFeedRestFallbackDelay
+        self.hydratedFeedLRU = SpaceFeedLRUCache(capacity: hydratedFeedLRUCapacity)
         self.viewedTracker = SpaceViewedTracker(defaults: defaults)
         self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
+        self.hasVisibleBookmarks = !self.bookmarkStore.visibleBookmarks(
+            canAccessLocalSpaces: false,
+            privateSpaceKeys: []
+        ).isEmpty
 
         let featureSettings = DeskFeatureSettings.load(from: defaults)
         self.showSpacePreviewAndBranch = featureSettings.showSpacePreviewAndBranch
@@ -523,29 +544,60 @@ public final class DeskStore {
     // MARK: - Feed Bookmarks
 
     private var currentPrivateSpaceKeys: Set<String> {
-        Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        cachedPrivateSpaceKeys
     }
 
     public var visibleBookmarks: [FeedBookmark] {
-        bookmarkStore.visibleBookmarks(
+        _ = bookmarksRevision
+        return bookmarkStore.visibleBookmarks(
             canAccessLocalSpaces: canAccessLocalSpaces,
-            privateSpaceKeys: currentPrivateSpaceKeys
+            privateSpaceKeys: cachedPrivateSpaceKeys
         )
     }
 
+    /// Lightweight per-Space bookmarked entry IDs that subscribe ONLY to `bookmarksRevision`
+    /// (never `store.snapshot`), preventing snapshot ticks from invalidating Feed bookmark observers.
+    public func bookmarkedEntryIDs(for spaceKey: String) -> Set<String> {
+        _ = bookmarksRevision
+        let bookmarks = bookmarkStore.visibleBookmarks(
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            privateSpaceKeys: cachedPrivateSpaceKeys
+        )
+        var ids = Set<String>()
+        for mark in bookmarks where mark.spaceKey == spaceKey {
+            ids.insert(mark.entryId)
+        }
+        return ids
+    }
+
     public func isBookmarked(spaceKey: String, entryId: String) -> Bool {
-        bookmarkStore.isBookmarked(
+        _ = bookmarksRevision
+        return bookmarkStore.isBookmarked(
             spaceKey: spaceKey,
             entryId: entryId,
             canAccessLocalSpaces: canAccessLocalSpaces,
-            privateSpaceKeys: currentPrivateSpaceKeys
+            privateSpaceKeys: cachedPrivateSpaceKeys
         )
+    }
+
+    private func syncBookmarksObservationState(didMutate: Bool) {
+        let nextHasVisible = !bookmarkStore.visibleBookmarks(
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            privateSpaceKeys: cachedPrivateSpaceKeys
+        ).isEmpty
+        if hasVisibleBookmarks != nextHasVisible {
+            hasVisibleBookmarks = nextHasVisible
+        }
+        if didMutate {
+            bookmarksRevision &+= 1
+        }
     }
 
     @discardableResult
     public func toggleBookmark(_ bookmark: FeedBookmark) -> Bool {
         // Authoritatively compute privacy from live snapshot state rather than trusting caller-supplied `local`.
-        let spaceIsPrivate = snapshot.spaces.first(where: { $0.spaceKey == bookmark.spaceKey })?.isPrivateLocal == true
+        let spaceIsPrivate = cachedPrivateSpaceKeys.contains(bookmark.spaceKey)
+            || snapshot.spaces.first(where: { $0.spaceKey == bookmark.spaceKey })?.isPrivateLocal == true
         let effectiveLocal = bookmark.local || spaceIsPrivate
         if effectiveLocal && !canAccessLocalSpaces {
             showToast("Unlock private local Spaces first.", isError: true)
@@ -567,12 +619,14 @@ public final class DeskStore {
             canAccessLocalSpaces: canAccessLocalSpaces,
             defaults: defaults
         )
+        syncBookmarksObservationState(didMutate: true)
         showToast(added ? (effectiveLocal ? "Bookmarked (until lock)" : "Bookmarked") : "Removed bookmark")
         return added
     }
 
     public func removeBookmark(id: String) {
         bookmarkStore.remove(id: id, defaults: defaults)
+        syncBookmarksObservationState(didMutate: true)
     }
 
     // MARK: - Bootstrap & Lifecycle
@@ -586,11 +640,13 @@ public final class DeskStore {
             pairedDevice = state.device
             hasDeviceHardwareKey = await auth.hasDeviceHardwareKey()
             hasBiometricHardwareKey = false
+            syncBookmarksObservationState(didMutate: true)
             await startLiveSync()
         } else {
             isPaired = false
             hasDeviceHardwareKey = false
             hasBiometricHardwareKey = false
+            syncBookmarksObservationState(didMutate: false)
         }
     }
 
@@ -712,6 +768,8 @@ public final class DeskStore {
             _ = try? await api.localLock()
         }
         localUnlockExpiryTask?.cancel()
+        lazyFeedFallbackTask?.cancel()
+        lazyFeedFallbackTask = nil
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
@@ -735,7 +793,12 @@ public final class DeskStore {
         hasBiometricHardwareKey = false
         protocolVersionWarning = nil
         pairedDevice = nil
+        protocolSnapshot = .empty
         snapshot = .empty
+        spaceKeys = []
+        cachedPrivateSpaceKeys = []
+        hydratedFeedLRU.removeAll()
+        syncBookmarksObservationState(didMutate: true)
         telemetrySnapshot = .empty
         lastSnapshotGeneratedAt = 0
         effectiveSelectedSpaceKey = nil
@@ -1011,6 +1074,7 @@ public final class DeskStore {
                 localUnlockExpiresAt = nil
                 backgroundedSinceLocalUnlock = false
                 scrubPrivateLocalStateInMemory(preRedactionSpaces: previousSpaces)
+                protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
                 snapshot = Self.redactedSnapshotForLockedState(snapshot)
                 telemetrySnapshot = snapshot.telemetry
                 syncFeedSlices(from: snapshot)
@@ -1191,6 +1255,8 @@ public final class DeskStore {
         composerDrafts.clearDrafts(for: privateSpaceKeys)
         viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
         bookmarkStore.scrubLocalBookmarks(privateSpaceKeys: privateSpaceKeys, defaults: defaults)
+        hydratedFeedLRU.scrubPrivate(privateSpaceKeys: privateSpaceKeys)
+        syncBookmarksObservationState(didMutate: true)
         if !isLocalLoopbackSession {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
@@ -1214,6 +1280,7 @@ public final class DeskStore {
         // Synchronously redact private local content in RAM before any await so UI & snapshots clear immediately.
         let preRedactionSpaces = snapshot.spaces
         scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
+        protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
         syncFeedSlices(from: snapshot)
@@ -1430,6 +1497,7 @@ public final class DeskStore {
         localUnlockGeneration &+= 1
         let preRedactionSpaces = snapshot.spaces
         scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
+        protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
         syncFeedSlices(from: snapshot)
@@ -1519,24 +1587,59 @@ public final class DeskStore {
             selectedPaneId = space.primaryPaneId
         }
         defaults.set(space.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
+        hydratedFeedLRU.touch(space.spaceKey)
         _ = feedSlice(for: space.spaceKey)
+
         let spaceKey = space.spaceKey
-        let needsHydration = space.isFeedTruncated
+        let wireSpace = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }) ?? space
+        let needsHydration = wireSpace.isFeedTruncated
+        let wsConnected = isSnapshotStreamConnected
+
+        // Send WS select_space immediately without serializing behind voice space-change handling.
         Task { [weak self] in
-            guard let self else { return }
-            await self.voice.handleViewedSpaceChanged(space)
-            await self.snapshotStream.selectSpace(spaceKey)
-            if needsHydration {
-                await self.hydrateSpaceFeedIfNeeded(spaceKey: spaceKey)
+            await self?.snapshotStream.selectSpace(spaceKey)
+        }
+        Task { [weak self] in
+            await self?.voice.handleViewedSpaceChanged(space)
+        }
+
+        lazyFeedFallbackTask?.cancel()
+        lazyFeedFallbackTask = nil
+        if needsHydration {
+            if !wsConnected {
+                // WS is disconnected: hydrate via HTTP immediately.
+                lazyFeedFallbackTask = Task { [weak self] in
+                    await self?.hydrateSpaceFeedIfNeeded(spaceKey: spaceKey)
+                }
+            } else {
+                // WS is live: let WS select_space delta hydrate first; fall back to HTTP only after grace delay.
+                let delay = max(0, lazyFeedRestFallbackDelay)
+                lazyFeedFallbackTask = Task { [weak self] in
+                    if delay > 0 {
+                        try? await Task.sleep(for: .seconds(delay))
+                    }
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.effectiveSelectedSpaceKey == spaceKey else { return }
+                    guard self.isWireSpaceFeedTruncated(spaceKey) else { return }
+                    await self.hydrateSpaceFeedIfNeeded(spaceKey: spaceKey)
+                }
             }
         }
     }
 
-    /// Hydrates the full feed for a Space whose snapshot currently carries a lazy tail preview
+    private func isWireSpaceFeedTruncated(_ spaceKey: String) -> Bool {
+        if let wire = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }) {
+            return wire.isFeedTruncated
+        }
+        return snapshot.spaces.first(where: { $0.spaceKey == spaceKey })?.isFeedTruncated == true
+    }
+
+    /// Hydrates the full feed for a Space whose wire snapshot currently carries a lazy tail preview
     /// (`feedTruncated == true`) via `GET /api/spaces/:spaceKey/feed`.
     public func hydrateSpaceFeedIfNeeded(spaceKey: String, limit: Int = 150) async {
         guard isPaired else { return }
-        guard let target = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+        guard let target = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey })
+                ?? snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
               target.isFeedTruncated
         else {
             return
@@ -1557,7 +1660,8 @@ public final class DeskStore {
                   unlockGen == localUnlockGeneration,
                   res.ok,
                   res.locked != true,
-                  let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+                  let liveSpace = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey })
+                    ?? snapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
                   liveSpace.isFeedTruncated
             else {
                 return
@@ -1565,6 +1669,20 @@ public final class DeskStore {
             if liveSpace.isPrivateLocal && !canAccessLocalSpaces {
                 return
             }
+            protocolSnapshot = protocolSnapshot.replacingFeed(
+                forSpaceKey: spaceKey,
+                feed: res.feed,
+                totalCount: res.totalCount,
+                truncated: res.hasMore,
+                updatedAt: res.updatedAt
+            )
+            hydratedFeedLRU.store(
+                spaceKey: spaceKey,
+                feed: res.feed,
+                totalCount: res.totalCount,
+                updatedAt: res.updatedAt ?? liveSpace.updatedAt,
+                isPrivateLocal: liveSpace.isPrivateLocal
+            )
             snapshot = snapshot.replacingFeed(
                 forSpaceKey: spaceKey,
                 feed: res.feed,
@@ -1573,7 +1691,7 @@ public final class DeskStore {
                 updatedAt: res.updatedAt
             )
             reconcileOptimisticSends(against: snapshot, now: nowProvider())
-            syncFeedSlices(from: snapshot)
+            syncFeedSlices(from: snapshot, changedSpaceKeys: [spaceKey])
         } catch {
             // Non-fatal: WS select_space delta or next refresh will still hydrate the feed.
         }
@@ -2332,9 +2450,9 @@ public final class DeskStore {
         }
     }
 
-    private func applySnapshot(_ snap: DeskSnapshot, fromREST: Bool = false) {
+    private func applySnapshot(_ wireSnap: DeskSnapshot, fromREST: Bool = false) {
         let nextProtocolWarning: String?
-        switch DeskProtocolCompatibility.evaluate(snap.schemaVersion) {
+        switch DeskProtocolCompatibility.evaluate(wireSnap.schemaVersion) {
         case .compatible:
             nextProtocolWarning = nil
         case .newerMinor(let version):
@@ -2351,10 +2469,71 @@ public final class DeskStore {
         }
 
         snapshotApplySequence &+= 1
-        let nextLockMode = snap.resolvedSecurity.localLockMode
+        let nextLockMode = wireSnap.resolvedSecurity.localLockMode
         if localLockMode != nextLockMode {
             localLockMode = nextLockMode
         }
+
+        // Preserve exact server wire snapshot so lazy hydration checks never confuse client LRU
+        // restoration with server-authoritative full hydration.
+        protocolSnapshot = wireSnap
+
+        // Reconcile display snapshot against the bounded client-side Space feed LRU so switching
+        // away from a Space never wipes its already-loaded feed when the server sends a 3-item
+        // lazy tail preview (`feedTruncated: true`).
+        let liveKeys = Set(wireSnap.spaces.map(\.spaceKey))
+        hydratedFeedLRU.prune(keeping: liveKeys)
+
+        var didRestoreFromLRU = false
+        var displaySpaces: [Space] = []
+        displaySpaces.reserveCapacity(wireSnap.spaces.count)
+        for wireSpace in wireSnap.spaces {
+            if wireSpace.isPrivateLocal && !canAccessLocalSpaces {
+                hydratedFeedLRU.remove(wireSpace.spaceKey)
+                displaySpaces.append(wireSpace)
+            } else if !wireSpace.isFeedTruncated {
+                hydratedFeedLRU.store(
+                    spaceKey: wireSpace.spaceKey,
+                    feed: wireSpace.feed,
+                    totalCount: wireSpace.feedTotalCount,
+                    updatedAt: wireSpace.updatedAt,
+                    isPrivateLocal: wireSpace.isPrivateLocal
+                )
+                displaySpaces.append(wireSpace)
+            } else if let mergedFeed = hydratedFeedLRU.mergeBackgroundPreview(
+                spaceKey: wireSpace.spaceKey,
+                previewTail: wireSpace.feed,
+                totalCount: wireSpace.feedTotalCount,
+                updatedAt: wireSpace.updatedAt,
+                isPrivateLocal: wireSpace.isPrivateLocal
+            ) {
+                didRestoreFromLRU = true
+                displaySpaces.append(
+                    Self.copySpace(wireSpace, feed: mergedFeed)
+                )
+            } else {
+                displaySpaces.append(wireSpace)
+            }
+        }
+
+        let snap: DeskSnapshot = didRestoreFromLRU
+            ? DeskSnapshot(
+                schemaVersion: wireSnap.schemaVersion,
+                generatedAt: wireSnap.generatedAt,
+                port: wireSnap.port,
+                portKind: wireSnap.portKind,
+                herdrOnline: wireSnap.herdrOnline,
+                herdrError: wireSnap.herdrError,
+                spaces: displaySpaces,
+                decisions: wireSnap.decisions,
+                permissions: wireSnap.permissions,
+                rolloverCandidates: wireSnap.rolloverCandidates,
+                voice: wireSnap.voice,
+                telemetry: wireSnap.telemetry,
+                reviewQueue: wireSnap.reviewQueue,
+                security: wireSnap.security
+            )
+            : wireSnap
 
         // Volatile heartbeat fields live on dedicated properties so idle 2.5 s ticks do not
         // invalidate non-telemetry views observing `snapshot` or `SpaceFeedSlice`.
@@ -2365,16 +2544,66 @@ public final class DeskStore {
             lastSnapshotGeneratedAt = snap.generatedAt
         }
 
-        let shouldReplaceSnapshot = !hasAppliedInitialSnapshot
-            || !snapshot.isSemanticallyEqualIgnoringVolatileMetadata(to: snap)
+        // Single-pass semantic comparison across Spaces (eliminates triple deep feed comparisons).
+        let wasInitial = !hasAppliedInitialSnapshot
+        var changedSpaceKeys = Set<String>()
+        var spacesOrderOrCountChanged = snapshot.spaces.count != snap.spaces.count
+        if !wasInitial {
+            var previousByKey: [String: Space] = [:]
+            previousByKey.reserveCapacity(snapshot.spaces.count)
+            for (idx, prevSpace) in snapshot.spaces.enumerated() {
+                previousByKey[prevSpace.spaceKey] = prevSpace
+                if !spacesOrderOrCountChanged, idx < snap.spaces.count, snap.spaces[idx].spaceKey != prevSpace.spaceKey {
+                    spacesOrderOrCountChanged = true
+                }
+            }
+            for incomingSpace in snap.spaces {
+                if let prevSpace = previousByKey[incomingSpace.spaceKey] {
+                    if !prevSpace.isSemanticallyEqualIgnoringTimestamps(to: incomingSpace) {
+                        changedSpaceKeys.insert(incomingSpace.spaceKey)
+                    }
+                } else {
+                    changedSpaceKeys.insert(incomingSpace.spaceKey)
+                }
+            }
+        }
+        let topLevelEqual = !wasInitial
+            && snapshot.isTopLevelSemanticallyEqualIgnoringSpacesAndVolatileMetadata(to: snap)
+        let shouldReplaceSnapshot = wasInitial
+            || !topLevelEqual
+            || spacesOrderOrCountChanged
+            || !changedSpaceKeys.isEmpty
+
         hasAppliedInitialSnapshot = true
         if shouldReplaceSnapshot {
             snapshot = snap
         }
 
+        let nextSpaceKeys = snap.spaces.map(\.spaceKey)
+        if spaceKeys != nextSpaceKeys {
+            spaceKeys = nextSpaceKeys
+        }
+
         let snapPrivateKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        let privateKeysChanged = (cachedPrivateSpaceKeys != snapPrivateKeys)
+        if privateKeysChanged {
+            cachedPrivateSpaceKeys = snapPrivateKeys
+        }
         if !snapPrivateKeys.isEmpty {
+            let hadBookmarksCount = bookmarkStore.visibleBookmarks(
+                canAccessLocalSpaces: canAccessLocalSpaces,
+                privateSpaceKeys: snapPrivateKeys
+            ).count
             bookmarkStore.scrubPersistedForPrivateSpaces(privateSpaceKeys: snapPrivateKeys, defaults: defaults)
+            let afterBookmarksCount = bookmarkStore.visibleBookmarks(
+                canAccessLocalSpaces: canAccessLocalSpaces,
+                privateSpaceKeys: snapPrivateKeys
+            ).count
+            if privateKeysChanged || hadBookmarksCount != afterBookmarksCount {
+                syncBookmarksObservationState(didMutate: true)
+            }
+        } else if privateKeysChanged {
+            syncBookmarksObservationState(didMutate: true)
         }
         reconcileOptimisticSends(against: snap, now: nowProvider())
         voice.enforceLocalPrivacyGuard(snapshot: snap)
@@ -2414,19 +2643,20 @@ public final class DeskStore {
             effectiveSelectedSpaceKey = resolvedSpaceKey
         }
 
-        syncFeedSlices(from: snap)
+        if wasInitial || !changedSpaceKeys.isEmpty || spacesOrderOrCountChanged {
+            syncFeedSlices(from: snap, changedSpaceKeys: wasInitial ? nil : changedSpaceKeys)
+        }
         wakeAllStartupSnapshotWaiters()
         detectAndDispatchLocalAlerts(snap)
     }
 
-    private func syncFeedSlices(from snap: DeskSnapshot) {
+    private func syncFeedSlices(from snap: DeskSnapshot, changedSpaceKeys: Set<String>? = nil) {
         let liveKeys = Set(snap.spaces.map(\.spaceKey))
         for space in snap.spaces {
-            let slice = feedSlicesBySpace[space.spaceKey] ?? {
-                let created = SpaceFeedSlice(spaceKey: space.spaceKey)
-                feedSlicesBySpace[space.spaceKey] = created
-                return created
-            }()
+            guard let slice = feedSlicesBySpace[space.spaceKey] else { continue }
+            if let changedSpaceKeys, !changedSpaceKeys.contains(space.spaceKey), slice.space != nil {
+                continue
+            }
             slice.update(
                 space: space,
                 optimisticSends: optimisticSends(for: space),
@@ -2443,6 +2673,40 @@ public final class DeskStore {
                 feedSlicesBySpace.removeValue(forKey: key)
             }
         }
+    }
+
+    private static func copySpace(_ space: Space, feed: [FeedItem]) -> Space {
+        Space(
+            spaceKey: space.spaceKey,
+            workspaceId: space.workspaceId,
+            number: space.number,
+            label: space.label,
+            isAthena: space.isAthena,
+            focused: space.focused,
+            status: space.status,
+            summary: space.summary,
+            checklist: space.checklist,
+            checklistSource: space.checklistSource,
+            ctxPct: space.ctxPct,
+            activeOffload: space.activeOffload,
+            paneCount: space.paneCount,
+            tabCount: space.tabCount,
+            openDecisionCount: space.openDecisionCount,
+            blockedCount: space.blockedCount,
+            local: space.local,
+            primaryPaneId: space.primaryPaneId,
+            panes: space.panes,
+            feed: feed,
+            artifacts: space.artifacts,
+            updatedAt: space.updatedAt,
+            lastFinishedAt: space.lastFinishedAt,
+            blockedSince: space.blockedSince,
+            lastLine: space.lastLine,
+            gitBranch: space.gitBranch,
+            queuedPrompts: space.queuedPrompts,
+            feedTotalCount: space.feedTotalCount,
+            feedTruncated: space.feedTruncated
+        )
     }
 
     private func syncOptimisticSendsForSlice(spaceKey: String) {

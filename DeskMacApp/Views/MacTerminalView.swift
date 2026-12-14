@@ -43,39 +43,188 @@ private final class TerminalInputDispatcher {
     }
 }
 
+/// Non-`@Observable` controller holding unread stream lifecycle bookkeeping, off-`@MainActor`
+/// ANSI frame normalization, and a direct bridge into `SwiftTerm.TerminalView` so incoming
+/// terminal frames never invalidate `MacTerminalView.body`.
+@MainActor
+private final class MacTerminalLifecycleController {
+    var streamGeneration: UInt64 = 0
+    var activePaneId: String?
+    var hasReceivedInitialFrame: Bool = false
+    var didAttemptInitialRestFallback: Bool = false
+    var restFallbackTask: Task<Void, Never>?
+    var resizeTask: Task<Void, Never>?
+
+    weak var coordinator: MacSwiftTermHostView.Coordinator?
+    var currentCols: Int = 100
+    var currentRows: Int = 40
+    private var renderQueueContinuation: AsyncStream<TerminalRenderJob>.Continuation?
+    private var renderWorkerTask: Task<Void, Never>?
+
+    enum TerminalRenderJob: Sendable {
+        case incremental(generation: UInt64, update: TerminalIncrementalUpdate)
+        case restFullFrame(generation: UInt64, rawText: String)
+        case resize(generation: UInt64, cols: Int, rows: Int)
+        case resyncFull(generation: UInt64)
+    }
+
+    func attach(coordinator: MacSwiftTermHostView.Coordinator) {
+        self.coordinator = coordinator
+        self.currentCols = coordinator.currentCols
+        self.currentRows = coordinator.currentRows
+        // Always request a full redraw of the processor's cached lines on attach/remount so a newly
+        // created SwiftTerm NSView never receives an incremental patch onto a blank screen.
+        renderQueueContinuation?.yield(.resyncFull(generation: streamGeneration))
+    }
+
+    func beginStream(paneId: String?) -> (generation: UInt64, continuation: AsyncStream<TerminalRenderJob>.Continuation) {
+        restFallbackTask?.cancel()
+        restFallbackTask = nil
+        resizeTask?.cancel()
+        resizeTask = nil
+        stopRenderWorker()
+
+        streamGeneration &+= 1
+        let gen = streamGeneration
+        activePaneId = paneId
+        hasReceivedInitialFrame = false
+        didAttemptInitialRestFallback = false
+
+        coordinator?.clearScreen()
+
+        let cont = startRenderWorker(generation: gen)
+        return (gen, cont)
+    }
+
+    func stopAll() {
+        streamGeneration &+= 1
+        activePaneId = nil
+        restFallbackTask?.cancel()
+        restFallbackTask = nil
+        resizeTask?.cancel()
+        resizeTask = nil
+        stopRenderWorker()
+    }
+
+    func enqueueRestFullFrame(_ rawText: String, generation: UInt64) {
+        guard streamGeneration == generation else { return }
+        renderQueueContinuation?.yield(.restFullFrame(generation: generation, rawText: rawText))
+    }
+
+    func handleTerminalSizeChanged(cols: Int, rows: Int) {
+        let colsChanged = cols > 0 && cols != currentCols
+        let rowsChanged = rows > 0 && rows != currentRows
+        if cols > 0 { currentCols = cols }
+        if rows > 0 { currentRows = rows }
+        guard colsChanged || rowsChanged else { return }
+        renderQueueContinuation?.yield(
+            .resize(generation: streamGeneration, cols: currentCols, rows: currentRows)
+        )
+    }
+
+    private func startRenderWorker(generation expectedGen: UInt64) -> AsyncStream<TerminalRenderJob>.Continuation {
+        let (stream, cont) = AsyncStream<TerminalRenderJob>.makeStream()
+        renderQueueContinuation = cont
+        // Fresh actor instance per generation eliminates any cross-stream actor interleaving.
+        let processor = MacTerminalFrameProcessor()
+
+        // Serializes off-@MainActor frame processing in strict FIFO order without blocking MainActor.
+        renderWorkerTask = Task { [weak self] in
+            for await job in stream {
+                guard !Task.isCancelled else { break }
+                guard let self, self.streamGeneration == expectedGen else { break }
+                let cols = self.currentCols
+                let rows = self.currentRows
+
+                let payload: MacTerminalRenderPayload?
+                switch job {
+                case .incremental(let gen, let update):
+                    guard gen == expectedGen else { continue }
+                    switch update {
+                    case .fullFrame(_, let lines, let rawText, _):
+                        payload = await processor.processFullFrame(
+                            rawText: rawText,
+                            preSplitLines: lines,
+                            targetColumns: cols,
+                            terminalRows: rows
+                        )
+                    case .lineDiff(_, let prevCount, let lineCount, let changedLines, let fullText, _):
+                        let patches = changedLines.map { (index: $0.index, text: $0.text) }
+                        payload = await processor.processLineDiff(
+                            previousLineCount: prevCount,
+                            lineCount: lineCount,
+                            changedLines: patches,
+                            fullFallbackText: fullText,
+                            targetColumns: cols,
+                            terminalRows: rows
+                        )
+                    }
+                case .restFullFrame(let gen, let rawText):
+                    guard gen == expectedGen else { continue }
+                    payload = await processor.processFullFrame(
+                        rawText: rawText,
+                        targetColumns: cols,
+                        terminalRows: rows
+                    )
+                case .resize(let gen, let newCols, let newRows):
+                    guard gen == expectedGen else { continue }
+                    payload = await processor.reprocessForResize(
+                        targetColumns: newCols,
+                        terminalRows: newRows
+                    )
+                case .resyncFull(let gen):
+                    guard gen == expectedGen else { continue }
+                    payload = await processor.currentFullRedraw(
+                        targetColumns: cols,
+                        terminalRows: rows
+                    )
+                }
+
+                guard !Task.isCancelled, self.streamGeneration == expectedGen, let payload else { continue }
+                if let coord = self.coordinator {
+                    coord.apply(payload: payload)
+                }
+            }
+        }
+        return cont
+    }
+
+    private func stopRenderWorker() {
+        renderQueueContinuation?.finish()
+        renderQueueContinuation = nil
+        renderWorkerTask?.cancel()
+        renderWorkerTask = nil
+    }
+}
+
 struct MacTerminalView: View {
-    @Bindable var store: DeskStore
+    let store: DeskStore
+    let paneId: String?
+    let paneTitle: String
     @Environment(\.deskPalette) private var palette
 
     @State private var fontSize: CGFloat = 12.5
-    @State private var latestAnsiFrame: String = ""
-    @State private var frameSequence: Int = 0
     @State private var isStreamConnected: Bool = false
     @State private var streamError: String?
     @State private var isSealedLocal: Bool = false
     @State private var showQuickKeys: Bool = true
     @State private var inputDispatcher = TerminalInputDispatcher()
-    @State private var streamGeneration: UInt64 = 0
-    @State private var hasReceivedInitialFrame: Bool = false
-    @State private var didAttemptInitialRestFallback: Bool = false
-    @State private var restFallbackTask: Task<Void, Never>?
+    @State private var lifecycle = MacTerminalLifecycleController()
 
     private static let initialRestFallbackGraceDelay: Duration = .milliseconds(1500)
-
-    private var pane: Pane? { store.currentPane }
 
     var body: some View {
         VStack(spacing: 0) {
             if isSealedLocal {
                 sealedOverlay
-            } else if let pane {
-                terminalStatusBar(pane: pane)
+            } else if let paneId {
+                terminalStatusBar(paneId: paneId, paneTitle: paneTitle)
 
                 MacSwiftTermHostView(
-                    ansiContent: latestAnsiFrame,
-                    frameSequence: frameSequence,
+                    lifecycle: lifecycle,
                     fontSize: fontSize,
-                    backgroundColor: NSColor(palette.terminalBG),
+                    isDark: palette.isDark,
+                    terminalBackground: palette.terminalBG,
                     onSendBytes: { bytes in
                         let chunks = TerminalKeyCatalog.translateTerminalBytes(bytes)
                         inputDispatcher.enqueue(chunks)
@@ -96,29 +245,28 @@ struct MacTerminalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: pane?.paneId ?? "none") {
+        .task(id: paneId ?? "none") {
             inputDispatcher.start(stream: store.terminalStream)
             await connectTerminalStream()
         }
         .onDisappear {
-            restFallbackTask?.cancel()
-            restFallbackTask = nil
+            lifecycle.stopAll()
             inputDispatcher.stop()
             Task { await store.terminalStream.disconnect() }
         }
     }
 
-    private func terminalStatusBar(pane: Pane) -> some View {
+    private func terminalStatusBar(paneId: String, paneTitle: String) -> some View {
         HStack(spacing: 8) {
             Circle()
                 .fill(isStreamConnected ? palette.working : palette.waiting)
                 .frame(width: 7, height: 7)
 
-            Text(pane.paneId)
+            Text(paneId)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(palette.inkSecondary)
 
-            Text(pane.title)
+            Text(paneTitle)
                 .font(.system(size: 11))
                 .foregroundStyle(palette.inkTertiary)
                 .lineLimit(1)
@@ -252,78 +400,88 @@ struct MacTerminalView: View {
     }
 
     private func connectTerminalStream() async {
-        restFallbackTask?.cancel()
-        restFallbackTask = nil
+        let targetPaneId = paneId
+        let (myGen, renderContinuation) = lifecycle.beginStream(paneId: targetPaneId)
 
-        streamGeneration &+= 1
-        let myGen = streamGeneration
+        if isSealedLocal { isSealedLocal = false }
+        if streamError != nil { streamError = nil }
+        if isStreamConnected { isStreamConnected = false }
 
-        isSealedLocal = false
-        streamError = nil
-        isStreamConnected = false
-        hasReceivedInitialFrame = false
-        didAttemptInitialRestFallback = false
-        latestAnsiFrame = ""
-        frameSequence += 1
+        guard let targetPaneId else { return }
 
-        guard let pane else { return }
-        let targetPaneId = pane.paneId
+        let controller = lifecycle
 
         // Connect WebSocket-first so startup never double-fetches over both REST and WS;
         // the server pushes the initial frame immediately on upgrade.
-        await store.terminalStream.connect(paneId: targetPaneId, format: .ansi, source: .visible, lines: 140) { event in
-            Task { @MainActor in
-                guard streamGeneration == myGen, store.currentPane?.paneId == targetPaneId else { return }
-                switch event {
-                case .connected(let pid):
-                    guard pid == targetPaneId else { return }
-                    isStreamConnected = true
-                    streamError = nil
-                case .frame(let pid, let lines, _):
-                    guard pid == targetPaneId else { return }
-                    hasReceivedInitialFrame = true
-                    restFallbackTask?.cancel()
-                    restFallbackTask = nil
-                    latestAnsiFrame = lines
-                    frameSequence += 1
-                    isStreamConnected = true
-                    streamError = nil
-                case .inputResult(let ok, let error):
-                    if !ok, let error {
-                        streamError = error
-                    }
-                case .localUnlockRequired:
-                    hasReceivedInitialFrame = true
-                    restFallbackTask?.cancel()
-                    restFallbackTask = nil
-                    isSealedLocal = true
-                    isStreamConnected = false
-                    latestAnsiFrame = ""
-                    frameSequence += 1
-                case .disconnected(let err):
-                    isStreamConnected = false
-                    streamError = err
-                    if !hasReceivedInitialFrame && !isSealedLocal && !didAttemptInitialRestFallback {
-                        didAttemptInitialRestFallback = true
-                        restFallbackTask?.cancel()
-                        restFallbackTask = Task { @MainActor in
-                            await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen, alreadyClaimed: true)
+        await store.terminalStream.connect(
+            paneId: targetPaneId,
+            format: .ansi,
+            source: .visible,
+            lines: 140,
+            onIncrementalUpdate: { update in
+                // Guard targetPaneId and yield directly into the Sendable AsyncStream continuation
+                // so frames stay strictly FIFO-ordered without cross-pane bleed or per-frame Tasks.
+                let updatePaneId: String
+                switch update {
+                case .fullFrame(let pid, _, _, _): updatePaneId = pid
+                case .lineDiff(let pid, _, _, _, _, _): updatePaneId = pid
+                }
+                guard updatePaneId == targetPaneId else { return }
+                renderContinuation.yield(.incremental(generation: myGen, update: update))
+            },
+            onEvent: { event in
+                Task { @MainActor in
+                    guard controller.streamGeneration == myGen,
+                          controller.activePaneId == targetPaneId
+                    else { return }
+                    switch event {
+                    case .connected(let pid):
+                        guard pid == targetPaneId else { return }
+                        if !isStreamConnected { isStreamConnected = true }
+                        if streamError != nil { streamError = nil }
+                    case .frame(let pid, _, _):
+                        guard pid == targetPaneId else { return }
+                        controller.hasReceivedInitialFrame = true
+                        controller.restFallbackTask?.cancel()
+                        controller.restFallbackTask = nil
+                        if !isStreamConnected { isStreamConnected = true }
+                        if streamError != nil { streamError = nil }
+                    case .inputResult(let ok, let error):
+                        if !ok, let error, streamError != error {
+                            streamError = error
+                        }
+                    case .localUnlockRequired:
+                        controller.hasReceivedInitialFrame = true
+                        controller.restFallbackTask?.cancel()
+                        controller.restFallbackTask = nil
+                        isSealedLocal = true
+                        isStreamConnected = false
+                        controller.coordinator?.clearScreen()
+                    case .disconnected(let err):
+                        if isStreamConnected { isStreamConnected = false }
+                        if streamError != err { streamError = err }
+                        if !controller.hasReceivedInitialFrame && !isSealedLocal && !controller.didAttemptInitialRestFallback {
+                            controller.didAttemptInitialRestFallback = true
+                            controller.restFallbackTask?.cancel()
+                            controller.restFallbackTask = Task { @MainActor in
+                                await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen, alreadyClaimed: true)
+                            }
                         }
                     }
                 }
             }
-        }
+        )
 
-        guard !Task.isCancelled, streamGeneration == myGen else { return }
+        guard !Task.isCancelled, controller.streamGeneration == myGen else { return }
 
         // Fall back to a single REST `readTerminal` only if WS has not delivered an initial frame within 1.5 s.
-        restFallbackTask = Task { @MainActor in
+        controller.restFallbackTask = Task { @MainActor in
             try? await Task.sleep(for: Self.initialRestFallbackGraceDelay)
             guard !Task.isCancelled,
-                  streamGeneration == myGen,
-                  !hasReceivedInitialFrame,
+                  controller.streamGeneration == myGen,
+                  !controller.hasReceivedInitialFrame,
                   !isSealedLocal,
-                  store.currentPane?.paneId == targetPaneId
+                  controller.activePaneId == targetPaneId
             else { return }
             await fetchInitialRestFallback(paneId: targetPaneId, generation: myGen)
         }
@@ -334,48 +492,47 @@ struct MacTerminalView: View {
         generation myGen: UInt64,
         alreadyClaimed: Bool = false
     ) async {
-        guard (alreadyClaimed || !didAttemptInitialRestFallback),
-              !hasReceivedInitialFrame,
+        guard (alreadyClaimed || !lifecycle.didAttemptInitialRestFallback),
+              !lifecycle.hasReceivedInitialFrame,
               !isSealedLocal,
-              streamGeneration == myGen,
-              store.currentPane?.paneId == targetPaneId
+              lifecycle.streamGeneration == myGen,
+              lifecycle.activePaneId == targetPaneId
         else { return }
-        didAttemptInitialRestFallback = true
+        lifecycle.didAttemptInitialRestFallback = true
 
         if let initial = try? await store.api.readTerminal(paneId: targetPaneId, format: .ansi, source: .visible, lines: 140),
            initial.ok
         {
             guard !Task.isCancelled,
-                  streamGeneration == myGen,
-                  !hasReceivedInitialFrame,
+                  lifecycle.streamGeneration == myGen,
+                  !lifecycle.hasReceivedInitialFrame,
                   !isSealedLocal,
-                  store.currentPane?.paneId == targetPaneId
+                  lifecycle.activePaneId == targetPaneId
             else { return }
-            hasReceivedInitialFrame = true
-            latestAnsiFrame = initial.lines
-            frameSequence += 1
+            lifecycle.hasReceivedInitialFrame = true
+            lifecycle.enqueueRestFullFrame(initial.lines, generation: myGen)
         }
     }
 }
 
 /// Real AppKit `SwiftTerm.TerminalView` hosted inside SwiftUI with ANSI rendering, hardware keyboard input,
-/// clipboard copy, and width-aware horizontal divider normalization.
+/// clipboard copy, cached theme background, and off-main-actor incremental ANSI normalization.
 private struct MacSwiftTermHostView: NSViewRepresentable {
-    let ansiContent: String
-    let frameSequence: Int
+    let lifecycle: MacTerminalLifecycleController
     let fontSize: CGFloat
-    let backgroundColor: NSColor
+    let isDark: Bool
+    let terminalBackground: Color
     let onSendBytes: ([UInt8]) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSendBytes: onSendBytes)
+        Coordinator(lifecycle: lifecycle, onSendBytes: onSendBytes)
     }
 
     func makeNSView(context: Context) -> SwiftTerm.TerminalView {
         let tv = SwiftTerm.TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         tv.terminalDelegate = context.coordinator
         tv.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        tv.nativeBackgroundColor = backgroundColor
+        tv.nativeBackgroundColor = NSColor(terminalBackground)
         tv.nativeForegroundColor = NSColor(red: 0.94, green: 0.93, blue: 0.91, alpha: 1.0)
         tv.caretColor = NSColor(red: 0.898, green: 0.635, blue: 0.263, alpha: 1.0)
         tv.optionAsMetaKey = true
@@ -383,6 +540,8 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
 
         context.coordinator.terminalView = tv
         context.coordinator.lastFontSize = fontSize
+        context.coordinator.lastIsDark = isDark
+        lifecycle.attach(coordinator: context.coordinator)
 
         // Focus terminal cleanly after attachment so hardware typing works immediately.
         DispatchQueue.main.async {
@@ -400,43 +559,50 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
             coord.lastFontSize = fontSize
             tv.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         }
-        tv.nativeBackgroundColor = backgroundColor
-
-        if coord.lastSequence != frameSequence {
-            coord.lastSequence = frameSequence
-            coord.latestRawAnsi = ansiContent
-            coord.renderLatestFrame(on: tv)
+        if coord.lastIsDark != isDark {
+            coord.lastIsDark = isDark
+            tv.nativeBackgroundColor = NSColor(terminalBackground)
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, SwiftTerm.TerminalViewDelegate {
         weak var terminalView: SwiftTerm.TerminalView?
+        weak var lifecycle: MacTerminalLifecycleController?
         var onSendBytes: ([UInt8]) -> Void
-        var lastSequence: Int = -1
         var lastFontSize: CGFloat = 0
-        var latestRawAnsi: String = ""
+        var lastIsDark: Bool?
         var currentCols: Int = 100
+        var currentRows: Int = 40
         var isFeedingSnapshot: Bool = false
 
-        init(onSendBytes: @escaping ([UInt8]) -> Void) {
+        init(
+            lifecycle: MacTerminalLifecycleController,
+            onSendBytes: @escaping ([UInt8]) -> Void
+        ) {
+            self.lifecycle = lifecycle
             self.onSendBytes = onSendBytes
         }
 
-        func renderLatestFrame(on tv: SwiftTerm.TerminalView) {
+        func apply(payload: MacTerminalRenderPayload) {
+            guard let tv = terminalView else { return }
             isFeedingSnapshot = true
             defer { isFeedingSnapshot = false }
-            let normalized = MacTerminalFrameNormalizer.normalizeFrame(latestRawAnsi, targetColumns: currentCols)
-            let resetAndPayload = "\u{1B}[2J\u{1B}[H\u{1B}[0m" + normalized
-            tv.feed(text: resetAndPayload)
+            tv.feed(text: payload.text)
+        }
+
+        func clearScreen() {
+            guard let tv = terminalView else { return }
+            isFeedingSnapshot = true
+            defer { isFeedingSnapshot = false }
+            tv.feed(text: "\u{1B}[2J\u{1B}[H\u{1B}[0m")
         }
 
         func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
-            guard newCols > 0, newCols != currentCols else { return }
-            currentCols = newCols
-            if !latestRawAnsi.isEmpty {
-                renderLatestFrame(on: source)
-            }
+            guard newCols > 0 || newRows > 0 else { return }
+            if newCols > 0 { currentCols = newCols }
+            if newRows > 0 { currentRows = newRows }
+            lifecycle?.handleTerminalSizeChanged(cols: currentCols, rows: currentRows)
         }
 
         func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}

@@ -34,13 +34,17 @@ public final class SpaceFeedSlice {
     public private(set) var optimisticSends: [OptimisticFeedSend] = []
     public private(set) var workingPhaseText: String = "Thinking..."
     public private(set) var tailSignature: FeedTailSignature
+    public private(set) var paneTitlesById: [String: String] = [:]
 
     /// Monotonically incremented only when `items`, `groupedEntries`, or `optimisticSends` actually change.
     public private(set) var feedRevision: UInt64 = 0
+    /// Monotonically incremented only when `items` or `groupedEntries` actually change (excludes optimistic sends).
+    public private(set) var entriesRevision: UInt64 = 0
     /// Monotonically incremented only when non-feed Space metadata (`label`, `status`, `summary`, etc.) changes.
     public private(set) var metadataRevision: UInt64 = 0
 
     @ObservationIgnored private var lastShowTurnReceipts: Bool = true
+    @ObservationIgnored private var lastCanAccessLocalSpaces: Bool = true
 
     public init(spaceKey: String) {
         self.spaceKey = spaceKey
@@ -48,7 +52,8 @@ public final class SpaceFeedSlice {
             spaceKey: spaceKey,
             items: [],
             optimisticSends: [],
-            isWorking: false
+            isWorking: false,
+            feedRevision: 0
         )
     }
 
@@ -71,16 +76,41 @@ public final class SpaceFeedSlice {
         }
 
         let isSpaceLocked = incomingSpace.isPrivateLocal && !canAccessLocalSpaces
-        let nextVisibleItems = FeedDisplayGrouper.visibleItems(
-            from: incomingSpace.feed,
-            isSpaceLocked: isSpaceLocked,
-            canAccessLocalSpaces: canAccessLocalSpaces
-        )
         let nextIsWorking = incomingSpace.isActivelyWorking
         let nextIsBlocked = incomingSpace.isBlocked
         let nextIsPrivateLocal = incomingSpace.isPrivateLocal
         let nextActivePaneId = incomingSpace.primaryPaneId ?? incomingSpace.primaryPane?.paneId
         let nextQueuedPrompts = incomingSpace.activeQueuedPrompts
+        var nextPaneTitles: [String: String] = [:]
+        nextPaneTitles.reserveCapacity(incomingSpace.panes.count)
+        for pane in incomingSpace.panes {
+            nextPaneTitles[pane.paneId] = pane.title
+        }
+
+        // Fast-path: avoid re-filtering and deep-comparing `items` when the incoming feed matches
+        // the already-applied Space feed under the same privacy boundary.
+        let existingSpace = space
+        let needsFeedRecompute = existingSpace == nil
+            || lastCanAccessLocalSpaces != canAccessLocalSpaces
+            || existingSpace!.isPrivateLocal != incomingSpace.isPrivateLocal
+            || existingSpace!.feed != incomingSpace.feed
+        lastCanAccessLocalSpaces = canAccessLocalSpaces
+
+        let nextVisibleItems: [FeedItem]
+        let itemsChanged: Bool
+        if needsFeedRecompute {
+            let computed = FeedDisplayGrouper.visibleItems(
+                from: incomingSpace.feed,
+                isSpaceLocked: isSpaceLocked,
+                canAccessLocalSpaces: canAccessLocalSpaces
+            )
+            itemsChanged = (items != computed)
+            nextVisibleItems = computed
+        } else {
+            nextVisibleItems = items
+            itemsChanged = false
+        }
+
         let nextWorkingPhaseText = FeedDisplayGrouper.activeWorkingPhaseText(
             space: incomingSpace,
             visibleItems: nextVisibleItems
@@ -88,6 +118,7 @@ public final class SpaceFeedSlice {
 
         var metadataChanged = false
         var feedChanged = false
+        var entriesChanged = false
 
         if label != incomingSpace.label {
             label = incomingSpace.label
@@ -111,6 +142,10 @@ public final class SpaceFeedSlice {
         }
         if activePaneId != nextActivePaneId {
             activePaneId = nextActivePaneId
+            metadataChanged = true
+        }
+        if paneTitlesById != nextPaneTitles {
+            paneTitlesById = nextPaneTitles
             metadataChanged = true
         }
         if summary != incomingSpace.summary {
@@ -142,17 +177,18 @@ public final class SpaceFeedSlice {
             metadataChanged = true
         }
 
-        let itemsChanged = (items != nextVisibleItems)
         let turnReceiptsFlagChanged = (lastShowTurnReceipts != showTurnReceipts)
         if itemsChanged {
             items = nextVisibleItems
             feedChanged = true
+            entriesChanged = true
         }
         if itemsChanged || turnReceiptsFlagChanged {
             lastShowTurnReceipts = showTurnReceipts
             let nextEntries = FeedDisplayGrouper.group(nextVisibleItems, showTurnReceipts: showTurnReceipts)
             if groupedEntries != nextEntries {
                 groupedEntries = nextEntries
+                entriesChanged = true
             }
             feedChanged = true
         }
@@ -163,23 +199,29 @@ public final class SpaceFeedSlice {
             feedChanged = true
         }
 
-        // Only recompute the FNV-1a tail signature when feed items, optimistic sends, or working state changed.
+        if entriesChanged {
+            entriesRevision &+= 1
+        }
+
+        // O(1) tail signature update when feed items, optimistic sends, or working state changed.
         if itemsChanged || optimisticChanged || tailSignature.isWorking != nextIsWorking {
             let nextSignature = FeedTailSignature.make(
                 spaceKey: spaceKey,
                 items: items,
                 optimisticSends: optimisticSends,
-                isWorking: nextIsWorking
+                isWorking: nextIsWorking,
+                feedRevision: entriesRevision
             )
             if tailSignature != nextSignature {
                 tailSignature = nextSignature
             }
         }
 
-        // Update cached `space` reference only when its semantic contents (excluding volatile `updatedAt`) changed.
+        // Update cached `space` reference without re-comparing the entire `feed` array a second time.
         let spaceSemanticallyChanged: Bool
-        if let existing = space {
-            spaceSemanticallyChanged = !existing.isSemanticallyEqualIgnoringTimestamps(to: incomingSpace)
+        if let existing = existingSpace {
+            spaceSemanticallyChanged = needsFeedRecompute
+                || !existing.isMetadataSemanticallyEqualIgnoringFeedAndTimestamps(to: incomingSpace)
         } else {
             spaceSemanticallyChanged = true
         }
@@ -203,7 +245,8 @@ public final class SpaceFeedSlice {
             spaceKey: spaceKey,
             items: items,
             optimisticSends: optimisticSends,
-            isWorking: isActivelyWorking
+            isWorking: isActivelyWorking,
+            feedRevision: entriesRevision
         )
         if tailSignature != nextSignature {
             tailSignature = nextSignature
@@ -218,6 +261,7 @@ public final class SpaceFeedSlice {
         let nextEntries = FeedDisplayGrouper.group(items, showTurnReceipts: showTurnReceipts)
         if groupedEntries != nextEntries {
             groupedEntries = nextEntries
+            entriesRevision &+= 1
             feedRevision &+= 1
         }
     }
@@ -225,6 +269,7 @@ public final class SpaceFeedSlice {
     internal func reset(showTurnReceipts: Bool = true) {
         var metadataChanged = false
         var feedChanged = false
+        var entriesChanged = false
 
         if space != nil { space = nil; metadataChanged = true }
         if !label.isEmpty { label = ""; metadataChanged = true }
@@ -233,6 +278,7 @@ public final class SpaceFeedSlice {
         if isBlocked { isBlocked = false; metadataChanged = true }
         if isPrivateLocal { isPrivateLocal = false; metadataChanged = true }
         if activePaneId != nil { activePaneId = nil; metadataChanged = true }
+        if !paneTitlesById.isEmpty { paneTitlesById = [:]; metadataChanged = true }
         if !summary.isEmpty { summary = ""; metadataChanged = true }
         if !checklist.isEmpty { checklist = []; metadataChanged = true }
         if !artifacts.isEmpty { artifacts = []; metadataChanged = true }
@@ -242,15 +288,19 @@ public final class SpaceFeedSlice {
         if workingPhaseText != "Thinking..." { workingPhaseText = "Thinking..."; metadataChanged = true }
 
         lastShowTurnReceipts = showTurnReceipts
-        if !items.isEmpty { items = []; feedChanged = true }
-        if !groupedEntries.isEmpty { groupedEntries = []; feedChanged = true }
+        lastCanAccessLocalSpaces = true
+        if !items.isEmpty { items = []; feedChanged = true; entriesChanged = true }
+        if !groupedEntries.isEmpty { groupedEntries = []; feedChanged = true; entriesChanged = true }
         if !optimisticSends.isEmpty { optimisticSends = []; feedChanged = true }
+
+        if entriesChanged { entriesRevision &+= 1 }
 
         let emptySig = FeedTailSignature.make(
             spaceKey: spaceKey,
             items: [],
             optimisticSends: [],
-            isWorking: false
+            isWorking: false,
+            feedRevision: entriesRevision
         )
         if tailSignature != emptySig {
             tailSignature = emptySig
@@ -285,9 +335,9 @@ public extension Pane {
 }
 
 public extension Space {
-    /// Compares two `Space` snapshots while ignoring volatile `updatedAt` poll timestamps on the
-    /// Space and its panes (which `desk-server` refreshes with `Date.now()` every 2.5 s).
-    func isSemanticallyEqualIgnoringTimestamps(to other: Space) -> Bool {
+    /// Compares all non-feed metadata + panes on two `Space` snapshots while ignoring volatile
+    /// `updatedAt` timestamps so callers that already compared `feed` do not compare 150 items twice.
+    func isMetadataSemanticallyEqualIgnoringFeedAndTimestamps(to other: Space) -> Bool {
         guard spaceKey == other.spaceKey,
               workspaceId == other.workspaceId,
               number == other.number,
@@ -312,7 +362,8 @@ public extension Space {
               gitBranch == other.gitBranch,
               queuedPrompts == other.queuedPrompts,
               artifacts == other.artifacts,
-              feed == other.feed,
+              feedTotalCount == other.feedTotalCount,
+              feedTruncated == other.feedTruncated,
               panes.count == other.panes.count
         else {
             return false
@@ -323,6 +374,196 @@ public extension Space {
             }
         }
         return true
+    }
+
+    /// Compares two `Space` snapshots while ignoring volatile `updatedAt` poll timestamps on the
+    /// Space and its panes (which `desk-server` refreshes with `Date.now()` every 2.5 s).
+    func isSemanticallyEqualIgnoringTimestamps(to other: Space) -> Bool {
+        isMetadataSemanticallyEqualIgnoringFeedAndTimestamps(to: other)
+            && feed == other.feed
+    }
+}
+
+// MARK: - Bounded Client-Side Hydrated Space Feed LRU Cache
+
+/// Bounded LRU cache of already-hydrated Space feeds (default 8 recently viewed Spaces).
+///
+/// Under `lazy-feeds-v1`, switching away from a Space causes the server to send a 3-item tail
+/// preview (`feedTruncated: true`) for background Spaces. Keeping hydrated feeds in this LRU
+/// prevents a 3 -> 150 layout explosion when switching back, while `DeskStore` keeps the exact
+/// wire-level `protocolSnapshot` untouched so `SnapshotDelta` and hydration checks stay exact.
+public struct SpaceFeedLRUCache: Sendable, Equatable {
+    public struct Entry: Sendable, Equatable {
+        public var feed: [FeedItem]
+        public var totalCount: Int?
+        public var updatedAt: Double
+        public var isPrivateLocal: Bool
+
+        public init(feed: [FeedItem], totalCount: Int?, updatedAt: Double, isPrivateLocal: Bool) {
+            self.feed = feed
+            self.totalCount = totalCount
+            self.updatedAt = updatedAt
+            self.isPrivateLocal = isPrivateLocal
+        }
+    }
+
+    public static let defaultCapacity = 8
+    public static let defaultWindowCap = 150
+
+    public let capacity: Int
+    private var entries: [String: Entry] = [:]
+    /// Ordered from least-recently used (`first`) to most-recently used (`last`).
+    private var recencyOrder: [String] = []
+
+    public init(capacity: Int = SpaceFeedLRUCache.defaultCapacity) {
+        self.capacity = max(1, capacity)
+    }
+
+    public var count: Int { entries.count }
+
+    public var orderedKeys: [String] { recencyOrder }
+
+    public func entry(for spaceKey: String) -> Entry? {
+        entries[spaceKey]
+    }
+
+    /// Stores or replaces an authoritative hydrated feed and marks `spaceKey` most-recently used.
+    public mutating func store(
+        spaceKey: String,
+        feed: [FeedItem],
+        totalCount: Int?,
+        updatedAt: Double,
+        isPrivateLocal: Bool
+    ) {
+        entries[spaceKey] = Entry(
+            feed: feed,
+            totalCount: totalCount,
+            updatedAt: updatedAt,
+            isPrivateLocal: isPrivateLocal
+        )
+        promoteToMRU(spaceKey)
+        evictIfNeeded()
+    }
+
+    /// Marks an existing cached Space as most-recently used (e.g. when switching back to it).
+    public mutating func touch(_ spaceKey: String) {
+        guard entries[spaceKey] != nil else { return }
+        promoteToMRU(spaceKey)
+    }
+
+    /// Merges a lazy background truncated tail preview onto an already-hydrated cached feed without
+    /// altering LRU recency order (so noisy background Spaces never evict recently viewed Spaces).
+    /// Returns the merged feed if a cached entry existed, or `nil` if `spaceKey` is not cached.
+    @discardableResult
+    public mutating func mergeBackgroundPreview(
+        spaceKey: String,
+        previewTail: [FeedItem],
+        totalCount: Int?,
+        updatedAt: Double,
+        isPrivateLocal: Bool,
+        windowCap: Int = SpaceFeedLRUCache.defaultWindowCap
+    ) -> [FeedItem]? {
+        guard var existing = entries[spaceKey] else { return nil }
+        // If server indicates the conversation was cleared/shrunk below our cached size, accept the preview.
+        if let totalCount, totalCount <= previewTail.count {
+            existing.feed = previewTail
+            existing.totalCount = totalCount
+            existing.updatedAt = updatedAt
+            existing.isPrivateLocal = isPrivateLocal
+            entries[spaceKey] = existing
+            return previewTail
+        }
+        let merged = Self.mergeTailPreview(
+            cached: existing.feed,
+            previewTail: previewTail,
+            windowCap: windowCap
+        )
+        existing.feed = merged
+        existing.totalCount = totalCount ?? max(existing.totalCount ?? merged.count, merged.count)
+        existing.updatedAt = updatedAt
+        existing.isPrivateLocal = isPrivateLocal
+        entries[spaceKey] = existing
+        return merged
+    }
+
+    /// Pure merge of a background truncated tail preview onto an already-hydrated feed.
+    /// Aligns on the earliest shared item ID so both in-place tail edits and newly appended tail
+    /// items merge seamlessly without duplicating or wiping earlier hydrated history.
+    public static func mergeTailPreview(
+        cached: [FeedItem],
+        previewTail: [FeedItem],
+        windowCap: Int = SpaceFeedLRUCache.defaultWindowCap
+    ) -> [FeedItem] {
+        guard !previewTail.isEmpty else { return cached }
+        guard !cached.isEmpty else { return previewTail }
+
+        // Look for the earliest item in `previewTail` that appears in `cached` (searching from tail).
+        var anchorCacheIndex: Int?
+        var anchorPreviewIndex: Int?
+        for (pIdx, pItem) in previewTail.enumerated() {
+            if let cIdx = cached.lastIndex(where: { $0.id == pItem.id }) {
+                anchorCacheIndex = cIdx
+                anchorPreviewIndex = pIdx
+                break
+            }
+        }
+
+        var merged: [FeedItem]
+        if let cIdx = anchorCacheIndex, let pIdx = anchorPreviewIndex {
+            // Keep everything strictly before `cIdx`, plus any preview items from `pIdx` onward
+            // (preserving updates/appends and any preceding preview items if pIdx > 0).
+            if pIdx == 0 {
+                merged = Array(cached.prefix(cIdx)) + previewTail
+            } else {
+                let prefixEnd = max(0, cIdx - pIdx)
+                merged = Array(cached.prefix(prefixEnd)) + previewTail
+            }
+        } else {
+            // Disjoint tail (e.g. >3 brand new items arrived while Space was in background):
+            // append preview tail to cached history until authoritative hydration reconciles.
+            merged = cached + previewTail
+        }
+
+        if windowCap >= 0, merged.count > windowCap {
+            merged = Array(merged.suffix(windowCap))
+        }
+        return merged
+    }
+
+    public mutating func remove(_ spaceKey: String) {
+        entries.removeValue(forKey: spaceKey)
+        recencyOrder.removeAll { $0 == spaceKey }
+    }
+
+    public mutating func prune(keeping liveSpaceKeys: Set<String>) {
+        for key in Array(entries.keys) where !liveSpaceKeys.contains(key) {
+            entries.removeValue(forKey: key)
+        }
+        recencyOrder.removeAll { !liveSpaceKeys.contains($0) }
+    }
+
+    public mutating func scrubPrivate(privateSpaceKeys: Set<String>) {
+        for (key, entry) in entries where entry.isPrivateLocal || privateSpaceKeys.contains(key) {
+            entries.removeValue(forKey: key)
+        }
+        recencyOrder.removeAll { entries[$0] == nil }
+    }
+
+    public mutating func removeAll() {
+        entries.removeAll()
+        recencyOrder.removeAll()
+    }
+
+    private mutating func promoteToMRU(_ spaceKey: String) {
+        recencyOrder.removeAll { $0 == spaceKey }
+        recencyOrder.append(spaceKey)
+    }
+
+    private mutating func evictIfNeeded() {
+        while recencyOrder.count > capacity {
+            let evicted = recencyOrder.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
     }
 }
 
@@ -486,23 +727,28 @@ public extension FleetTelemetry {
 }
 
 public extension DeskSnapshot {
+    /// Compares top-level non-Space fields (ignoring `generatedAt`, volatile telemetry ticks, and `spaces`).
+    func isTopLevelSemanticallyEqualIgnoringSpacesAndVolatileMetadata(to other: DeskSnapshot) -> Bool {
+        schemaVersion == other.schemaVersion
+            && port == other.port
+            && portKind == other.portKind
+            && herdrOnline == other.herdrOnline
+            && herdrError == other.herdrError
+            && decisions == other.decisions
+            && permissions == other.permissions
+            && rolloverCandidates == other.rolloverCandidates
+            && voice == other.voice
+            && reviewQueue == other.reviewQueue
+            && security == other.security
+            && telemetry.isSemanticallyEqualIgnoringVolatileTicks(to: other.telemetry)
+    }
+
     /// True when two snapshots are semantically identical across Spaces, feeds, decisions,
     /// permissions, review queue, voice status, security policy, and non-volatile telemetry —
     /// ignoring `generatedAt`, Space/pane `updatedAt` timestamps, and volatile telemetry tick counters.
     func isSemanticallyEqualIgnoringVolatileMetadata(to other: DeskSnapshot) -> Bool {
-        guard schemaVersion == other.schemaVersion,
-              port == other.port,
-              portKind == other.portKind,
-              herdrOnline == other.herdrOnline,
-              herdrError == other.herdrError,
-              decisions == other.decisions,
-              permissions == other.permissions,
-              rolloverCandidates == other.rolloverCandidates,
-              voice == other.voice,
-              reviewQueue == other.reviewQueue,
-              security == other.security,
-              spaces.count == other.spaces.count,
-              telemetry.isSemanticallyEqualIgnoringVolatileTicks(to: other.telemetry)
+        guard isTopLevelSemanticallyEqualIgnoringSpacesAndVolatileMetadata(to: other),
+              spaces.count == other.spaces.count
         else {
             return false
         }

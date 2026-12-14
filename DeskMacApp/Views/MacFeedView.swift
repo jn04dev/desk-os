@@ -11,6 +11,7 @@ private final class MacFeedFreezeCache {
     var lastComposerDraft: String = ""
     var lastIsVoiceOpen: Bool = false
     var lastVoiceTargetSpaceKey: String?
+    var isActive: Bool = false
     var actionBridge: MacFeedRowActionBridge?
 }
 
@@ -33,6 +34,7 @@ private struct MacFeedRenderState {
     let workingPhaseText: String
     let tailSignature: FeedTailSignature
     let feedRevision: UInt64
+    let entriesRevision: UInt64
     let metadataRevision: UInt64
 
     static let empty = MacFeedRenderState(
@@ -55,9 +57,11 @@ private struct MacFeedRenderState {
             spaceKey: FeedDraftStore.fallbackSpaceKey,
             items: [],
             optimisticSends: [],
-            isWorking: false
+            isWorking: false,
+            feedRevision: 0
         ),
         feedRevision: 0,
+        entriesRevision: 0,
         metadataRevision: 0
     )
 
@@ -98,6 +102,7 @@ private struct MacFeedRenderState {
             workingPhaseText: slice.workingPhaseText,
             tailSignature: slice.tailSignature,
             feedRevision: slice.feedRevision,
+            entriesRevision: slice.entriesRevision,
             metadataRevision: slice.metadataRevision
         )
     }
@@ -108,20 +113,25 @@ private struct MacFeedRenderState {
 @MainActor
 private final class MacFeedRowActionBridge {
     let store: DeskStore
-    var onOpenArtifact: (ArtifactPreview) -> Void
-    var onOpenDecisions: () -> Void
+    let router: DeskMacRouter
     var onPresentSendToSpace: (MacSendToSpacePayload) -> Void
 
     init(
         store: DeskStore,
-        onOpenArtifact: @escaping (ArtifactPreview) -> Void,
-        onOpenDecisions: @escaping () -> Void,
+        router: DeskMacRouter,
         onPresentSendToSpace: @escaping (MacSendToSpacePayload) -> Void
     ) {
         self.store = store
-        self.onOpenArtifact = onOpenArtifact
-        self.onOpenDecisions = onOpenDecisions
+        self.router = router
         self.onPresentSendToSpace = onPresentSendToSpace
+    }
+
+    func openArtifact(_ artifact: ArtifactPreview) {
+        router.openArtifact(artifact, store: store)
+    }
+
+    func openDecisions() {
+        router.destination = .queue
     }
 
     func copyOutput(item: FeedItem, spaceIsPrivateLocal: Bool) {
@@ -290,20 +300,15 @@ private final class MacFeedRowActionBridge {
     }
 }
 
-/// Isolated single-view bookmark observer so `MacFeedView` never subscribes to `store.snapshot`
-/// via `store.isBookmarked(...)`. Only pushes updates when the active Space's bookmarked IDs change.
+/// Isolated single-view bookmark observer subscribed strictly to `store.bookmarksRevision`
+/// (never `store.snapshot`). Only pushes updates when the active Space's bookmarked IDs change.
 private struct MacSpaceBookmarksSyncView: View {
     let store: DeskStore
     let spaceKey: String
     @Binding var bookmarkedEntryIDs: Set<String>
 
     var body: some View {
-        let ids = Set(
-            store.visibleBookmarks
-                .lazy
-                .filter { $0.spaceKey == spaceKey }
-                .map(\.entryId)
-        )
+        let ids = store.bookmarkedEntryIDs(for: spaceKey)
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
@@ -321,20 +326,49 @@ private struct MacSpaceBookmarksSyncView: View {
     }
 }
 
-struct MacFeedView: View {
+/// Isolated "Jump to latest" pill observing only `scrollController.shouldShowJumpToLatestPill`
+/// so scroll state transitions never invalidate `MacFeedView.body` or `MacFeedEntriesListView`.
+private struct MacFeedJumpToLatestPill: View {
+    let scrollController: FeedScrollController
+    let onJump: () -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        Group {
+            if scrollController.shouldShowJumpToLatestPill {
+                Button(action: onJump) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("Jump to latest")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.inkPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6.5)
+                    .background(palette.surfaceElevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                    .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
+                }
+                .buttonStyle(MacScalePressButtonStyle())
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: scrollController.shouldShowJumpToLatestPill)
+    }
+}
+
+struct MacFeedView: View, Equatable {
     let store: DeskStore
+    let router: DeskMacRouter
     let isActive: Bool
-    let onOpenArtifact: (ArtifactPreview) -> Void
-    let onOpenDecisions: () -> Void
 
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isSending: Bool = false
-    @State private var scrollFollow = FeedScrollFollowState()
-    @State private var scrollPosition = ScrollPosition(edge: .bottom)
-    @State private var scrollTask: Task<Void, Never>?
-    @State private var scrollTaskGeneration: UInt64 = 0
+    @State private var scrollController = FeedScrollController()
     @State private var lastObservedSpaceKey: String?
     @State private var sendToSpacePayload: MacSendToSpacePayload?
     @State private var editQueuedPayload: MacEditQueuedPromptPayload?
@@ -343,9 +377,17 @@ struct MacFeedView: View {
     @State private var bookmarkedEntryIDs: Set<String> = []
     @State private var freezeCache = MacFeedFreezeCache()
 
+    private static let bottomAnchorID = "mac-feed-bottom-anchor"
     private static let liveStatusCardID = "mac-feed-live-status-card"
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store
+            && lhs.router === rhs.router
+            && lhs.isActive == rhs.isActive
+    }
+
     private func resolvedRenderState() -> MacFeedRenderState {
+        freezeCache.isActive = isActive
         guard isActive else {
             return freezeCache.lastState
         }
@@ -373,8 +415,6 @@ struct MacFeedView: View {
 
     private func resolvedActionBridge() -> MacFeedRowActionBridge {
         if let existing = freezeCache.actionBridge {
-            existing.onOpenArtifact = onOpenArtifact
-            existing.onOpenDecisions = onOpenDecisions
             existing.onPresentSendToSpace = { payload in
                 sendToSpacePayload = payload
             }
@@ -382,8 +422,7 @@ struct MacFeedView: View {
         }
         let created = MacFeedRowActionBridge(
             store: store,
-            onOpenArtifact: onOpenArtifact,
-            onOpenDecisions: onOpenDecisions,
+            router: router,
             onPresentSendToSpace: { payload in
                 sendToSpacePayload = payload
             }
@@ -398,6 +437,10 @@ struct MacFeedView: View {
         let bridge = resolvedActionBridge()
         // Stable per-calendar-day reference so SwiftUI skips re-rendering unchanged bubbles on each poll tick.
         let renderNow = Calendar.current.startOfDay(for: Date())
+        let liveStatusMode = renderState.liveStatusMode
+        let showEmptyPlaceholder = renderState.entries.isEmpty
+            && renderState.optimisticSends.isEmpty
+            && liveStatusMode == nil
 
         GeometryReader { containerGeo in
             let isCompactWidth = containerGeo.size.width < 480
@@ -408,157 +451,168 @@ struct MacFeedView: View {
                 )
             )
             VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    ScrollView {
-                        MacFeedEntriesListView(
-                            spaceKey: renderState.spaceKey,
-                            hasSpace: renderState.space != nil,
-                            spaceLabel: renderState.label,
-                            spaceIsPrivateLocal: renderState.isPrivateLocal,
-                            openDecisionCount: renderState.openDecisionCount,
-                            summary: renderState.summary,
-                            checklist: renderState.checklist,
-                            artifacts: renderState.artifacts,
-                            entries: renderState.entries,
-                            optimisticSends: renderState.optimisticSends,
-                            liveStatusMode: renderState.liveStatusMode,
-                            liveStatusCardID: Self.liveStatusCardID,
-                            feedRevision: renderState.feedRevision,
-                            metadataRevision: renderState.metadataRevision,
-                            bookmarkedEntryIDs: bookmarkedEntryIDs,
-                            referenceDate: renderNow,
-                            isDark: palette.isDark,
-                            isActive: isActive,
-                            actions: bridge
-                        )
-                        .equatable()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, isCompactWidth ? 14 : 24)
-                        .padding(.vertical, 18)
-                    }
-                    .scrollPosition($scrollPosition)
-                    .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .defaultScrollAnchor(scrollFollow.isFollowingBottom ? .bottom : .top, for: .sizeChanges)
-                    .id(renderState.spaceKey)
-                    .onScrollPhaseChange { oldPhase, newPhase in
-                        guard isActive else { return }
-                        let effect = scrollFollow.handleScrollPhaseChange(
-                            from: Self.feedScrollPhase(from: oldPhase),
-                            to: Self.feedScrollPhase(from: newPhase)
-                        )
-                        if effect == .cancelPendingScroll {
-                            cancelPendingScroll()
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottom) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    MacFeedEntriesListView(
+                                        spaceKey: renderState.spaceKey,
+                                        hasSpace: renderState.space != nil,
+                                        spaceLabel: renderState.label,
+                                        spaceIsPrivateLocal: renderState.isPrivateLocal,
+                                        openDecisionCount: renderState.openDecisionCount,
+                                        summary: renderState.summary,
+                                        checklist: renderState.checklist,
+                                        artifacts: renderState.artifacts,
+                                        entries: renderState.entries,
+                                        showEmptyPlaceholder: showEmptyPlaceholder,
+                                        entriesRevision: renderState.entriesRevision,
+                                        metadataRevision: renderState.metadataRevision,
+                                        bookmarkedEntryIDs: bookmarkedEntryIDs,
+                                        referenceDate: renderNow,
+                                        isDark: palette.isDark,
+                                        actions: bridge
+                                    )
+                                    .equatable()
+
+                                    if renderState.space != nil {
+                                        // Immediate optimistic sent bubbles outside MacFeedEntriesListView
+                                        ForEach(renderState.optimisticSends) { pending in
+                                            MacFeedOptimisticBubbleView(
+                                                send: pending,
+                                                referenceDate: renderNow,
+                                                isAnimating: isActive
+                                            )
+                                        }
+
+                                        // Unified live status card outside MacFeedEntriesListView
+                                        if let liveStatusMode {
+                                            MacFeedLiveStatusCard(mode: liveStatusMode, isAnimating: isActive)
+                                                .id(Self.liveStatusCardID)
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, isCompactWidth ? 14 : 24)
+                                .padding(.vertical, 18)
+
+                                if renderState.space != nil {
+                                    // Placed outside vertical padding so scrollTo(.bottom) reaches true bottom (0pt gap).
+                                    Color.clear
+                                        .frame(height: 1)
+                                        .id(Self.bottomAnchorID)
+                                }
+                            }
+                        }
+                        .defaultScrollAnchor(.bottom, for: .initialOffset)
+                        .id(renderState.spaceKey)
+                        .onScrollPhaseChange { oldPhase, newPhase in
+                            guard freezeCache.isActive else { return }
+                            _ = scrollController.handleScrollPhaseChange(
+                                from: Self.feedScrollPhase(from: oldPhase),
+                                to: Self.feedScrollPhase(from: newPhase)
+                            )
+                        }
+                        .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
+                            FeedScrollMetrics(
+                                contentHeight: Double(geo.contentSize.height),
+                                visibleHeight: Double(geo.visibleRect.height),
+                                visibleMinY: Double(geo.visibleRect.minY),
+                                visibleMaxY: Double(geo.visibleRect.maxY),
+                                contentInsetBottom: Double(geo.contentInsets.bottom)
+                            ).quantized()
+                        } action: { oldMetrics, newMetrics in
+                            guard freezeCache.isActive else { return }
+                            let effect = scrollController.handleScrollMetrics(
+                                from: oldMetrics,
+                                to: newMetrics
+                            )
+                            if effect == .repinToBottom {
+                                scheduleScrollToBottom(
+                                    proxy: proxy,
+                                    animated: false,
+                                    isExplicitUserAction: false
+                                )
+                            }
+                        }
+
+                        // Isolated floating jump pill so scroll transitions never invalidate MacFeedView.body
+                        MacFeedJumpToLatestPill(scrollController: scrollController) {
+                            scrollController.jumpToLatest()
+                            scheduleScrollToBottom(
+                                proxy: proxy,
+                                animated: true,
+                                isExplicitUserAction: true
+                            )
                         }
                     }
-                    .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
-                        FeedScrollMetrics(
-                            contentHeight: Double(geo.contentSize.height),
-                            visibleHeight: Double(geo.visibleRect.height),
-                            visibleMinY: Double(geo.visibleRect.minY),
-                            visibleMaxY: Double(geo.visibleRect.maxY),
-                            contentInsetBottom: Double(geo.contentInsets.bottom)
-                        )
-                    } action: { oldMetrics, newMetrics in
-                        guard isActive else { return }
-                        let effect = scrollFollow.handleScrollMetrics(
-                            from: oldMetrics,
-                            to: newMetrics
+                    .onAppear {
+                        freezeCache.isActive = isActive
+                        lastObservedSpaceKey = renderState.spaceKey
+                        if isActive {
+                            store.markSpaceFeedViewed(renderState.space)
+                        }
+                    }
+                    .onDisappear {
+                        scrollController.cancelPendingScroll()
+                    }
+                    .onChange(of: isActive) { _, active in
+                        freezeCache.isActive = active
+                        if !active {
+                            composerFocused = false
+                            scrollController.cancelPendingScroll()
+                        } else {
+                            store.markSpaceFeedViewed(renderState.space)
+                            handleActivationRepin(proxy: proxy)
+                        }
+                    }
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase == .active && freezeCache.isActive {
+                            handleActivationRepin(proxy: proxy)
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        if freezeCache.isActive {
+                            handleActivationRepin(proxy: proxy)
+                        }
+                    }
+                    .onChange(of: renderState.spaceKey) { _, newKey in
+                        guard newKey != lastObservedSpaceKey else { return }
+                        lastObservedSpaceKey = newKey
+                        scrollController.resetForContextChange()
+                        if isActive {
+                            store.markSpaceFeedViewed(renderState.space)
+                        }
+                    }
+                    .onChange(of: renderState.lastFinishedAt) { _, _ in
+                        if isActive {
+                            store.markSpaceFeedViewed(renderState.space)
+                        }
+                    }
+                    .onChange(of: renderState.tailSignature) { oldSig, newSig in
+                        guard freezeCache.isActive, renderState.spaceKey == lastObservedSpaceKey else { return }
+                        let effect = scrollController.handleTailChange(
+                            from: oldSig,
+                            to: newSig,
+                            hasVisibleContent: !renderState.entries.isEmpty
                         )
                         switch effect {
                         case .none:
                             break
-                        case .cancelPendingScroll:
-                            cancelPendingScroll()
-                        case .repinToBottom:
-                            scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+                        case .scrollToBottom(let isExplicitUserAction):
+                            scheduleScrollToBottom(
+                                proxy: proxy,
+                                animated: isExplicitUserAction,
+                                isExplicitUserAction: isExplicitUserAction
+                            )
+                        case .repinToBottomWithoutAnimation:
+                            scheduleScrollToBottom(
+                                proxy: proxy,
+                                animated: false,
+                                isExplicitUserAction: false
+                            )
                         }
-                    }
-
-                    // Minimalist floating jump pill only when scrolled up AND new items arrived below
-                    if scrollFollow.shouldShowJumpToLatestPill {
-                        Button {
-                            scrollFollow.jumpToLatest()
-                            scheduleScrollToBottom(animated: true, isExplicitUserAction: true)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                Text("Jump to latest")
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                            .foregroundStyle(palette.inkPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6.5)
-                            .background(palette.surfaceElevated, in: Capsule())
-                            .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
-                            .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
-                        }
-                        .buttonStyle(MacScalePressButtonStyle())
-                        .padding(.bottom, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .animation(.easeOut(duration: 0.16), value: scrollFollow.shouldShowJumpToLatestPill)
-                .onAppear {
-                    lastObservedSpaceKey = renderState.spaceKey
-                    if isActive {
-                        store.markSpaceFeedViewed(renderState.space)
-                    }
-                }
-                .onDisappear {
-                    cancelPendingScroll()
-                }
-                .onChange(of: isActive) { _, active in
-                    if !active {
-                        composerFocused = false
-                        cancelPendingScroll()
-                    } else {
-                        store.markSpaceFeedViewed(renderState.space)
-                        handleActivationRepin()
-                    }
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active && isActive {
-                        handleActivationRepin()
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    if isActive {
-                        handleActivationRepin()
-                    }
-                }
-                .onChange(of: renderState.spaceKey) { _, newKey in
-                    guard newKey != lastObservedSpaceKey else { return }
-                    lastObservedSpaceKey = newKey
-                    cancelPendingScroll()
-                    scrollFollow.resetForContextChange()
-                    scrollPosition = ScrollPosition(edge: .bottom)
-                    if isActive {
-                        store.markSpaceFeedViewed(renderState.space)
-                    }
-                }
-                .onChange(of: renderState.lastFinishedAt) { _, _ in
-                    if isActive {
-                        store.markSpaceFeedViewed(renderState.space)
-                    }
-                }
-                .onChange(of: renderState.tailSignature) { oldSig, newSig in
-                    guard isActive, renderState.spaceKey == lastObservedSpaceKey else { return }
-                    let effect = scrollFollow.handleTailChange(
-                        from: oldSig,
-                        to: newSig,
-                        hasVisibleContent: !renderState.entries.isEmpty
-                    )
-                    switch effect {
-                    case .none:
-                        break
-                    case .scrollToBottom(let isExplicitUserAction):
-                        scheduleScrollToBottom(
-                            animated: isExplicitUserAction,
-                            isExplicitUserAction: isExplicitUserAction
-                        )
-                    case .repinToBottomWithoutAnimation:
-                        scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
                     }
                 }
 
@@ -598,18 +652,6 @@ struct MacFeedView: View {
                 )
             }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            let action = store.openFileLink(url)
-            switch action {
-            case .openFilePreview:
-                return .handled
-            case .openExternalInBrowser(let extURL):
-                NSWorkspace.shared.open(extURL)
-                return .handled
-            case .unsupported:
-                return .discarded
-            }
-        })
         .sheet(item: $sendToSpacePayload) { payload in
             MacSendToSpaceSheet(store: store, payload: payload)
                 .environment(\.deskPalette, palette)
@@ -632,53 +674,38 @@ struct MacFeedView: View {
         }
     }
 
-    private func handleActivationRepin() {
-        let effect = scrollFollow.handleBecameActive()
+    private func handleActivationRepin(proxy: ScrollViewProxy) {
+        let effect = scrollController.handleBecameActive()
         if effect == .repinToBottomWithoutAnimation {
-            scheduleScrollToBottom(animated: false, isExplicitUserAction: false)
+            scheduleScrollToBottom(proxy: proxy, animated: false, isExplicitUserAction: false)
         }
-    }
-
-    private func cancelPendingScroll() {
-        scrollTaskGeneration &+= 1
-        scrollTask?.cancel()
-        scrollTask = nil
-        scrollFollow.endProgrammaticScroll()
     }
 
     private func scheduleScrollToBottom(
+        proxy: ScrollViewProxy,
         animated: Bool,
         isExplicitUserAction: Bool
     ) {
-        cancelPendingScroll()
-        let myGen = scrollTaskGeneration
-        scrollTask = Task { @MainActor in
-            // Wait one layout pass so composer height collapse and optimistic/incoming bubble layout settle first.
-            await Task.yield()
-            guard !Task.isCancelled, scrollTaskGeneration == myGen else { return }
-            guard isActive else { return }
-            guard scrollFollow.isFollowingBottom else { return }
-            if !isExplicitUserAction && scrollFollow.isUserScrollActive { return }
-
-            scrollFollow.beginProgrammaticScroll()
-            if animated && isExplicitUserAction && !reduceMotion {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    scrollPosition.scrollTo(edge: .bottom)
+        let cache = freezeCache
+        scrollController.scheduleScrollToBottom(
+            animated: animated,
+            isExplicitUserAction: isExplicitUserAction,
+            reduceMotion: reduceMotion,
+            isActive: { cache.isActive },
+            performScroll: { shouldAnimate in
+                if shouldAnimate {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
+                } else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    }
                 }
-                try? await Task.sleep(for: .milliseconds(240))
-                guard !Task.isCancelled, scrollTaskGeneration == myGen else { return }
-                scrollFollow.endProgrammaticScroll()
-            } else {
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollPosition.scrollTo(edge: .bottom)
-                }
-                await Task.yield()
-                guard !Task.isCancelled, scrollTaskGeneration == myGen else { return }
-                scrollFollow.endProgrammaticScroll()
             }
-        }
+        )
     }
 
     private func unifiedComposerBar(
@@ -928,20 +955,21 @@ struct MacFeedView: View {
         guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
-        scrollFollow.userSubmittedPrompt()
+        scrollController.userSubmittedPrompt()
 
         isSending = true
         defer { isSending = false }
         let ok = await store.sendPrompt(text: rawText)
         if !ok {
-            scrollFollow.clearPendingScrollIfUnused()
+            scrollController.clearPendingScrollIfUnused()
             store.restoreFailedComposerDraft(rawText, for: targetKey)
         }
     }
 }
 
-/// Equatable container for the entire scrollable Feed stack, keyed by O(1) `SpaceFeedSlice` revisions.
-/// Skips walking all 150 rows during composer typing, hidden tab switches, and unrelated Space updates.
+/// Equatable container for the scrollable Feed entries, keyed by O(1) `SpaceFeedSlice.entriesRevision`.
+/// Excludes `optimisticSends`, `liveStatusMode`, and `isActive` so tab switches and live status flips
+/// never walk all 150 rows; uses `LazyVStack` to materialize only visible rows on `@MainActor`.
 private struct MacFeedEntriesListView: View, Equatable {
     let spaceKey: String
     let hasSpace: Bool
@@ -952,15 +980,12 @@ private struct MacFeedEntriesListView: View, Equatable {
     let checklist: [ChecklistItem]
     let artifacts: [ArtifactPreview]
     let entries: [FeedDisplayEntry]
-    let optimisticSends: [OptimisticFeedSend]
-    let liveStatusMode: MacFeedLiveStatusMode?
-    let liveStatusCardID: String
-    let feedRevision: UInt64
+    let showEmptyPlaceholder: Bool
+    let entriesRevision: UInt64
     let metadataRevision: UInt64
     let bookmarkedEntryIDs: Set<String>
     let referenceDate: Date
     let isDark: Bool
-    let isActive: Bool
     let actions: MacFeedRowActionBridge
 
     @Environment(\.deskPalette) private var palette
@@ -971,28 +996,21 @@ private struct MacFeedEntriesListView: View, Equatable {
             && lhs.spaceLabel == rhs.spaceLabel
             && lhs.spaceIsPrivateLocal == rhs.spaceIsPrivateLocal
             && lhs.openDecisionCount == rhs.openDecisionCount
-            && lhs.feedRevision == rhs.feedRevision
+            && lhs.showEmptyPlaceholder == rhs.showEmptyPlaceholder
+            && lhs.entriesRevision == rhs.entriesRevision
             && lhs.metadataRevision == rhs.metadataRevision
-            && lhs.optimisticSends == rhs.optimisticSends
-            && lhs.liveStatusMode == rhs.liveStatusMode
             && lhs.bookmarkedEntryIDs == rhs.bookmarkedEntryIDs
             && lhs.referenceDate == rhs.referenceDate
             && lhs.isDark == rhs.isDark
-            && lhs.isActive == rhs.isActive
     }
 
     var body: some View {
-        // Bounded feed (<=150 items from desk-server): plain VStack guarantees exact intrinsic row
-        // heights with zero LazyVStack estimated-height scroll jumps during variable-height Markdown
-        // updates, composer resizing, or ScrollPosition(edge: .bottom) bottom pinning. Idle and
-        // incremental CPU stays near zero because unchanged rows are skipped by `.equatable()`,
-        // Markdown AST + inline AttributedString runs are LRU-cached, and context menus compute lazily.
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             if hasSpace {
                 // Open decisions banner for this Space (blocked-pane prompts are pinned above the feed)
                 if openDecisionCount > 0 {
                     Button {
-                        actions.onOpenDecisions()
+                        actions.openDecisions()
                     } label: {
                         HStack(spacing: 9) {
                             Image(systemName: "bell.badge.fill")
@@ -1036,7 +1054,7 @@ private struct MacFeedEntriesListView: View, Equatable {
                         HStack(spacing: 7) {
                             ForEach(artifacts.prefix(8)) { art in
                                 Button {
-                                    actions.onOpenArtifact(art)
+                                    actions.openArtifact(art)
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: iconForArtifact(art.kind))
@@ -1067,7 +1085,7 @@ private struct MacFeedEntriesListView: View, Equatable {
                 }
 
                 // Conversation stream (consecutive `.activity` runs consolidated into quiet rows)
-                if entries.isEmpty && optimisticSends.isEmpty && liveStatusMode == nil {
+                if showEmptyPlaceholder {
                     VStack(spacing: 8) {
                         Image(systemName: "text.bubble")
                             .font(.system(size: 24))
@@ -1120,21 +1138,6 @@ private struct MacFeedEntriesListView: View, Equatable {
                                 .equatable()
                         }
                     }
-                }
-
-                // Immediate optimistic sent bubbles bridging the 1.5-3s transcript poll gap
-                ForEach(optimisticSends) { pending in
-                    MacFeedOptimisticBubbleView(
-                        send: pending,
-                        referenceDate: referenceDate,
-                        isAnimating: isActive
-                    )
-                }
-
-                // Unified live status card: smoothly bridges Sending -> Waiting for reply -> Agent Working
-                if let liveStatusMode {
-                    MacFeedLiveStatusCard(mode: liveStatusMode, isAnimating: isActive)
-                        .id(liveStatusCardID)
                 }
             } else {
                 ProgressView("Loading Spaces...")

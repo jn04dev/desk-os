@@ -292,6 +292,21 @@ public enum TerminalStreamEvent: Sendable, Equatable {
     case disconnected(error: String?)
 }
 
+/// Optional incremental frame update delivered alongside `TerminalStreamEvent` so native
+/// terminal hosts (`MacTerminalView`) can normalize only changed lines off `@MainActor` and
+/// apply cursor-addressed line updates without re-tokenizing or clearing the whole screen.
+public enum TerminalIncrementalUpdate: Sendable, Equatable {
+    case fullFrame(paneId: String, lines: [String], rawText: String, at: Double)
+    case lineDiff(
+        paneId: String,
+        previousLineCount: Int,
+        lineCount: Int,
+        changedLines: [TerminalLineDiffPatch],
+        fullText: String,
+        at: Double
+    )
+}
+
 public actor TerminalStreamClient {
     private let api: DeskAPIClient
     private let wsFactory: DeskWebSocketFactory
@@ -318,6 +333,7 @@ public actor TerminalStreamClient {
         format: TerminalFormat = .ansi,
         source: TerminalSource = .visible,
         lines: Int = 120,
+        onIncrementalUpdate: (@Sendable (TerminalIncrementalUpdate) -> Void)? = nil,
         onEvent: @escaping @Sendable (TerminalStreamEvent) -> Void
     ) {
         disconnect()
@@ -332,6 +348,7 @@ public actor TerminalStreamClient {
                 format: format,
                 source: source,
                 lines: lines,
+                onIncrementalUpdate: onIncrementalUpdate,
                 onEvent: onEvent
             )
         }
@@ -487,6 +504,7 @@ public actor TerminalStreamClient {
         format: TerminalFormat,
         source: TerminalSource,
         lines: Int,
+        onIncrementalUpdate: (@Sendable (TerminalIncrementalUpdate) -> Void)?,
         onEvent: @escaping @Sendable (TerminalStreamEvent) -> Void
     ) async {
         var backoff: Double = 0.8
@@ -562,10 +580,22 @@ public actor TerminalStreamClient {
                             case .terminal(let pid, _, _, let content, let at, let seq):
                                 resyncInFlight = false
                                 _ = diffBuffer.applyFullFrame(paneId: pid, lines: content, at: at, seq: seq)
+                                onIncrementalUpdate?(.fullFrame(paneId: pid, lines: diffBuffer.lines, rawText: content, at: at))
                                 onEvent(.frame(paneId: pid, lines: content, at: at))
                             case .frameDiff(let diff):
+                                let previousLineCount = diffBuffer.lines.count
                                 switch diffBuffer.applyDiff(diff) {
                                 case .frame(let pid, let reconstructed, let at):
+                                    onIncrementalUpdate?(
+                                        .lineDiff(
+                                            paneId: pid,
+                                            previousLineCount: previousLineCount,
+                                            lineCount: diff.lineCount,
+                                            changedLines: diff.changedLines,
+                                            fullText: reconstructed,
+                                            at: at
+                                        )
+                                    )
                                     onEvent(.frame(paneId: pid, lines: reconstructed, at: at))
                                 case .needsResync:
                                     if !resyncInFlight {

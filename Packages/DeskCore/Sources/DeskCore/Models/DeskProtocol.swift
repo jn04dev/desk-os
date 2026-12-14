@@ -21,8 +21,13 @@ public enum DeskProtocolConstants {
     public static let voiceDTXCapability = "voice-dtx-v1"
     public static let snapshotDeltaCapability = "snapshot-delta-v1"
     public static let lazyFeedsCapability = "lazy-feeds-v1"
+    public static let feedPatchTailCapability = "feed-patch-tail-v1"
     public static let binaryPayloadsCapability = "binary-payloads-v1"
-    public static let defaultCapabilities: [String] = [snapshotDeltaCapability, lazyFeedsCapability]
+    public static let defaultCapabilities: [String] = [
+        snapshotDeltaCapability,
+        lazyFeedsCapability,
+        feedPatchTailCapability,
+    ]
     public static let defaultCapabilitiesHeaderValue: String = defaultCapabilities.joined(separator: ",")
     public static let sampleRateHeader = "X-Desk-Sample-Rate"
     public static let conditionHeader = "X-Desk-Condition"
@@ -1545,6 +1550,18 @@ private extension KeyedEncodingContainer {
     }
 }
 
+public struct FeedPatchTail: Codable, Sendable, Equatable {
+    public let dropCount: Int
+    public let items: [FeedItem]
+    public let windowCap: Int?
+
+    public init(dropCount: Int, items: [FeedItem], windowCap: Int? = nil) {
+        self.dropCount = dropCount
+        self.items = items
+        self.windowCap = windowCap
+    }
+}
+
 public struct SpaceFeedDelta: Codable, Sendable, Equatable {
     public let spaceKey: String
     public let space: Space?
@@ -1578,6 +1595,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
     public let feedAppend: [FeedItem]?
     public let feedWindowCap: Int?
     public let feedReplace: [FeedItem]?
+    public let feedPatchTail: FeedPatchTail?
 
     public init(
         spaceKey: String,
@@ -1611,7 +1629,8 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         feedTruncated: DeltaField<Bool?> = .unchanged,
         feedAppend: [FeedItem]? = nil,
         feedWindowCap: Int? = nil,
-        feedReplace: [FeedItem]? = nil
+        feedReplace: [FeedItem]? = nil,
+        feedPatchTail: FeedPatchTail? = nil
     ) {
         self.spaceKey = spaceKey
         self.space = space
@@ -1645,6 +1664,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         self.feedAppend = feedAppend
         self.feedWindowCap = feedWindowCap
         self.feedReplace = feedReplace
+        self.feedPatchTail = feedPatchTail
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1654,7 +1674,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         case primaryPaneId, panes, artifacts, updatedAt
         case lastFinishedAt, blockedSince, lastLine, gitBranch, queuedPrompts
         case feedTotalCount, feedTruncated
-        case feedAppend, feedWindowCap, feedReplace
+        case feedAppend, feedWindowCap, feedReplace, feedPatchTail
     }
 
     public init(from decoder: Decoder) throws {
@@ -1691,6 +1711,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         self.feedAppend = try c.decodeIfPresent([FeedItem].self, forKey: .feedAppend)
         self.feedWindowCap = try c.decodeIfPresent(Int.self, forKey: .feedWindowCap)
         self.feedReplace = try c.decodeIfPresent([FeedItem].self, forKey: .feedReplace)
+        self.feedPatchTail = try c.decodeIfPresent(FeedPatchTail.self, forKey: .feedPatchTail)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1727,6 +1748,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         try c.encodeIfPresent(feedAppend, forKey: .feedAppend)
         try c.encodeIfPresent(feedWindowCap, forKey: .feedWindowCap)
         try c.encodeIfPresent(feedReplace, forKey: .feedReplace)
+        try c.encodeIfPresent(feedPatchTail, forKey: .feedPatchTail)
     }
 }
 
@@ -1871,6 +1893,14 @@ public extension DeskSnapshot {
             let nextFeed: [FeedItem]
             if let replaced = sd.feedReplace {
                 nextFeed = replaced
+            } else if let tailPatch = sd.feedPatchTail {
+                let keepCount = max(0, cur.feed.count - max(0, tailPatch.dropCount))
+                var merged = Array(cur.feed.prefix(keepCount)) + tailPatch.items
+                let cap = tailPatch.windowCap ?? sd.feedWindowCap
+                if let cap, cap >= 0, merged.count > cap {
+                    merged = Array(merged.suffix(cap))
+                }
+                nextFeed = merged
             } else if let appended = sd.feedAppend {
                 var merged = cur.feed + appended
                 if let cap = sd.feedWindowCap, cap >= 0, merged.count > cap {

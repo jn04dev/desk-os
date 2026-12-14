@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Platform-agnostic mirror of SwiftUI's `ScrollPhase` so `FeedScrollFollowState` can
 /// strictly distinguish real user scroll intent from programmatic scrolling or layout shifts.
@@ -57,6 +58,24 @@ public struct FeedScrollMetrics: Equatable, Sendable {
     public var distanceFromBottom: Double {
         (contentHeight + contentInsetBottom) - visibleMaxY
     }
+
+    /// Quantizes geometry coordinates into fixed point buckets (default 2 pt) so sub-pixel
+    /// trackpad momentum deltas do not fire redundant scroll-geometry updates.
+    public func quantized(step: Double = 2.0) -> FeedScrollMetrics {
+        guard step > 0 else { return self }
+        @inline(__always)
+        func quantize(_ value: Double) -> Double {
+            guard value.isFinite else { return 0 }
+            return (value / step).rounded() * step
+        }
+        return FeedScrollMetrics(
+            contentHeight: quantize(contentHeight),
+            visibleHeight: quantize(visibleHeight),
+            visibleMinY: quantize(visibleMinY),
+            visibleMaxY: quantize(visibleMaxY),
+            contentInsetBottom: quantize(contentInsetBottom)
+        )
+    }
 }
 
 /// Snapshot of the feed tail and content digest used to detect meaningful incoming updates
@@ -98,14 +117,16 @@ public struct FeedTailSignature: Equatable, Sendable {
         self.isWorking = isWorking
     }
 
-    /// Builds a `FeedTailSignature` with a deterministic FNV-1a 64-bit content fingerprint over
-    /// the visible feed items so mid-turn insertions, edits, and top evictions at the 150-item cap
-    /// are detected reliably even when `count` and `lastItemID` stay identical.
+    /// Builds an O(1) `FeedTailSignature` combining `feedRevision` (when supplied by
+    /// `SpaceFeedSlice`) with a bounded FNV-1a fingerprint over boundary items (`first` + last 4
+    /// items, bounded head/middle/tail byte samples) so mid-turn insertions, in-place tail edits,
+    /// turn-receipt updates, and 150-item cap evictions are detected without scanning all 150 items.
     public static func make(
         spaceKey: String,
         items: [FeedItem],
         optimisticSends: [OptimisticFeedSend],
-        isWorking: Bool
+        isWorking: Bool,
+        feedRevision: UInt64? = nil
     ) -> FeedTailSignature {
         let firstItem = items.first
         let lastItem = items.last
@@ -116,7 +137,7 @@ public struct FeedTailSignature: Equatable, Sendable {
             firstItemID: firstItem?.id ?? "",
             lastItemID: lastItem?.id ?? "",
             lastTextLength: lastItem?.text.count ?? 0,
-            contentFingerprint: computeContentFingerprint(items: items),
+            contentFingerprint: computeContentFingerprint(items: items, feedRevision: feedRevision),
             optimisticCount: optimisticSends.count,
             lastOptimisticID: lastOptimistic?.id ?? "",
             lastOptimisticPhase: lastOptimistic?.phase,
@@ -136,8 +157,12 @@ public struct FeedTailSignature: Equatable, Sendable {
             && previous.lastOptimisticID == lastOptimisticID
     }
 
-    private static func computeContentFingerprint(items: [FeedItem]) -> UInt64 {
-        guard !items.isEmpty else { return 0 }
+    private static let tailSampleItemLimit = 4
+    private static let maxSampledEdgeBytes = 256
+    private static let maxSampledMidBytes = 64
+
+    private static func computeContentFingerprint(items: [FeedItem], feedRevision: UInt64?) -> UInt64 {
+        guard !items.isEmpty || feedRevision != nil else { return 0 }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         let prime: UInt64 = 0x0000_0100_0000_01b3
 
@@ -145,6 +170,20 @@ public struct FeedTailSignature: Equatable, Sendable {
         func mixByte(_ byte: UInt8) {
             hash ^= UInt64(byte)
             hash &*= prime
+        }
+
+        @inline(__always)
+        func mixUInt64(_ value: UInt64) {
+            var v = value
+            for _ in 0..<8 {
+                mixByte(UInt8(truncatingIfNeeded: v))
+                v >>= 8
+            }
+        }
+
+        @inline(__always)
+        func mixInt(_ value: Int) {
+            mixUInt64(UInt64(bitPattern: Int64(value)))
         }
 
         @inline(__always)
@@ -156,21 +195,47 @@ public struct FeedTailSignature: Equatable, Sendable {
         }
 
         @inline(__always)
-        func mixInt(_ value: Int) {
-            var v = UInt64(bitPattern: Int64(value))
-            for _ in 0..<8 {
-                mixByte(UInt8(truncatingIfNeeded: v))
-                v >>= 8
+        func mixBoundedText(_ value: String) {
+            let utf8 = value.utf8
+            let total = utf8.count
+            mixInt(total)
+            let fullBudget = (maxSampledEdgeBytes * 2) + maxSampledMidBytes
+            if total <= fullBudget {
+                for byte in utf8 {
+                    mixByte(byte)
+                }
+                mixByte(0xfe)
+                return
             }
+            // Strictly O(1) bounded sample: first 256 bytes + middle 64 bytes + last 256 bytes.
+            var cursor = utf8.startIndex
+            for _ in 0..<maxSampledEdgeBytes {
+                mixByte(utf8[cursor])
+                cursor = utf8.index(after: cursor)
+            }
+            mixByte(0xfd)
+            let midStartOffset = max(0, (total - maxSampledMidBytes) / 2)
+            var midCursor = utf8.index(utf8.startIndex, offsetBy: midStartOffset)
+            for _ in 0..<maxSampledMidBytes {
+                mixByte(utf8[midCursor])
+                midCursor = utf8.index(after: midCursor)
+            }
+            mixByte(0xfc)
+            var tailCursor = utf8.index(utf8.endIndex, offsetBy: -maxSampledEdgeBytes)
+            for _ in 0..<maxSampledEdgeBytes {
+                mixByte(utf8[tailCursor])
+                tailCursor = utf8.index(after: tailCursor)
+            }
+            mixByte(0xfe)
         }
 
-        mixInt(items.count)
-        for item in items {
+        @inline(__always)
+        func mixItem(_ item: FeedItem) {
             mixString(item.id)
             mixString(item.role.rawValue)
             mixString(item.at)
             mixByte(item.local ? 1 : 0)
-            mixString(item.text)
+            mixBoundedText(item.text)
             if let receipt = item.turnReceipt {
                 mixByte(2)
                 mixInt(receipt.toolCount)
@@ -179,6 +244,22 @@ public struct FeedTailSignature: Equatable, Sendable {
                 }
             } else {
                 mixByte(0)
+            }
+        }
+
+        mixInt(items.count)
+        if let feedRevision {
+            mixByte(0xaa)
+            mixUInt64(feedRevision)
+        }
+
+        if let first = items.first {
+            mixItem(first)
+        }
+        if items.count > 1 {
+            let tailStart = max(1, items.count - tailSampleItemLimit)
+            for idx in tailStart..<items.count {
+                mixItem(items[idx])
             }
         }
         return hash
@@ -515,5 +596,235 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         scrollPhase = .idle
         isProgrammaticScrollInFlight = false
         hasUserInteractedInCurrentGesture = false
+    }
+}
+
+/// Platform-agnostic `@MainActor` scroll controller shared by `MacFeedView` and iOS `FeedTabView`.
+///
+/// Keeps `FeedScrollFollowState`, `scrollTask`, `scrollTaskGeneration`, and the programmatic scroll
+/// settle deadline strictly `@ObservationIgnored` so trackpad scroll ticks, streaming geometry updates,
+/// and idle `cancelPendingScroll()` calls trigger **zero** SwiftUI view invalidations.
+/// Only `isFollowingBottom` and `shouldShowJumpToLatestPill` are observable and mutated strictly
+/// on real state transitions.
+@MainActor
+@Observable
+public final class FeedScrollController {
+    public private(set) var isFollowingBottom: Bool = true
+    public private(set) var shouldShowJumpToLatestPill: Bool = false
+
+    @ObservationIgnored private var state = FeedScrollFollowState()
+    @ObservationIgnored private var scrollTask: Task<Void, Never>?
+    @ObservationIgnored private var scrollTaskGeneration: UInt64 = 0
+    @ObservationIgnored private var programmaticGuardDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private let nonAnimatedSettleDuration: Duration
+    @ObservationIgnored private let animatedSettleDuration: Duration
+    @ObservationIgnored public var onUIStateChange: ((_ isFollowingBottom: Bool, _ shouldShowJumpToLatestPill: Bool) -> Void)?
+
+    public init(
+        nonAnimatedSettleDuration: Duration = .milliseconds(45),
+        animatedSettleDuration: Duration = .milliseconds(250)
+    ) {
+        self.nonAnimatedSettleDuration = nonAnimatedSettleDuration
+        self.animatedSettleDuration = animatedSettleDuration
+    }
+
+    public var isProgrammaticScrollInFlight: Bool {
+        if state.isProgrammaticScrollInFlight {
+            return true
+        }
+        if let deadline = programmaticGuardDeadline {
+            return ContinuousClock.now < deadline
+        }
+        return false
+    }
+
+    public var hasPendingScrollTask: Bool {
+        scrollTask != nil
+    }
+
+    public var currentGeneration: UInt64 {
+        scrollTaskGeneration
+    }
+
+    public var isUserScrollActive: Bool {
+        state.isUserScrollActive
+    }
+
+    @discardableResult
+    public func handleScrollPhaseChange(
+        from oldPhase: FeedScrollPhase,
+        to newPhase: FeedScrollPhase
+    ) -> FeedScrollGeometryEffect {
+        let withinGuardWindow: Bool
+        if let deadline = programmaticGuardDeadline {
+            withinGuardWindow = ContinuousClock.now < deadline
+        } else {
+            withinGuardWindow = false
+        }
+
+        if newPhase == .interacting {
+            programmaticGuardDeadline = nil
+        }
+
+        let effect = state.handleScrollPhaseChange(from: oldPhase, to: newPhase)
+
+        // Preserve programmatic scroll protection across transient `.idle` callbacks until the
+        // settle window expires so delayed AppKit/UIKit geometry ticks cannot falsely disengage.
+        if newPhase == .idle && withinGuardWindow {
+            state.beginProgrammaticScroll()
+        }
+
+        if effect == .cancelPendingScroll {
+            cancelPendingScroll()
+        }
+        syncObservedUIState()
+        return effect
+    }
+
+    @discardableResult
+    public func handleScrollMetrics(
+        from old: FeedScrollMetrics,
+        to new: FeedScrollMetrics
+    ) -> FeedScrollGeometryEffect {
+        if let deadline = programmaticGuardDeadline, ContinuousClock.now >= deadline, scrollTask == nil {
+            programmaticGuardDeadline = nil
+            state.endProgrammaticScroll()
+        }
+        guard old != new else { return .none }
+        let effect = state.handleScrollMetrics(from: old, to: new)
+        if effect == .cancelPendingScroll {
+            cancelPendingScroll()
+        }
+        syncObservedUIState()
+        return effect
+    }
+
+    @discardableResult
+    public func handleTailChange(
+        from old: FeedTailSignature,
+        to new: FeedTailSignature,
+        hasVisibleContent: Bool
+    ) -> FeedTailUpdateEffect {
+        let effect = state.handleTailChange(
+            from: old,
+            to: new,
+            hasVisibleContent: hasVisibleContent
+        )
+        syncObservedUIState()
+        return effect
+    }
+
+    @discardableResult
+    public func handleBecameActive() -> FeedTailUpdateEffect {
+        programmaticGuardDeadline = nil
+        let effect = state.handleBecameActive()
+        syncObservedUIState()
+        return effect
+    }
+
+    public func jumpToLatest() {
+        state.jumpToLatest()
+        syncObservedUIState()
+    }
+
+    public func userSubmittedPrompt() {
+        state.userSubmittedPrompt()
+        syncObservedUIState()
+    }
+
+    public func clearPendingScrollIfUnused() {
+        state.clearPendingScrollIfUnused()
+        syncObservedUIState()
+    }
+
+    public func resetForContextChange() {
+        cancelPendingScroll()
+        state.resetForContextChange()
+        syncObservedUIState()
+    }
+
+    /// Cancels any in-flight or pending programmatic scroll. Strictly no-ops when idle so
+    /// repeated scroll ticks never bump generations or trigger unnecessary work.
+    public func cancelPendingScroll() {
+        guard scrollTask != nil || state.isProgrammaticScrollInFlight || programmaticGuardDeadline != nil else {
+            return
+        }
+        scrollTaskGeneration &+= 1
+        scrollTask?.cancel()
+        scrollTask = nil
+        programmaticGuardDeadline = nil
+        state.endProgrammaticScroll()
+        syncObservedUIState()
+    }
+
+    /// Schedules a one-way programmatic scroll to bottom, asserting the programmatic guard
+    /// synchronously before yielding and holding it across the settle duration (`>= 45ms`) so
+    /// delayed scroll-geometry notifications are never misclassified as user scroll-up intent.
+    public func scheduleScrollToBottom(
+        animated: Bool,
+        isExplicitUserAction: Bool,
+        reduceMotion: Bool,
+        isActive: @escaping @MainActor () -> Bool,
+        performScroll: @escaping @MainActor (_ shouldAnimate: Bool) -> Void
+    ) {
+        if scrollTask != nil {
+            scrollTask?.cancel()
+            scrollTask = nil
+        }
+        scrollTaskGeneration &+= 1
+        let myGen = scrollTaskGeneration
+        let shouldAnimate = animated && isExplicitUserAction && !reduceMotion
+        let settleDuration = shouldAnimate ? animatedSettleDuration : nonAnimatedSettleDuration
+
+        // Assert guard synchronously BEFORE yielding so any intervening layout-shift ticks stay guarded.
+        state.beginProgrammaticScroll()
+        programmaticGuardDeadline = ContinuousClock.now + settleDuration
+
+        scrollTask = Task { @MainActor [weak self] in
+            // Wait one layout pass so composer height collapse and new bubble layout settle first.
+            await Task.yield()
+            guard let self, !Task.isCancelled, self.scrollTaskGeneration == myGen else { return }
+            guard isActive(), self.state.isFollowingBottom else {
+                self.finishProgrammaticScroll(generation: myGen)
+                return
+            }
+            if !isExplicitUserAction && self.state.isUserScrollActive {
+                self.finishProgrammaticScroll(generation: myGen)
+                return
+            }
+
+            self.state.beginProgrammaticScroll()
+            self.programmaticGuardDeadline = ContinuousClock.now + settleDuration
+            performScroll(shouldAnimate)
+
+            try? await Task.sleep(for: settleDuration)
+            guard !Task.isCancelled, self.scrollTaskGeneration == myGen else { return }
+            self.finishProgrammaticScroll(generation: myGen)
+        }
+    }
+
+    private func finishProgrammaticScroll(generation myGen: UInt64) {
+        guard scrollTaskGeneration == myGen else { return }
+        scrollTask = nil
+        programmaticGuardDeadline = nil
+        state.endProgrammaticScroll()
+        syncObservedUIState()
+    }
+
+    private func syncObservedUIState() {
+        let nextFollowing = state.isFollowingBottom
+        let nextShowPill = state.shouldShowJumpToLatestPill
+        var changed = false
+        if isFollowingBottom != nextFollowing {
+            isFollowingBottom = nextFollowing
+            changed = true
+        }
+        if shouldShowJumpToLatestPill != nextShowPill {
+            shouldShowJumpToLatestPill = nextShowPill
+            changed = true
+        }
+        if changed {
+            onUIStateChange?(isFollowingBottom, shouldShowJumpToLatestPill)
+        }
     }
 }

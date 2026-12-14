@@ -55,7 +55,7 @@ struct MacRootView: View {
                 }
             }
         }
-        .onChange(of: store.snapshot.spaces.map(\.spaceKey)) { _, _ in
+        .onChange(of: store.spaceKeys) { _, _ in
             router.syncSelectionFromStore(store)
         }
         .onChange(of: store.isConnected) { _, connected in

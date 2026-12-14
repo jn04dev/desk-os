@@ -271,10 +271,10 @@ struct SnapshotDeltaAndLazyFeedTests {
 
         let api = DeskAPIClient(auth: auth, transport: transport)
         let snapReq = try await api.makeRequest(method: "GET", path: "/api/snapshot")
-        #expect(snapReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1")
+        #expect(snapReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
 
         let wsReq = try await api.makeWebSocketRequest(path: "/api/ws")
-        #expect(wsReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1")
+        #expect(wsReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
 
         let fetched = try await api.fetchSpaceFeed(spaceKey: "beta", limit: 150)
         #expect(fetched.ok)
@@ -284,7 +284,7 @@ struct SnapshotDeltaAndLazyFeedTests {
         #expect(!fetched.hasMore)
         let feedReq = try #require(transport.recordedRequests.first { $0.url?.path == "/api/spaces/beta/feed" })
         #expect(feedReq.url?.query?.contains("limit=150") == true)
-        #expect(feedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1")
+        #expect(feedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
 
         // Locked private Space feed returns decoded locked:true cleanly on 403
         let locked = try await api.fetchSpaceFeed(spaceKey: "private-vault", limit: 150)
@@ -332,9 +332,9 @@ struct SnapshotDeltaAndLazyFeedTests {
         }
         let openedReq = try #require(wsFactory.lastRequest)
         let query = openedReq.url?.query ?? ""
-        #expect(query.contains("caps=snapshot-delta-v1,lazy-feeds-v1"))
+        #expect(query.contains("caps=snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1"))
         #expect(query.contains("activeSpace=alpha"))
-        #expect(openedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1")
+        #expect(openedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
 
         // 1. Server sends initial full snapshot with seq: 1
         let snap1 = Self.makeSnapshot(
