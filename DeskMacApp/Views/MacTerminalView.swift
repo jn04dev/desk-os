@@ -521,7 +521,7 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
     let lifecycle: MacTerminalLifecycleController
     let fontSize: CGFloat
     let isDark: Bool
-    let terminalBackground: Color
+    let terminalBackground: SwiftUI.Color
     let onSendBytes: ([UInt8]) -> Void
 
     func makeCoordinator() -> Coordinator {
