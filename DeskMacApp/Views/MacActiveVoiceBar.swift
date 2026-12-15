@@ -255,6 +255,7 @@ struct MacActiveVoiceBar: View {
                 }
                 .buttonStyle(MacScalePressButtonStyle())
                 .disabled(voice.isDirectLocalAudio)
+                .opacity(voice.isDirectLocalAudio ? 0.4 : 1)
                 .popover(isPresented: $showVolumePopover, arrowEdge: .top) {
                     MacVoiceVolumePopover(store: store)
                         .environment(\.deskPalette, palette)
