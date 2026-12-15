@@ -187,18 +187,27 @@ struct MacActiveVoiceBar: View {
                         .help("Interrupt speaking (barge-in)")
                     }
 
-                    Button {
-                        voice.toggleMute()
-                    } label: {
-                        Image(systemName: voice.isMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(voice.isMuted ? .black : palette.inkPrimary)
-                            .frame(width: 30, height: 30)
-                            .background(voice.isMuted ? palette.accent : palette.surface, in: Circle())
-                            .overlay(Circle().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                    if voice.isDirectLocalAudio {
+                        // Desk is not holding the mic: agy uses this Mac's own mic and speakers.
+                        Label(isCompactWidth ? "Direct" : "Direct Mac Audio", systemImage: "laptopcomputer")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
+                            .help("agy is using this Mac's own microphone and speakers. Use f6 in agy to mute.")
+                    } else {
+                        Button {
+                            voice.toggleMute()
+                        } label: {
+                            Image(systemName: voice.isMuted ? "mic.slash.fill" : "mic.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(voice.isMuted ? .black : palette.inkPrimary)
+                                .frame(width: 30, height: 30)
+                                .background(voice.isMuted ? palette.accent : palette.surface, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                        }
+                        .buttonStyle(MacScalePressButtonStyle())
+                        .help(voice.isMuted ? "Unmute (⌘⇧M)" : "Mute (⌘⇧M)")
                     }
-                    .buttonStyle(MacScalePressButtonStyle())
-                    .help(voice.isMuted ? "Unmute (⌘⇧M)" : "Mute (⌘⇧M)")
                 }
 
                 Button {
@@ -245,6 +254,7 @@ struct MacActiveVoiceBar: View {
                     .foregroundStyle(boosted ? palette.accent : (modified ? palette.voiceActive : palette.inkPrimary))
                 }
                 .buttonStyle(MacScalePressButtonStyle())
+                .disabled(voice.isDirectLocalAudio)
                 .popover(isPresented: $showVolumePopover, arrowEdge: .top) {
                     MacVoiceVolumePopover(store: store)
                         .environment(\.deskPalette, palette)

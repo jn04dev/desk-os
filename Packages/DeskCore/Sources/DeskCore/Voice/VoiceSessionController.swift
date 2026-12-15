@@ -137,6 +137,8 @@ public final class VoiceSessionController {
     public private(set) var detail: String = ""
     public private(set) var errorMessage: String?
     public private(set) var busyTakeoverPending: Bool = false
+    /// Desk Server runs on this same Mac and `agy` uses the Mac's own mic and speakers: no AVAudioEngine, no mute.
+    public private(set) var isDirectLocalAudio: Bool = false
 
     public private(set) var pendingConfirm: VoicePendingConfirm?
     public private(set) var transcriptLines: [VoiceLine] = []
@@ -308,6 +310,7 @@ public final class VoiceSessionController {
         status = .connecting
         detail = "Starting Live Voice..."
         isOpen = true
+        isDirectLocalAudio = false
         activeSessionId = nil
         isMuted = false
         isAudioPaused = false
@@ -353,7 +356,8 @@ public final class VoiceSessionController {
                 paneId: space?.primaryPaneId,
                 speakReplies: speakReplies,
                 takeover: takeover ? true : nil,
-                capabilities: voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : []
+                capabilities: (voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : [])
+                    + [DeskProtocolConstants.voiceDirectCapability]
             )
 
             // Bail out cleanly if user hung up or restarted while awaiting /api/voice.
@@ -392,6 +396,7 @@ public final class VoiceSessionController {
             if let eng = resp.engine {
                 engineStatus = eng
             }
+            isDirectLocalAudio = resp.audioTransport == .direct
 
             // Build WS upgrade request with Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>,
             // opt-in voice-dtx-v1 capability negotiation, and NO X-Desk-Local-Unlock header.
@@ -415,6 +420,14 @@ public final class VoiceSessionController {
             openedWS = ws
             wsTask = ws
             ws.resume()
+
+            if isDirectLocalAudio {
+                // `agy` already hears and speaks through this Mac: keep only the control and status socket.
+                startPingLoop(ws: ws, generation: myGen)
+                startReceiveLoop(ws: ws, generation: myGen)
+                syncNowPlaying()
+                return
+            }
 
             // Subscribe to live audio route / VPIO / capture diagnostics and playout drain events before starting engine.
             audioEngine.setPlaybackVolume(playbackVolume)
@@ -509,7 +522,7 @@ public final class VoiceSessionController {
     }
 
     public func setMuted(_ muted: Bool) {
-        guard isOpen else { return }
+        guard isOpen, !isDirectLocalAudio else { return }
         isMuted = muted
         if !muted {
             audioEngine.resumeIfNeeded()
@@ -648,6 +661,7 @@ public final class VoiceSessionController {
 
         wsTask?.close(code: 1000, reason: "user hangup")
         wsTask = nil
+        isDirectLocalAudio = false
 
         audioEngine.setDiagnosticsHandler(nil)
         audioEngine.setPlayoutDrainedHandler(nil)
@@ -979,6 +993,7 @@ public final class VoiceSessionController {
               sessionGeneration == myGen,
               !isMuted,
               !isAudioPaused,
+              !isDirectLocalAudio,
               (status == .listening || status == .ready)
         else {
             return
@@ -1043,7 +1058,9 @@ public final class VoiceSessionController {
                 try? await Task.sleep(for: .seconds(18))
                 guard !Task.isCancelled else { break }
                 guard let self, self.isOpen, self.sessionGeneration == myGen else { break }
-                if let data = try? VoiceCommand.ping.encodeJSON(),
+                // With no uplink audio, `keepalive` (unlike `ping`) keeps the server's idle reset from hanging up.
+                let command: VoiceCommand = self.isDirectLocalAudio ? .keepalive : .ping
+                if let data = try? command.encodeJSON(),
                    let str = String(data: data, encoding: .utf8)
                 {
                     try? await ws.sendText(str)

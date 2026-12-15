@@ -145,7 +145,7 @@ struct VoiceDTXTests {
 
         await controller.start(space: makeSpace())
         let postReq = try #require(postCapture.snapshot())
-        #expect(postReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "voice-dtx-v1")
+        #expect(postReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "voice-dtx-v1,voice-direct-v1")
         #expect(postReq.value(forHTTPHeaderField: DeskProtocolConstants.localUnlockHeader) == nil)
 
         let wsReq = try #require(wsFactory.lastRequest)

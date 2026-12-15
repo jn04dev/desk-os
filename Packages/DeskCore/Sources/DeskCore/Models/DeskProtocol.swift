@@ -19,6 +19,7 @@ public enum DeskProtocolConstants {
     public static let buildHeader = "X-Desk-Build"
     public static let capabilitiesHeader = "X-Desk-Capabilities"
     public static let voiceDTXCapability = "voice-dtx-v1"
+    public static let voiceDirectCapability = "voice-direct-v1"
     public static let snapshotDeltaCapability = "snapshot-delta-v1"
     public static let lazyFeedsCapability = "lazy-feeds-v1"
     public static let feedPatchTailCapability = "feed-patch-tail-v1"
@@ -1183,6 +1184,16 @@ public enum VoiceDTXReason: String, Codable, Sendable, Equatable {
     case silence = "silence"
 }
 
+/// How Live Voice audio flows. `direct`: Desk Server's own Mac runs `agy` on its mic and speakers and the client
+/// streams no audio. `tunnel` (the default when omitted or unknown): PCM16 over `/api/voicews`.
+public enum VoiceAudioTransport: String, Codable, Sendable, Equatable {
+    case direct, tunnel
+
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: (try? decoder.singleValueContainer().decode(String.self)) ?? "") ?? .tunnel
+    }
+}
+
 public struct VoiceSessionResponse: Codable, Sendable, Equatable {
     public let ok: Bool
     public let busy: Bool?
@@ -1194,6 +1205,7 @@ public struct VoiceSessionResponse: Codable, Sendable, Equatable {
     public let target: VoiceTargetSummary?
     public let idleResetS: Double?
     public let capabilities: [String]?
+    public let audioTransport: VoiceAudioTransport?
     public let error: String?
 }
 
@@ -1221,6 +1233,7 @@ public struct VoiceConfirmResponse: Codable, Sendable, Equatable {
 
 public enum VoiceCommand: Sendable, Equatable {
     case ping
+    case keepalive
     case resume
     case bargeIn
     case endTurn
@@ -1242,6 +1255,8 @@ public enum VoiceCommand: Sendable, Equatable {
         switch self {
         case .ping:
             dict["type"] = "ping"
+        case .keepalive:
+            dict["type"] = "keepalive"
         case .resume:
             dict["type"] = "resume"
         case .bargeIn:
