@@ -195,7 +195,7 @@ struct MacSettingsSheet: View {
                     HStack {
                         switch updater.state {
                         case .idle:
-                            Text("Private updates via Desk v2")
+                            Text("Signed updates via Desk Server and GitHub")
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.inkSecondary)
                             Spacer()

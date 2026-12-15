@@ -44,16 +44,21 @@ struct MacRootView: View {
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .animation(.easeOut(duration: 0.16), value: store.toast?.id)
         .animation(.easeOut(duration: 0.14), value: router.showQuickJump)
+        // Attached at the root (not the workspace) so Check for Updates also works before pairing.
+        .sheet(isPresented: $updater.showUpdateSheet) {
+            MacUpdateSheet(updater: updater)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
         .task {
             await notificationManager.refreshStatus()
             await store.bootstrap()
             router.syncSelectionFromStore(store)
             if store.isPaired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
-                if store.isConnected {
-                    updater.scheduleStartupCheckIfNeeded()
-                }
             }
+            // Calm, silent check: Desk Server when connected, plus the public signed feed.
+            updater.scheduleStartupCheckIfNeeded()
         }
         .onChange(of: store.spaceKeys) { _, _ in
             router.syncSelectionFromStore(store)
@@ -76,6 +81,7 @@ struct MacRootView: View {
                 router.showQuickJump = false
                 router.showSettings = false
                 updater.resetForUnpair()
+                updater.scheduleStartupCheckIfNeeded()
             }
         }
     }

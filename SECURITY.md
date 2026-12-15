@@ -32,5 +32,7 @@ Do not open public issues for suspected security bugs. Include reproduction step
 ### Signed macOS In-App Updates
 
 - `DeskMacApp` verifies an Ed25519 signature over the canonical release manifest (`latest.json`) and validates SHA-256 and bundle ID before staging or replacing `Desk.app`.
+- Two sources, one verification pipeline: the paired Desk Server serves schema `desk-mac-release-v1` (authenticated `downloadPath`), and the public feed serves `desk-mac-release-v2`, which signs the absolute HTTPS `downloadUrl` and the SHA-256 of the release notes. Each source accepts only its own schema, and the schema name opens the signed payload, so a signature can never be replayed across schemas.
+- The public feed uses a separate ephemeral `URLSession` with no cookies, cache, or credentials, and never sends `Authorization`, Bearer, or `X-Desk-*` headers. Download URLs must start with the configured release prefix; redirects are followed only over HTTPS to allow-listed release hosts, and anything else fails closed. Downloads abort once they exceed the signed `sizeBytes`.
 - Private signing keys live strictly outside the repository (`~/.desk-v2/keys/mac-update-ed25519.key`, mode `0600`).
 - Builders shipping their own signed releases can configure `DeskMacUpdateKeyId` and `DeskMacUpdatePublicKey` in `DeskMacApp/Info.plist` or `Config/LocalMac.xcconfig`.

@@ -51,7 +51,7 @@ struct MacUpdateSheet: View {
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Checking Desk v2 for macOS updates...")
+                Text("Checking for macOS updates...")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.inkSecondary)
             }
@@ -161,6 +161,10 @@ struct MacUpdateSheet: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(palette.inkTertiary)
             }
+
+            Label("Signed release from \(release.sourceDisplayName)", systemImage: "checkmark.seal")
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.inkTertiary)
 
             let trimmedNotes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedNotes.isEmpty {

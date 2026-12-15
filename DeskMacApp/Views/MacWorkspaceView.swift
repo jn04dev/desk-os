@@ -77,11 +77,6 @@ struct MacWorkspaceView: View {
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
-        .sheet(isPresented: $updater.showUpdateSheet) {
-            MacUpdateSheet(updater: updater)
-                .environment(\.deskPalette, palette)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
         .sheet(isPresented: $router.showCreateSpace) {
             MacCreateSpaceSheet(store: store)
                 .environment(\.deskPalette, palette)

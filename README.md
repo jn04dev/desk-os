@@ -58,6 +58,16 @@ Set `DESK_MAC_BUNDLE_ID` if you overrode `BUNDLE_ID_PREFIX` in `Config/Local.xcc
 ./scripts/stage-mac-release.sh --notes "Release notes"
 ```
 
+### Publish a Signed macOS Release to GitHub Releases
+
+Desk on Mac also checks a public signed feed, so updates work before pairing or while Desk Server is offline:
+
+```bash
+./scripts/publish-mac-release.sh --repo <owner/repo> --notes "Release notes" [--skip-build] [--dry-run]
+```
+
+This uploads `Desk-<version>-macOS-universal.zip`, `.dmg`, and the signed `desk-mac-latest.json` to tag `desk-<version>`, then the manifest to the rolling tag `desk-mac-latest`. Forks point the app at their own feed with the `Info.plist` keys `DeskMacUpdateFeedURL` and `DeskMacUpdateAllowedDownloadPrefix` (an empty feed URL disables the remote feed).
+
 ### Build iOS Sideload IPA (SideStore / AltStore)
 
 1. For direct Xcode USB or Wi-Fi runs, create `Config/Local.xcconfig`, open `Desk.xcodeproj`, and press **Cmd + R**.

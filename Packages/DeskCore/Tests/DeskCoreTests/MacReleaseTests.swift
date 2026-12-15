@@ -206,7 +206,7 @@ struct MacReleaseTests {
             func append(_ v: Double) { lock.withLock { values.append(v) } }
         }
         let box = ProgressBox()
-        try await api.downloadMacRelease(to: goodDest, expectedPath: release.downloadPath) { frac in
+        try await api.downloadMacRelease(to: goodDest, expectedPath: try #require(release.downloadPath)) { frac in
             box.append(frac)
         }
         #expect(try Data(contentsOf: goodDest) == zipPayload)

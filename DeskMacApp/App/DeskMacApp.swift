@@ -87,10 +87,11 @@ private struct DeskMacCommands: Commands {
         CommandGroup(replacing: .newItem) {}
 
         CommandGroup(after: .appInfo) {
+            // Works unpaired too: the public signed release feed needs no Desk Server.
             Button("Check for Updates...") {
                 updater.checkForUpdates(userInitiated: true)
             }
-            .disabled(!store.isPaired)
+            .disabled(updater.isBusyInstalling)
         }
 
         CommandGroup(replacing: .appSettings) {

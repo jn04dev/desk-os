@@ -1,8 +1,31 @@
+import CryptoKit
 import Darwin
 import Foundation
 
-/// Metadata describing the latest staged Universal macOS build served by Desk v2
-/// at `GET /api/releases/mac/latest`.
+/// Signed manifest schemas. The schema is part of the signed canonical payload, so a signature made
+/// for one schema can never verify as the other.
+public enum MacReleaseSchema: String, Sendable, Equatable {
+    /// Desk Server (`GET /api/releases/mac/latest`): authenticated `downloadPath` on the paired server.
+    case deskServerV1 = "desk-mac-release-v1"
+    /// Public HTTPS release feed (`desk-mac-latest.json`): signed absolute `downloadUrl`.
+    case remoteV2 = "desk-mac-release-v2"
+}
+
+/// Where a candidate macOS update was discovered. Each source accepts exactly one manifest schema.
+public enum MacUpdateSource: String, Sendable, Equatable {
+    case deskServer
+    case remoteFeed
+
+    public var requiredSchema: MacReleaseSchema {
+        switch self {
+        case .deskServer: return .deskServerV1
+        case .remoteFeed: return .remoteV2
+        }
+    }
+}
+
+/// Metadata describing a staged Universal macOS build, served either by Desk v2 at
+/// `GET /api/releases/mac/latest` (schema v1) or by a public signed release feed (schema v2).
 public struct MacReleaseInfo: Codable, Sendable, Equatable {
     public static let defaultBundleId = "dev.jn04.desk.mac"
     public static var expectedBundleId: String {
@@ -26,7 +49,12 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
     public let sizeBytes: Int64
     public let publishedAt: String
     public let notes: String
-    public let downloadPath: String
+    /// Schema v1 only: path beneath `/api/releases/mac/` on the paired Desk Server.
+    public let downloadPath: String?
+    /// Schema v2 only: absolute HTTPS URL of the release `.zip`, bound by the signature.
+    public let downloadUrl: String?
+    /// Explicit schema marker. Optional for v1 (legacy manifests omit it), required for v2.
+    public let schema: String?
     public let signature: String?
     public let keyId: String?
     public let signedAt: String?
@@ -42,7 +70,9 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
         sizeBytes: Int64,
         publishedAt: String,
         notes: String = "",
-        downloadPath: String,
+        downloadPath: String? = nil,
+        downloadUrl: String? = nil,
+        schema: String? = nil,
         signature: String? = nil,
         keyId: String? = nil,
         signedAt: String? = nil
@@ -58,6 +88,8 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
         self.publishedAt = publishedAt
         self.notes = notes
         self.downloadPath = downloadPath
+        self.downloadUrl = downloadUrl
+        self.schema = schema
         self.signature = signature
         self.keyId = keyId
         self.signedAt = signedAt
@@ -75,6 +107,8 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
         case publishedAt
         case notes
         case downloadPath
+        case downloadUrl
+        case schema
         case signature
         case keyId
         case signedAt
@@ -92,7 +126,9 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
         sizeBytes = try c.decode(Int64.self, forKey: .sizeBytes)
         publishedAt = try c.decode(String.self, forKey: .publishedAt)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
-        downloadPath = try c.decode(String.self, forKey: .downloadPath)
+        downloadPath = try c.decodeIfPresent(String.self, forKey: .downloadPath)
+        downloadUrl = try c.decodeIfPresent(String.self, forKey: .downloadUrl)
+        schema = try c.decodeIfPresent(String.self, forKey: .schema)
         signature = try c.decodeIfPresent(String.self, forKey: .signature)
         keyId = try c.decodeIfPresent(String.self, forKey: .keyId)
         signedAt = try c.decodeIfPresent(String.self, forKey: .signedAt)
@@ -120,7 +156,47 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
 
     /// True iff `downloadPath` strictly stays beneath `/api/releases/mac/` with no traversal or injection.
     public var hasValidDownloadPath: Bool {
-        Self.isValidDownloadPath(downloadPath)
+        guard let downloadPath else { return false }
+        return Self.isValidDownloadPath(downloadPath)
+    }
+
+    /// The manifest schema implied by its download location, or `nil` when ambiguous or inconsistent.
+    /// Exactly one of `downloadPath` (v1) or `downloadUrl` (v2) must be present; v2 must also declare
+    /// `schema == "desk-mac-release-v2"`, and a v1 manifest may only declare the v1 schema.
+    public var releaseSchema: MacReleaseSchema? {
+        switch (downloadPath, downloadUrl) {
+        case (.some, nil):
+            guard schema == nil || schema == MacReleaseSchema.deskServerV1.rawValue else { return nil }
+            return .deskServerV1
+        case (nil, .some):
+            guard schema == MacReleaseSchema.remoteV2.rawValue else { return nil }
+            return .remoteV2
+        default:
+            return nil
+        }
+    }
+
+    /// Short user-facing label for where this release downloads from.
+    public var sourceDisplayName: String {
+        switch releaseSchema {
+        case .deskServerV1:
+            return "Desk Server"
+        case .remoteV2:
+            let host = downloadUrl.flatMap { URL(string: $0)?.host?.lowercased() } ?? ""
+            if host == "github.com" { return "GitHub Releases" }
+            return host.isEmpty ? "Release feed" : host
+        case nil:
+            return "Unknown source"
+        }
+    }
+
+    /// Lowercase hex SHA-256 of the UTF-8 release notes, bound into the v2 signature.
+    public var notesSHA256: String {
+        MacReleaseInfo.sha256Hex(Data(notes.utf8))
+    }
+
+    static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Validates that a server-supplied release download path is strictly confined to `/api/releases/mac/`.
@@ -195,7 +271,7 @@ public struct MacReleaseInfo: Codable, Sendable, Equatable {
         return 0
     }
 
-    /// Returns true iff this release targets `dev.jn04.desk.mac` and is strictly newer than the
+    /// Returns true iff this release targets the running bundle ID and is strictly newer than the
     /// provided installed marketing version and build number. Fails closed (`false`) on malformed inputs.
     public func isNewer(thanVersion currentVersion: String, build currentBuild: Int) -> Bool {
         guard bundleId == Self.expectedBundleId else { return false }

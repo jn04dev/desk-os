@@ -33,6 +33,26 @@ private enum MacUpdateError: LocalizedError {
     }
 }
 
+/// Download route for a verified release: authenticated Desk Server path (v1) or unauthenticated
+/// allow-listed HTTPS feed (v2). Both write into the same private staging file for identical verification.
+private enum MacReleaseDownloader: Sendable {
+    case deskServer(DeskAPIClient, path: String)
+    case remoteFeed(MacRemoteReleaseClient)
+
+    func download(
+        _ release: MacReleaseInfo,
+        to zipURL: URL,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        switch self {
+        case .deskServer(let api, let path):
+            try await api.downloadMacRelease(to: zipURL, expectedPath: path, progress: progress)
+        case .remoteFeed(let client):
+            try await client.downloadRelease(release, to: zipURL, progress: progress)
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class MacUpdateManager {
@@ -141,12 +161,16 @@ final class MacUpdateManager {
     """
 
     private let store: DeskStore
+    /// Public signed HTTPS release feed (`nil` when disabled or misconfigured via `Info.plist`).
+    private let remoteFeed: MacRemoteUpdateFeed?
     private var startupCheckTask: Task<Void, Never>?
     private var activeTask: Task<Void, Never>?
     private var taskGeneration: UInt64 = 0
     private(set) var isLaunchingSwapper = false
     private(set) var hasHandedOffToSwapper = false
     private var hasDoneAutoCheckForSession = false
+    /// True once any check this session has included the paired Desk Server.
+    private var hasCheckedDeskServerThisSession = false
     private var userInteractedWithUpdate = false
     private var lastKnownRelease: MacReleaseInfo?
 
@@ -154,8 +178,9 @@ final class MacUpdateManager {
     var showUpdateSheet: Bool = false
     var lastCheckedAt: Date?
 
-    init(store: DeskStore) {
+    init(store: DeskStore, bundle: Bundle = .main) {
         self.store = store
+        self.remoteFeed = MacRemoteUpdateFeed.resolved(infoDictionary: bundle.infoDictionary)
         Task.detached(priority: .utility) {
             MacUpdateStagingCleaner.cleanupStaleDirectories()
         }
@@ -234,14 +259,19 @@ final class MacUpdateManager {
 
     // MARK: - Session Lifecycle & Checking
 
+    /// Schedules one calm, silent startup check per session. It runs even when Desk is unpaired (remote feed
+    /// only), and runs one follow-up when the paired Desk Server becomes reachable after a remote-only check.
     func scheduleStartupCheckIfNeeded() {
-        guard store.isPaired, store.isConnected else { return }
-        guard !hasDoneAutoCheckForSession, startupCheckTask == nil else { return }
+        guard startupCheckTask == nil, !isLaunchingSwapper else { return }
+        if hasDoneAutoCheckForSession {
+            guard canReachDeskServer, !hasCheckedDeskServerThisSession else { return }
+        }
         hasDoneAutoCheckForSession = true
         startupCheckTask = Task { [weak self] in
-            defer { self?.startupCheckTask = nil }
             try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let self, self.store.isPaired, self.store.isConnected else { return }
+            // Cancellation only comes from resetForUnpair, which already cleared the handle.
+            guard !Task.isCancelled, let self else { return }
+            self.startupCheckTask = nil
             self.checkForUpdates(userInitiated: false)
         }
     }
@@ -253,6 +283,7 @@ final class MacUpdateManager {
         activeTask?.cancel()
         activeTask = nil
         hasDoneAutoCheckForSession = false
+        hasCheckedDeskServerThisSession = false
         userInteractedWithUpdate = false
         lastKnownRelease = nil
         showUpdateSheet = false
@@ -264,8 +295,14 @@ final class MacUpdateManager {
         showUpdateSheet = true
     }
 
+    private var canReachDeskServer: Bool {
+        store.isPaired && store.isConnected
+    }
+
+    /// Checks the paired Desk Server (when connected) and the public signed feed concurrently, then
+    /// surfaces the strictly newer verified release (ties go to Desk Server).
     func checkForUpdates(userInitiated: Bool) {
-        guard store.isPaired, !isLaunchingSwapper else { return }
+        guard !isLaunchingSwapper else { return }
 
         if userInitiated {
             userInteractedWithUpdate = true
@@ -285,70 +322,61 @@ final class MacUpdateManager {
             state = .checking
         }
 
-        let api = store.api
-        let installedVersion = currentVersion
-        let installedBuild = currentBuild
-        let hostOS = Self.currentHostOSVersion
+        let context = MacUpdateCheckContext(
+            installedVersion: currentVersion,
+            installedBuild: currentBuild,
+            hostOSVersion: Self.currentHostOSVersion,
+            trustedPublicKeysById: Self.resolvedTrustedPublicKeys(),
+            feed: remoteFeed
+        )
+        let deskServerFetch: (@Sendable () async throws -> MacReleaseResponse)?
+        if canReachDeskServer {
+            let api = store.api
+            deskServerFetch = { try await api.fetchLatestMacRelease() }
+            hasCheckedDeskServerThisSession = true
+        } else {
+            deskServerFetch = nil
+        }
+        let remoteFeedFetch: (@Sendable () async throws -> MacRemoteManifestFetchResult)?
+        if let remoteFeed {
+            let client = MacRemoteReleaseClient(feed: remoteFeed)
+            remoteFeedFetch = { try await client.fetchLatestManifest() }
+        } else {
+            remoteFeedFetch = nil
+        }
 
         taskGeneration &+= 1
         let gen = taskGeneration
         activeTask?.cancel()
         activeTask = Task { [weak self] in
+            let resolution = await MacUpdateResolver.resolve(
+                deskServerFetch: deskServerFetch,
+                remoteFeedFetch: remoteFeedFetch,
+                context: context
+            )
             guard let self else { return }
-            defer {
-                if self.taskGeneration == gen {
-                    self.activeTask = nil
-                }
+            guard self.taskGeneration == gen else { return }
+            self.activeTask = nil
+            guard !Task.isCancelled else {
+                if case .checking = self.state { self.state = .idle }
+                return
             }
+            self.lastCheckedAt = Date()
 
-            do {
-                let response = try await api.fetchLatestMacRelease()
-                guard !Task.isCancelled, self.taskGeneration == gen else { return }
-                self.lastCheckedAt = Date()
-
-                if response.available,
-                   let release = response.release,
-                   release.isNewer(thanVersion: installedVersion, build: installedBuild),
-                   release.isCompatibleWithOSVersion(hostOS),
-                   release.hasValidDownloadPath,
-                   release.normalizedSHA256 != nil,
-                   release.sizeBytes > 0,
-                   release.sizeBytes <= Self.maxAllowedZipBytes
-                {
-                    // Fail closed: verify Ed25519 release signature before surfacing any update.
-                    do {
-                        try MacReleaseManifestVerifier.verify(
-                            release: release,
-                            trustedPublicKeysById: Self.resolvedTrustedPublicKeys()
-                        )
-                        self.lastKnownRelease = release
-                        self.state = .available(release)
-                    } catch {
-                        self.lastKnownRelease = nil
-                        if userInitiated {
-                            self.state = .failed(error.localizedDescription)
-                        } else {
-                            self.state = .idle
-                        }
-                    }
-                } else {
-                    self.lastKnownRelease = nil
-                    self.state = userInitiated ? .upToDate : .idle
-                }
-            } catch is CancellationError {
-                guard self.taskGeneration == gen else { return }
-                if case .checking = self.state {
-                    self.state = .idle
-                }
-            } catch {
-                guard !Task.isCancelled, self.taskGeneration == gen else { return }
+            switch resolution {
+            case .available(let release, _):
+                self.lastKnownRelease = release
+                self.state = .available(release)
+            case .upToDate:
+                self.lastKnownRelease = nil
+                self.state = userInitiated ? .upToDate : .idle
+            case .failed(let message):
+                self.lastKnownRelease = nil
                 if userInitiated {
-                    self.state = .failed(error.localizedDescription)
-                } else {
+                    self.state = .failed(message)
+                } else if case .checking = self.state {
                     // Calm startup: never interrupt with silent auto-check errors.
-                    if case .checking = self.state {
-                        self.state = .idle
-                    }
+                    self.state = .idle
                 }
             }
         }
@@ -380,10 +408,10 @@ final class MacUpdateManager {
         }
 
         // Validate release metadata and Ed25519 signature strictly BEFORE any network download.
-        guard release.bundleId == MacReleaseInfo.expectedBundleId,
+        guard let schema = release.releaseSchema,
+              release.bundleId == MacReleaseInfo.expectedBundleId,
               release.isNewer(thanVersion: currentVersion, build: currentBuild),
               release.isCompatibleWithOSVersion(Self.currentHostOSVersion),
-              release.hasValidDownloadPath,
               release.sizeBytes > 0,
               release.sizeBytes <= Self.maxAllowedZipBytes,
               let expectedSHA256 = release.normalizedSHA256
@@ -391,10 +419,13 @@ final class MacUpdateManager {
             state = .failed("Release metadata failed validation. Refusing to install.")
             return
         }
+        let source: MacUpdateSource = schema == .deskServerV1 ? .deskServer : .remoteFeed
 
         do {
             try MacReleaseManifestVerifier.verify(
                 release: release,
+                from: source,
+                feed: remoteFeed,
                 trustedPublicKeysById: Self.resolvedTrustedPublicKeys()
             )
         } catch {
@@ -402,8 +433,23 @@ final class MacUpdateManager {
             return
         }
 
+        let downloader: MacReleaseDownloader
+        switch source {
+        case .deskServer:
+            guard store.isPaired, let path = release.downloadPath else {
+                state = .failed("Reconnect to Desk Server to install this update.")
+                return
+            }
+            downloader = .deskServer(store.api, path: path)
+        case .remoteFeed:
+            guard let remoteFeed else {
+                state = .failed("The macOS release feed is not configured. Refusing to install.")
+                return
+            }
+            downloader = .remoteFeed(MacRemoteReleaseClient(feed: remoteFeed))
+        }
+
         state = .downloading(release, progress: 0)
-        let api = store.api
         let hostOS = Self.currentHostOSVersion
         let requiredArch = Self.requiredHostArchitecture
 
@@ -432,8 +478,8 @@ final class MacUpdateManager {
                 stagingDir = dir
                 let zipURL = dir.appendingPathComponent("update.zip", isDirectory: false)
 
-                // Stage 3: Stream download with live monotonic progress reporting.
-                try await api.downloadMacRelease(to: zipURL, expectedPath: release.downloadPath) { [weak self] fraction in
+                // Stage 3: Stream download (Desk Server or allow-listed HTTPS feed) with monotonic progress.
+                try await downloader.download(release, to: zipURL) { [weak self] fraction in
                     Task { @MainActor [weak self] in
                         guard let self,
                               self.taskGeneration == gen,
