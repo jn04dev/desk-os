@@ -156,7 +156,8 @@ verify_app() {
   codesign --verify --deep --strict "${app}" >/dev/null 2>&1 || die "${label}: codesign --verify --deep --strict failed"
 
   if [[ -n "${DESK_FORBIDDEN_STRINGS_REGEX:-}" ]]; then
-    if strings "${bin}" | grep -qiE "${DESK_FORBIDDEN_STRINGS_REGEX}"; then
+    # No `grep -q`: an early exit would SIGPIPE `strings` and, under pipefail, skip this gate.
+    if strings "${bin}" | grep -iE "${DESK_FORBIDDEN_STRINGS_REGEX}" >/dev/null; then
       die "${label}: forbidden private string detected in Desk binary"
     fi
   fi
@@ -258,6 +259,8 @@ if app_feed_url != feed_url:
         f"The built app polls {app_feed_url!r}, but this publish writes {feed_url!r}. "
         "Set DeskMacUpdateFeedURL / DeskMacUpdateAllowedDownloadPrefix in Info.plist for this repo."
     )
+if not re.fullmatch(r"https://[a-z0-9.-]+(/[A-Za-z0-9._-]+)*/", app_prefix) or "/../" in app_prefix or "/./" in app_prefix:
+    raise SystemExit(f"The built app's allowed download prefix {app_prefix!r} is invalid; the app would disable the feed")
 if not download_url.startswith(app_prefix):
     raise SystemExit(f"downloadUrl {download_url!r} is outside the app's allowed prefix {app_prefix!r}")
 

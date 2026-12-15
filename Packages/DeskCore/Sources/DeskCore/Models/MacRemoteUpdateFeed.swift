@@ -27,7 +27,8 @@ public struct MacRemoteUpdateFeed: Sendable, Equatable {
 
     public let manifestURL: URL
     public let allowedDownloadPrefix: String
-    /// Lowercase hosts an HTTPS redirect may target: GitHub asset hosts plus the feed and prefix hosts.
+    /// Lowercase hosts an HTTPS redirect may target: the feed and prefix hosts, plus GitHub's release asset
+    /// hosts only when the feed or prefix is on `github.com`.
     public let allowedRedirectHosts: Set<String>
 
     /// Fails (`nil`) unless both values pass strict HTTPS validation.
@@ -46,8 +47,10 @@ public struct MacRemoteUpdateFeed: Sendable, Equatable {
         }
         self.manifestURL = manifestURL
         self.allowedDownloadPrefix = allowedDownloadPrefix
-        self.allowedRedirectHosts = Self.githubReleaseAssetHosts
-            .union([manifest.host, prefix.host])
+        let ownHosts: Set<String> = [manifest.host, prefix.host]
+        self.allowedRedirectHosts = ownHosts.contains("github.com")
+            ? ownHosts.union(Self.githubReleaseAssetHosts)
+            : ownHosts
     }
 
     /// The default project feed.

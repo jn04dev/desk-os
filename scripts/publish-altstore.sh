@@ -170,7 +170,8 @@ if ! ls "${APP_DIR}"/AppIcon*.png >/dev/null 2>&1; then
 fi
 
 if [[ -n "${DESK_FORBIDDEN_STRINGS_REGEX:-}" ]]; then
-  if strings "${APP_DIR}/Desk" | grep -qiE "${DESK_FORBIDDEN_STRINGS_REGEX}"; then
+  # No `grep -q`: an early exit would SIGPIPE `strings` and, under pipefail, skip this gate.
+  if strings "${APP_DIR}/Desk" | grep -iE "${DESK_FORBIDDEN_STRINGS_REGEX}" >/dev/null; then
     echo "[publish-altstore] Refusing to publish: forbidden private string detected in Desk binary" >&2
     exit 1
   fi

@@ -340,7 +340,7 @@ struct MacRemoteURLPolicyTests {
         ]))
         #expect(custom.allowedDownloadPrefix == "https://downloads.example.org/desk/")
         #expect(custom.allowedRedirectHosts.contains("updates.example.org"))
-        #expect(custom.allowedRedirectHosts.contains("downloads.example.org"))
+        #expect(custom.allowedRedirectHosts == ["updates.example.org", "downloads.example.org"])
         #expect(custom.allowsDownloadURL("https://downloads.example.org/desk/Desk-2.0-macOS-universal.zip", filename: "Desk-2.0-macOS-universal.zip"))
         #expect(!custom.allowsDownloadURL(RemoteFixtures.zipURL, filename: Self.filename))
 
@@ -673,6 +673,15 @@ struct MacRemoteReleaseClientTests {
         #expect(result == .manifest(manifest))
         #expect(RemoteFeedStubProtocol.requestedHosts() == ["github.com", "release-assets.githubusercontent.com"])
         assertNoCredentialHeaders(RemoteFeedStubProtocol.requests())
+    }
+
+    @Test("An oversized manifest body is refused at the 64 KiB cap")
+    func fetchRefusesOversizedManifest() async throws {
+        let big = Data(repeating: 0x20, count: MacReleaseManifestVerifier.maxRemoteManifestBytes + 1)
+        RemoteFeedStubProtocol.install([MacRemoteUpdateFeed.defaultManifestURLString: .body(big, 200)])
+        await #expect(throws: MacRemoteReleaseError.manifestTooLarge) {
+            _ = try await client().fetchLatestManifest()
+        }
     }
 
     @Test("HTTP 404 means the feed has not been published yet")

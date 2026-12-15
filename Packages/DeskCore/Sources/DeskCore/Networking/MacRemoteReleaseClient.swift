@@ -66,10 +66,27 @@ public struct MacRemoteReleaseClient: Sendable {
         let session = URLSession(configuration: makeConfiguration(), delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
-        let data: Data
-        let response: URLResponse
+        // Stream the body so an oversized response is cut off at the cap instead of buffered in memory.
+        let cap = MacReleaseManifestVerifier.maxRemoteManifestBytes
+        var data = Data()
+        let http: HTTPURLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            let (bytes, response) = try await session.bytes(for: request)
+            if delegate.didRefuseRedirect { throw MacRemoteReleaseError.redirectRefused }
+            guard let httpResponse = response as? HTTPURLResponse else {
+                throw MacRemoteReleaseError.network("Release feed returned a non-HTTP response.")
+            }
+            http = httpResponse
+            if (200...299).contains(http.statusCode) {
+                if http.expectedContentLength > Int64(cap) { throw MacRemoteReleaseError.manifestTooLarge }
+                data.reserveCapacity(min(cap, max(0, Int(http.expectedContentLength))))
+                for try await byte in bytes {
+                    data.append(byte)
+                    if data.count > cap { throw MacRemoteReleaseError.manifestTooLarge }
+                }
+            }
+        } catch let error as MacRemoteReleaseError {
+            throw error
         } catch {
             if delegate.didRefuseRedirect { throw MacRemoteReleaseError.redirectRefused }
             if error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -77,16 +94,9 @@ public struct MacRemoteReleaseClient: Sendable {
             }
             throw MacRemoteReleaseError.network(error.localizedDescription)
         }
-        if delegate.didRefuseRedirect { throw MacRemoteReleaseError.redirectRefused }
-        guard let http = response as? HTTPURLResponse else {
-            throw MacRemoteReleaseError.network("Release feed returned a non-HTTP response.")
-        }
         if http.statusCode == 404 { return .notPublished }
         guard (200...299).contains(http.statusCode) else {
             throw MacRemoteReleaseError.httpStatus(http.statusCode)
-        }
-        guard data.count <= MacReleaseManifestVerifier.maxRemoteManifestBytes else {
-            throw MacRemoteReleaseError.manifestTooLarge
         }
         return .manifest(data)
     }
