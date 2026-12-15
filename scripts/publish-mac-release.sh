@@ -157,7 +157,7 @@ verify_app() {
 
   if [[ -n "${DESK_FORBIDDEN_STRINGS_REGEX:-}" ]]; then
     # No `grep -q`: an early exit would SIGPIPE `strings` and, under pipefail, skip this gate.
-    if strings "${bin}" | grep -iE "${DESK_FORBIDDEN_STRINGS_REGEX}" >/dev/null; then
+    if strings "${bin}" | grep -iE -- "${DESK_FORBIDDEN_STRINGS_REGEX}" >/dev/null; then
       die "${label}: forbidden private string detected in Desk binary"
     fi
   fi
@@ -322,8 +322,9 @@ def sign(key: pathlib.Path) -> tuple[str, str]:
         return key_id, base64.b64encode(sig).decode("ascii")
     except ImportError:
         pub_der = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"], stderr=subprocess.PIPE)
-        if len(pub_der) < 32:
-            raise SystemExit("Unexpected Ed25519 public key DER length")
+        # Ed25519 SubjectPublicKeyInfo: fixed 12-byte prefix + 32-byte raw key.
+        if len(pub_der) != 44 or pub_der[:12] != bytes.fromhex("302a300506032b6570032100"):
+            raise SystemExit("Unexpected Ed25519 public key encoding")
         key_id = "ed25519-" + hashlib.sha256(pub_der[-32:]).hexdigest()[:16]
         payload = canonical_payload(key_id)
         with tempfile.TemporaryDirectory() as td:
@@ -415,7 +416,8 @@ else
 fi
 
 fetch_sha() {
-  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 "$1" | shasum -a 256 | awk '{print $1}'
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 15 --max-time 300 "$1" \
+    | shasum -a 256 | awk '{print $1}'
 }
 
 verify_remote() {

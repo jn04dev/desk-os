@@ -64,7 +64,8 @@ public struct MacRemoteReleaseClient: Sendable {
             feed.redirectRequest(for: proposed, redirectCount: followed)
         }
         let session = URLSession(configuration: makeConfiguration(), delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        // Tear the connection down on every exit path, including early aborts mid-body.
+        defer { session.invalidateAndCancel() }
 
         // Stream the body so an oversized response is cut off at the cap instead of buffered in memory.
         let cap = MacReleaseManifestVerifier.maxRemoteManifestBytes
