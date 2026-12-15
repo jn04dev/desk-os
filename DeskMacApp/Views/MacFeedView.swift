@@ -475,6 +475,8 @@ struct MacFeedView: View, Equatable {
                                         actions: bridge
                                     )
                                     .equatable()
+                                    // Full width like the 1.4.4 list: an eager VStack sizes to its rows otherwise.
+                                    .frame(maxWidth: .infinity, alignment: .leading)
 
                                     if renderState.space != nil {
                                         // Immediate optimistic sent bubbles outside MacFeedEntriesListView
@@ -969,7 +971,7 @@ struct MacFeedView: View, Equatable {
 
 /// Equatable container for the scrollable Feed entries, keyed by O(1) `SpaceFeedSlice.entriesRevision`.
 /// Excludes `optimisticSends`, `liveStatusMode`, and `isActive` so tab switches and live status flips
-/// never walk all 150 rows; uses `LazyVStack` to materialize only visible rows on `@MainActor`.
+/// never walk all 150 rows; rows render eagerly in a plain `VStack` (see `body`).
 private struct MacFeedEntriesListView: View, Equatable {
     let spaceKey: String
     let hasSpace: Bool
@@ -1005,7 +1007,13 @@ private struct MacFeedEntriesListView: View, Equatable {
     }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
+        // Bounded feed (<= 150 items from desk-server): a plain VStack gives exact intrinsic row
+        // heights. A lazy stack places rows from estimated heights; when the live status card is
+        // inserted and `scrollTo(bottomAnchorID)` jumps while content height changes, it can leave
+        // the viewport with no realized rows, and this `.equatable()` list is not rebuilt until the
+        // next row arrives, so the Feed shows only the "AGENT WORKING" card. Unchanged rows still
+        // skip work via per-row `.equatable()`. Guarded by `MacFeedRowStackGuardTests`.
+        VStack(alignment: .leading, spacing: 10) {
             if hasSpace {
                 // Open decisions banner for this Space (blocked-pane prompts are pinned above the feed)
                 if openDecisionCount > 0 {
