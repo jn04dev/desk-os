@@ -1,0 +1,141 @@
+import Foundation
+import Observation
+
+/// What a feed row draws for its Markdown at one moment.
+public struct StreamingMarkdownFrame: Equatable, Sendable {
+    public let blocks: [MarkdownBlock]
+    /// `nil` for a settled row (nothing ever animates).
+    public let reveal: MarkdownStreamRevealState?
+
+    public init(blocks: [MarkdownBlock], reveal: MarkdownStreamRevealState?) {
+        self.blocks = blocks
+        self.reveal = reveal
+    }
+}
+
+/// Per-row Markdown source for the feed (JND-113, audit B-01, B-02, D-04, A-08).
+///
+/// - A **settled** row (`settledBlocks(for:)`) uses the shared `MarkdownBlockCache` synchronously,
+///   exactly as before, so its first appearance has its full height at once.
+/// - The **live** row (the reply an agent is streaming) never touches the shared cache while it
+///   streams. Its first appearance parses synchronously (no blank flash); after that each new text
+///   (`submit(_:)`) is parsed incrementally by a `StreamingMarkdownDocument` off the main actor,
+///   latest wins: while a parse runs, only the newest pending text is kept. Results are published on
+///   the main actor together with the reveal state for the ~150 ms chunk reveal.
+/// - When the row settles, its final blocks go into the shared cache, so the cache only ever holds
+///   final texts.
+///
+/// Only `revision` is observable, and only the live path reads it, so a settled row never
+/// subscribes to anything here.
+@MainActor
+@Observable
+public final class StreamingMarkdownRenderer {
+    /// Bumped each time new blocks are published for the live row.
+    public private(set) var revision: UInt64 = 0
+
+    @ObservationIgnored private var document = StreamingMarkdownDocument()
+    @ObservationIgnored private var isLive = false
+    @ObservationIgnored private var reveal = MarkdownStreamRevealState(fullyRevealed: [])
+    @ObservationIgnored private var parseTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingText: String?
+    @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private let cache: MarkdownBlockCache
+    @ObservationIgnored private let now: @MainActor () -> TimeInterval
+
+    public init(
+        cache: MarkdownBlockCache = .shared,
+        now: @escaping @MainActor () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
+    ) {
+        self.cache = cache
+        self.now = now
+    }
+
+    /// Blocks for a settled row. If this row was live and already parsed exactly `text`, those blocks
+    /// are reused and stored in the shared cache (the only time a streamed text enters it).
+    public func settledBlocks(for text: String) -> [MarkdownBlock] {
+        if isLive {
+            retire()
+            if document.text == text, !text.isEmpty {
+                let blocks = document.blocks
+                cache.insert(blocks, for: text)
+                document = StreamingMarkdownDocument()
+                return blocks
+            }
+            document = StreamingMarkdownDocument()
+        }
+        return cache.blocks(for: text)
+    }
+
+    /// Frame for the live row, called from the row's `body`. The first call parses `text`
+    /// synchronously; later calls return the latest published blocks (new text arrives through
+    /// `submit(_:)`).
+    public func liveFrame(for text: String) -> StreamingMarkdownFrame {
+        _ = revision
+        if !isLive {
+            isLive = true
+            generation &+= 1
+            document = StreamingMarkdownDocument(text: text)
+            reveal = MarkdownStreamRevealState(fullyRevealed: document.blocks, duration: reveal.duration)
+        }
+        return StreamingMarkdownFrame(blocks: document.blocks, reveal: reveal)
+    }
+
+    /// New text for the live row. Parsed off the main actor; if a parse is already running, the text
+    /// waits and replaces any older waiting text.
+    public func submit(_ text: String) {
+        guard isLive else { return }
+        if parseTask != nil {
+            pendingText = text
+            return
+        }
+        guard text != document.text else { return }
+        startParse(text)
+    }
+
+    /// Whether a background parse is running or waiting.
+    public var isParsing: Bool {
+        parseTask != nil || pendingText != nil
+    }
+
+    /// Waits until no parse is running or waiting (tests).
+    public func waitUntilIdle() async {
+        while let task = parseTask {
+            await task.value
+        }
+    }
+
+    private func startParse(_ text: String) {
+        let base = document
+        let token = generation
+        parseTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var next = base
+            let kind = next.update(to: text)
+            await self?.publish(next, kind: kind, generation: token)
+        }
+    }
+
+    private func publish(_ next: StreamingMarkdownDocument, kind: StreamingMarkdownDocument.UpdateKind, generation token: UInt64) {
+        // A stale result (the row settled, or settled and went live again) is dropped; `retire()`
+        // already let go of its task.
+        guard token == generation, isLive else { return }
+        parseTask = nil
+        if kind != .unchanged {
+            document = next
+            reveal.update(blocks: next.blocks, at: now(), animated: kind == .appended)
+            revision &+= 1
+        }
+        if let pending = pendingText {
+            pendingText = nil
+            if pending != document.text {
+                startParse(pending)
+            }
+        }
+    }
+
+    private func retire() {
+        isLive = false
+        generation &+= 1
+        pendingText = nil
+        parseTask = nil
+    }
+}

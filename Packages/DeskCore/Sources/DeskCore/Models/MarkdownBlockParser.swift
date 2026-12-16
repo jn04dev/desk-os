@@ -42,16 +42,135 @@ public enum MarkdownBlockParser {
         guard !input.isEmpty else { return [] }
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.markdownParse)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.markdownParse, signpostState) }
-        let normalized = input
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        return parseLines(lines, blockquoteDepth: 0)
+        var tracker: SafeResumeTracker?
+        return parseLines(sourceLines(input[...]).lines, blockquoteDepth: 0, tracker: &tracker)
+    }
+
+    // MARK: - Source Lines
+
+    /// The lines of a Markdown source, split on `\r\n`, `\r` and `\n` (the same lines the parser has
+    /// always seen after normalising line endings), plus where each line starts in the source's UTF-8.
+    struct SourceLines: Equatable {
+        /// Line texts without their terminators. Always at least one element.
+        var lines: [String]
+        /// UTF-8 offset (from the start of the source) at which each line starts; one per line.
+        var lineStartOffsets: [Int]
+        /// Lines `0..<completeLineCount` end in a terminator that later text can never change. The
+        /// last line is never complete; nor is a line ending in a lone `\r` at the very end of the
+        /// source, because the next chunk may start with the `\n` of a `\r\n`.
+        var completeLineCount: Int
+    }
+
+    static func sourceLines(_ text: Substring) -> SourceLines {
+        if let split = text.utf8.withContiguousStorageIfAvailable({ splitLines(utf8: $0) }) {
+            return split
+        }
+        var contiguous = String(text)
+        contiguous.makeContiguousUTF8()
+        return contiguous.utf8.withContiguousStorageIfAvailable { splitLines(utf8: $0) }
+            ?? SourceLines(lines: [contiguous], lineStartOffsets: [0], completeLineCount: 0)
+    }
+
+    private static func splitLines(utf8 bytes: UnsafeBufferPointer<UInt8>) -> SourceLines {
+        let lineFeed: UInt8 = 0x0A
+        let carriageReturn: UInt8 = 0x0D
+        var lines: [String] = []
+        var starts: [Int] = [0]
+        var lineStart = 0
+        var endsWithLoneCR = false
+        var index = 0
+        let count = bytes.count
+        while index < count {
+            let byte = bytes[index]
+            guard byte == lineFeed || byte == carriageReturn else {
+                index += 1
+                continue
+            }
+            // Terminators are ASCII, so both ends of the line sit on scalar (and grapheme) boundaries.
+            lines.append(String(decoding: UnsafeBufferPointer(rebasing: bytes[lineStart..<index]), as: UTF8.self))
+            var next = index + 1
+            if byte == carriageReturn {
+                if next < count, bytes[next] == lineFeed {
+                    next += 1
+                } else if next == count {
+                    endsWithLoneCR = true
+                }
+            }
+            starts.append(next)
+            lineStart = next
+            index = next
+        }
+        lines.append(String(decoding: UnsafeBufferPointer(rebasing: bytes[lineStart..<count]), as: UTF8.self))
+        let terminated = lines.count - 1
+        return SourceLines(
+            lines: lines,
+            lineStartOffsets: starts,
+            completeLineCount: endsWithLoneCR ? terminated - 1 : terminated
+        )
+    }
+
+    // MARK: - Incremental (open tail) parsing
+
+    /// Result of parsing the open tail of a streaming document.
+    struct OpenTailParse {
+        var blocks: [MarkdownBlock]
+        /// The last point inside the tail after which parsing can restart from scratch and still
+        /// produce exactly what a full parse would: `blockCount` blocks are final and the rest of the
+        /// source starts `utf8Offset` bytes into the tail. `nil` when no such point exists yet.
+        var resumePoint: (utf8Offset: Int, blockCount: Int)?
+    }
+
+    /// Parses `tail` as if it were a whole document (it must start where the parser's state is
+    /// empty, at a previous resume point or at the start of the text) and reports the last safe
+    /// resume point inside it.
+    ///
+    /// Safe resume point rule, derived from `parseLines`: at the top level the scanner holds no open
+    /// paragraph or list right after a blank line, a heading, a thematic break, a closed fence or a
+    /// blockquote, and blocks it has appended are never changed again. Such a point is safe only if
+    /// every line the scanner looked at to get there is complete (terminated), because a later chunk
+    /// can still change an unterminated line: a fence closer can gain an info string and stop
+    /// closing, a blank line can gain text, a heading can grow. A blockquote looks one line past its
+    /// end (the first unquoted line), so that line must be complete too. A fence that is not closed
+    /// yet never yields a point.
+    static func parseOpenTail(_ tail: Substring) -> OpenTailParse {
+        guard !tail.isEmpty else { return OpenTailParse(blocks: [], resumePoint: nil) }
+        let source = sourceLines(tail)
+        var tracker: SafeResumeTracker? = SafeResumeTracker(completeLineCount: source.completeLineCount)
+        let blocks = parseLines(source.lines, blockquoteDepth: 0, tracker: &tracker)
+        let resume = tracker?.latest.map { point in
+            (utf8Offset: source.lineStartOffsets[point.nextLine], blockCount: point.blockCount)
+        }
+        return OpenTailParse(blocks: blocks, resumePoint: resume)
+    }
+
+    struct SafeResumeTracker {
+        struct Point {
+            let nextLine: Int
+            let blockCount: Int
+        }
+
+        let completeLineCount: Int
+        private(set) var latest: Point?
+
+        init(completeLineCount: Int) {
+            self.completeLineCount = completeLineCount
+        }
+
+        /// Records that the top-level scanner is about to read `nextLine` with no open paragraph or
+        /// list, having examined lines up to and including `lastExaminedLine`.
+        mutating func record(nextLine: Int, lastExaminedLine: Int, blockCount: Int) {
+            guard lastExaminedLine < completeLineCount else { return }
+            latest = Point(nextLine: nextLine, blockCount: blockCount)
+        }
     }
 
     // MARK: - Core Line Scanner
 
-    private static func parseLines(_ lines: [String], blockquoteDepth: Int) -> [MarkdownBlock] {
+    private static func parseLines(
+        _ lines: [String],
+        blockquoteDepth: Int,
+        tracker: inout SafeResumeTracker?
+    ) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraphLines: [String] = []
         var listItems: [MarkdownListItem] = []
@@ -78,6 +197,7 @@ public enum MarkdownBlockParser {
             if isBlankLine(line) {
                 flushParagraph()
                 flushList()
+                tracker?.record(nextLine: index + 1, lastExaminedLine: index, blockCount: blocks.count)
                 index += 1
                 continue
             }
@@ -87,10 +207,12 @@ public enum MarkdownBlockParser {
                 flushParagraph()
                 flushList()
                 var codeLines: [String] = []
+                var closerLine: Int?
                 index += 1
                 while index < lines.count {
                     let codeLine = lines[index]
                     if isCodeFenceCloser(codeLine, fenceChar: fence.char, minLength: fence.length) {
+                        closerLine = index
                         index += 1
                         break
                     }
@@ -98,6 +220,9 @@ public enum MarkdownBlockParser {
                     index += 1
                 }
                 blocks.append(.codeBlock(language: fence.language, code: codeLines.joined(separator: "\n")))
+                if let closerLine {
+                    tracker?.record(nextLine: index, lastExaminedLine: closerLine, blockCount: blocks.count)
+                }
                 continue
             }
 
@@ -106,6 +231,7 @@ public enum MarkdownBlockParser {
                 flushParagraph()
                 flushList()
                 blocks.append(.heading(level: heading.level, text: heading.text))
+                tracker?.record(nextLine: index + 1, lastExaminedLine: index, blockCount: blocks.count)
                 index += 1
                 continue
             }
@@ -115,6 +241,7 @@ public enum MarkdownBlockParser {
                 flushParagraph()
                 flushList()
                 blocks.append(.thematicBreak)
+                tracker?.record(nextLine: index + 1, lastExaminedLine: index, blockCount: blocks.count)
                 index += 1
                 continue
             }
@@ -129,9 +256,14 @@ public enum MarkdownBlockParser {
                     quotedLines.append(nextQuoted)
                     index += 1
                 }
-                let innerBlocks = parseLines(quotedLines, blockquoteDepth: blockquoteDepth + 1)
+                var innerTracker: SafeResumeTracker?
+                let innerBlocks = parseLines(quotedLines, blockquoteDepth: blockquoteDepth + 1, tracker: &innerTracker)
                 if !innerBlocks.isEmpty {
                     blocks.append(.blockquote(innerBlocks))
+                }
+                // The quote ended because line `index` is not quoted, so that line was examined too.
+                if index < lines.count {
+                    tracker?.record(nextLine: index, lastExaminedLine: index, blockCount: blocks.count)
                 }
                 continue
             }

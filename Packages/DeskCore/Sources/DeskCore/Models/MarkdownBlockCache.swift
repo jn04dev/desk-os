@@ -261,6 +261,19 @@ public final class MarkdownBlockCache: Sendable {
         }
     }
 
+    /// Cached blocks for `text`, without parsing or inserting on a miss.
+    public func cachedBlocks(for text: String) -> [MarkdownBlock]? {
+        guard !text.isEmpty else { return [] }
+        return cache.value(forKey: text)
+    }
+
+    /// Stores blocks already parsed elsewhere (a streamed reply's final text, parsed incrementally).
+    /// Only final texts belong here: a streaming row never inserts its intermediate texts.
+    public func insert(_ blocks: [MarkdownBlock], for text: String) {
+        guard !text.isEmpty else { return }
+        cache.insert(blocks, forKey: text, cost: max(1, text.utf8.count))
+    }
+
     public func removeAll() {
         cache.removeAll()
     }
