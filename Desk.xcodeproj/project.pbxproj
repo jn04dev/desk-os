@@ -36,6 +36,7 @@
 		74FA04AC064D7CA6058578E9 /* SettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 425B7C96120DD6EF57EC2CB5 /* SettingsSheet.swift */; };
 		4189B6CFA2FFBA686B057128 /* SpaceLifecycleSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 961E1B0AD6DAE23740DCAD37 /* SpaceLifecycleSheets.swift */; };
 		F0323C680B951DBF5EF732BA /* SpeakerGateSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBE884ACBCFF59F6B995A8CE /* SpeakerGateSettingsSection.swift */; };
+		E58CEDD6FA8F7DAA3B88E8E9 /* SurfaceVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 796B5424AC7E9F071E471542 /* SurfaceVisibility.swift */; };
 		7256A2C54F085D96F7DFF33B /* TelemetryDashboardSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B891744493CFA1276A4192C /* TelemetryDashboardSections.swift */; };
 		92D2C39A0A562B0396B4491F /* TelemetrySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CCD47D4619A6DCC1261BDF2 /* TelemetrySheet.swift */; };
 		B92F77206C64400DF2384D77 /* TerminalTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A498D5FE9726FB4D157C739A /* TerminalTabView.swift */; };
@@ -112,6 +113,7 @@
 		425B7C96120DD6EF57EC2CB5 /* SettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsSheet.swift"; path = "DeskApp/Views/SettingsSheet.swift"; sourceTree = "<group>"; };
 		961E1B0AD6DAE23740DCAD37 /* SpaceLifecycleSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceLifecycleSheets.swift"; path = "DeskApp/Views/SpaceLifecycleSheets.swift"; sourceTree = "<group>"; };
 		FBE884ACBCFF59F6B995A8CE /* SpeakerGateSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpeakerGateSettingsSection.swift"; path = "DeskApp/Views/SpeakerGateSettingsSection.swift"; sourceTree = "<group>"; };
+		796B5424AC7E9F071E471542 /* SurfaceVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SurfaceVisibility.swift"; path = "DeskApp/Views/SurfaceVisibility.swift"; sourceTree = "<group>"; };
 		8B891744493CFA1276A4192C /* TelemetryDashboardSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TelemetryDashboardSections.swift"; path = "DeskApp/Views/TelemetryDashboardSections.swift"; sourceTree = "<group>"; };
 		1CCD47D4619A6DCC1261BDF2 /* TelemetrySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TelemetrySheet.swift"; path = "DeskApp/Views/TelemetrySheet.swift"; sourceTree = "<group>"; };
 		A498D5FE9726FB4D157C739A /* TerminalTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalTabView.swift"; path = "DeskApp/Views/TerminalTabView.swift"; sourceTree = "<group>"; };
@@ -281,6 +283,7 @@
 				425B7C96120DD6EF57EC2CB5 /* SettingsSheet.swift */,
 				961E1B0AD6DAE23740DCAD37 /* SpaceLifecycleSheets.swift */,
 				FBE884ACBCFF59F6B995A8CE /* SpeakerGateSettingsSection.swift */,
+				796B5424AC7E9F071E471542 /* SurfaceVisibility.swift */,
 				8B891744493CFA1276A4192C /* TelemetryDashboardSections.swift */,
 				1CCD47D4619A6DCC1261BDF2 /* TelemetrySheet.swift */,
 				A498D5FE9726FB4D157C739A /* TerminalTabView.swift */,
@@ -492,6 +495,7 @@
 				74FA04AC064D7CA6058578E9 /* SettingsSheet.swift in Sources */,
 				4189B6CFA2FFBA686B057128 /* SpaceLifecycleSheets.swift in Sources */,
 				F0323C680B951DBF5EF732BA /* SpeakerGateSettingsSection.swift in Sources */,
+				E58CEDD6FA8F7DAA3B88E8E9 /* SurfaceVisibility.swift in Sources */,
 				7256A2C54F085D96F7DFF33B /* TelemetryDashboardSections.swift in Sources */,
 				92D2C39A0A562B0396B4491F /* TelemetrySheet.swift in Sources */,
 				B92F77206C64400DF2384D77 /* TerminalTabView.swift in Sources */,

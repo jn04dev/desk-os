@@ -1540,9 +1540,17 @@ private struct FeedLiveStatusCard: View {
     let mode: FeedLiveStatusMode
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var pulse = false
     @State private var shimmerSweep = false
+    @State private var isScrolledIntoView = true
+
+    /// D-09: the dots, border pulse and shimmer run only while the Feed tab shows, the card is scrolled
+    /// into view, the app is visible and Reduce Motion is off. Otherwise the animated views are removed
+    /// (which really stops them) and the static card shows.
+    private var shouldAnimate: Bool {
+        isScrolledIntoView && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+    }
 
     private var accentColor: Color {
         switch mode {
@@ -1578,7 +1586,7 @@ private struct FeedLiveStatusCard: View {
     private var showsShimmer: Bool {
         switch mode {
         case .sending, .waitingForReply:
-            return !reduceMotion
+            return shouldAnimate
         case .working:
             return false
         }
@@ -1639,17 +1647,17 @@ private struct FeedLiveStatusCard: View {
                     }
                 }
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    accentColor.opacity(pulse ? 0.56 : 0.28),
-                    lineWidth: 1
-                )
-                .animation(
-                    reduceMotion ? nil : .easeInOut(duration: 1.15).repeatForever(autoreverses: true),
-                    value: pulse
-                )
-        )
+        .overlay {
+            if shouldAnimate {
+                DeskRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(accentColor.opacity(pulse ? 0.56 : 0.28), lineWidth: 1)
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
+            }
+        }
         .animation(.easeInOut(duration: 0.24), value: mode)
         .opacity(appeared ? 1 : 0)
         .offset(y: (appeared || reduceMotion) ? 0 : 8)
@@ -1660,7 +1668,16 @@ private struct FeedLiveStatusCard: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     appeared = true
                 }
-                pulse = true
+            }
+        }
+        .onChange(of: shouldAnimate) { _, active in
+            if !active {
+                shimmerSweep = false
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isScrolledIntoView != visible {
+                isScrolledIntoView = visible
             }
         }
         .accessibilityElement(children: .combine)
@@ -1669,24 +1686,24 @@ private struct FeedLiveStatusCard: View {
 
     @ViewBuilder
     private var animatedDotsGlyph: some View {
-        if reduceMotion {
+        if !shouldAnimate {
             Circle()
                 .fill(accentColor)
                 .frame(width: 9, height: 9)
         } else {
             HStack(spacing: 3.5) {
                 ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(accentColor)
-                        .frame(width: 5.5, height: 5.5)
-                        .opacity(pulse ? 1.0 : 0.35)
-                        .offset(y: pulse ? -3.0 : 1.0)
-                        .animation(
-                            .easeInOut(duration: 0.6)
-                                .repeatForever(autoreverses: true)
-                                .delay(Double(index) * 0.16),
-                            value: pulse
-                        )
+                    DeskRepeatingPulse(
+                        animation: .easeInOut(duration: 0.6)
+                            .repeatForever(autoreverses: true)
+                            .delay(Double(index) * 0.16)
+                    ) { pulse in
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 5.5, height: 5.5)
+                            .opacity(pulse ? 1.0 : 0.35)
+                            .offset(y: pulse ? -3.0 : 1.0)
+                    }
                 }
             }
         }

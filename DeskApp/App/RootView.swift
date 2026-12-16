@@ -29,6 +29,8 @@ struct RootView: View {
             }
         }
         .environment(\.deskPalette, palette)
+        // JND-113: views below stop repeating animations while the app is in the background.
+        .environment(\.deskSurfaceVisibility, DeskSurfaceVisibility(presentation: store.appPresentation))
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .animation(.easeOut(duration: 0.2), value: store.toast?.id)
         .task {

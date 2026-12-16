@@ -10,9 +10,9 @@ struct CrossSpaceBlockerBanner: View {
 
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
 
     @State private var selectedItemId: String?
-    @State private var pulseShield = false
     @State private var isSnippetExpanded = false
     @State private var showCustomReply = false
     @State private var customReply = ""
@@ -64,13 +64,6 @@ struct CrossSpaceBlockerBanner: View {
                     .fill(palette.blocked.opacity(0.45))
                     .frame(height: 1)
             }
-            .onAppear {
-                if !reduceMotion {
-                    withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
-                        pulseShield = true
-                    }
-                }
-            }
             .onChange(of: activeItem?.id) { _, _ in
                 customReply = ""
                 showCustomReply = false
@@ -91,11 +84,16 @@ struct CrossSpaceBlockerBanner: View {
     private func headerRow(for item: CrossSpaceBlockerItem) -> some View {
         HStack(spacing: 6) {
             ZStack {
-                if !reduceMotion {
-                    Circle()
-                        .fill(palette.blocked.opacity(pulseShield ? 0.34 : 0.10))
-                        .frame(width: 22, height: 22)
-                        .scaleEffect(pulseShield ? 1.16 : 0.92)
+                // D-09: the halo pulses only while the app is visible and Reduce Motion is off.
+                // Otherwise the pulsing view is removed, which stops its animation, and no halo is
+                // drawn (the Reduce Motion look).
+                if surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion) {
+                    DeskRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
+                        Circle()
+                            .fill(palette.blocked.opacity(pulse ? 0.34 : 0.10))
+                            .frame(width: 22, height: 22)
+                            .scaleEffect(pulse ? 1.16 : 0.92)
+                    }
                 }
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 13.5, weight: .bold))
