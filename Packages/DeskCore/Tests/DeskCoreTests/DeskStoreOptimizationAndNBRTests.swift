@@ -333,6 +333,9 @@ struct DeskStoreOptimizationAndNBRTests {
         )
         wsTask.pushIncoming(try encodeWsSnapshot(snap2))
         try await Task.sleep(for: .milliseconds(50))
+        // JND-113 A-05: a slice for a Space nobody views catches up when it is next requested.
+        #expect(!workerInvalidated.withLock { $0 })
+        #expect(store.feedSlice(for: "worker") === workerSlice)
 
         #expect(!athenaInvalidated.withLock { $0 })
         #expect(athenaSlice.feedRevision == athenaFeedRev)

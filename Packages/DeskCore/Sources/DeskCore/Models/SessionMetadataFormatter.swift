@@ -110,7 +110,23 @@ public enum SessionMetadataFormatter {
             return .empty
         }
 
-        let activePane = pane ?? space.primaryPane
+        return format(
+            spaceCtxPct: space.ctxPct,
+            gitBranch: space.gitBranch,
+            activeOffload: space.activeOffload,
+            pane: pane ?? space.primaryPane
+        )
+    }
+
+    /// Same output as `format(space:pane:isLocked:)` for an unlocked Space, built from the few Space
+    /// fields the formatter reads. Lets chrome summaries (`SpaceChromeSummary`) format metadata
+    /// without holding a whole `Space` (and its feed).
+    public static func format(
+        spaceCtxPct: Double?,
+        gitBranch rawGitBranch: String?,
+        activeOffload rawActiveOffload: String?,
+        pane activePane: Pane?
+    ) -> SessionMetadataSummary {
         let agent = activePane?.agent
         let agentLabel = agent.flatMap { agentDisplayName(for: $0) }
         let modelLabel = formatModelAndEffort(
@@ -119,7 +135,7 @@ public enum SessionMetadataFormatter {
             agent: agent
         )
 
-        let rawCtx = activePane?.ctxPct ?? space.ctxPct
+        let rawCtx = activePane?.ctxPct ?? spaceCtxPct
         let resolvedCtx = sanitizedPercent(rawCtx)
         let ctxPctInt = resolvedCtx.map { Int($0.rounded()) }
         let ctxSeverity = ctxPctInt.map { contextSeverity(for: Double($0)) } ?? .normal
@@ -127,10 +143,10 @@ public enum SessionMetadataFormatter {
         let ctxCompact = ctxPctInt.map { "\($0)%" }
 
         let quotaLabel = formatQuota(quota5h: activePane?.quota5h, quotaWk: activePane?.quotaWk)
-        let gitBranch = trimmedNonEmpty(space.gitBranch)
+        let gitBranch = trimmedNonEmpty(rawGitBranch)
         let fullCwd = trimmedNonEmpty(activePane?.cwd)
         let folderName = folderBasename(from: fullCwd)
-        let activeOffload = trimmedNonEmpty(space.activeOffload)
+        let activeOffload = trimmedNonEmpty(rawActiveOffload)
 
         return SessionMetadataSummary(
             agentLabel: agentLabel,

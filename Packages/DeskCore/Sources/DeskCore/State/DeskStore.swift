@@ -52,7 +52,12 @@ public final class DeskStore {
     public weak var notifier: DeskAlertNotifier?
 
     // Auth & connection
-    public private(set) var isPaired: Bool = false
+    public private(set) var isPaired: Bool = false {
+        didSet {
+            // `canAccessLocalSpaces` follows pairing; privacy-dependent chrome facts must follow it too.
+            if isPaired != oldValue { refreshChrome(changedSpaceKeys: nil) }
+        }
+    }
     public private(set) var serverURLString: String = DeskProtocolConstants.defaultRemoteHost
     public private(set) var pairedDevice: PairedDeviceSummary?
     public private(set) var isConnected: Bool = false
@@ -61,6 +66,8 @@ public final class DeskStore {
 
     public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
     public static let defaultLazyFeedRestFallbackDelay: TimeInterval = 0.4
+    /// While no Desk window is visible, snapshots are applied at most this often (newest wins).
+    public static let defaultHiddenSnapshotApplyInterval: TimeInterval = 1.0
 
     // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
     public private(set) var localLockMode: LocalLockMode = .off
@@ -104,7 +111,36 @@ public final class DeskStore {
     @ObservationIgnored private var pairedDevicesGeneration: UInt64 = 0
 
     // Live state
-    public private(set) var snapshot: DeskSnapshot = .empty
+    /// The whole display snapshot, replaced whenever any Space changes semantically (including every
+    /// feed update in any Space). App chrome must not read it: read `chrome` instead (JND-113, A-01).
+    /// Every write funnels through `didSet`, which keeps `chrome` and the untracked mirror in step.
+    public private(set) var snapshot: DeskSnapshot = .empty {
+        didSet { snapshotDidChange() }
+    }
+    /// Chrome-facing stored facts (per-Space summaries, sidebar order, queue counts, waiting list,
+    /// rollup, blockers), assigned only when they change. Not observed itself (`let`).
+    public let chrome: DeskChromeState
+    /// Untracked mirror of `snapshot` for action-time lookups and lazy slice refreshes, so reading it
+    /// never subscribes a view body to `snapshot`.
+    @ObservationIgnored private var untrackedSnapshot: DeskSnapshot = .empty
+    @ObservationIgnored private var sortedSpacesMemo: [Space]?
+    /// True while `applySnapshot` runs: chrome is refreshed once at its end instead of per write.
+    @ObservationIgnored private var isApplyingSnapshot = false
+    /// Slices of Spaces nobody is viewing whose Space changed since their last update (A-05). Refreshed
+    /// lazily by `feedSlice(for:)` or when the Space becomes the selected one.
+    @ObservationIgnored private var staleSliceKeys: Set<String> = []
+    /// Last LRU merge per truncated background Space, so an unchanged preview reuses the merged display
+    /// Space instead of rebuilding a 150-item feed and a new `Space` every snapshot (A-06).
+    @ObservationIgnored private var backgroundMergeMemo: [String: (wire: Space, display: Space)] = [:]
+    /// Private-Space key set and access state the persisted bookmarks were last scrubbed against (A-07).
+    @ObservationIgnored private var lastBookmarkScrubState: (privateKeys: Set<String>, canAccess: Bool)?
+    /// Number of bookmark scrub passes run by `applySnapshot` (test hook for A-07).
+    @ObservationIgnored internal private(set) var bookmarkScrubCount: UInt64 = 0
+    /// Number of LRU background-preview merges actually run (test hook for A-06).
+    @ObservationIgnored internal private(set) var backgroundMergeCount: UInt64 = 0
+    /// Test hooks: snapshots applied so far, and the current stream generation.
+    var appliedSnapshotCount: UInt64 { snapshotApplySequence }
+    var currentSnapshotStreamGeneration: UInt64 { snapshotStreamGeneration }
     /// Ordered list of active Space keys (mutated strictly when Space membership or order changes so
     /// root/router observers never subscribe to full `snapshot` updates).
     public private(set) var spaceKeys: [String] = []
@@ -118,15 +154,24 @@ public final class DeskStore {
     /// Server timestamp of the most recently applied snapshot (volatile per 2.5 s tick).
     public private(set) var lastSnapshotGeneratedAt: Double = 0
     /// Resolved key of the active Space (mirrors `currentSpace?.spaceKey` without observing `snapshot`).
-    public private(set) var effectiveSelectedSpaceKey: String?
+    public private(set) var effectiveSelectedSpaceKey: String? {
+        didSet {
+            if effectiveSelectedSpaceKey != oldValue, let key = effectiveSelectedSpaceKey {
+                refreshStaleSliceIfNeeded(spaceKey: key)
+            }
+        }
+    }
     public var selectedSpaceKey: String? {
         didSet {
             if selectedSpaceKey != oldValue {
                 let resolved = selectedSpaceKey
-                    ?? snapshot.spaces.first(where: { $0.isAthena })?.spaceKey
-                    ?? snapshot.spaces.first?.spaceKey
+                    ?? untrackedSnapshot.spaces.first(where: { $0.isAthena })?.spaceKey
+                    ?? untrackedSnapshot.spaces.first?.spaceKey
                 if effectiveSelectedSpaceKey != resolved {
                     effectiveSelectedSpaceKey = resolved
+                }
+                if !isApplyingSnapshot {
+                    chrome.refreshSelection(chromeInputs(privateSpaceKeys: nil))
                 }
             }
         }
@@ -147,9 +192,12 @@ public final class DeskStore {
     public private(set) var decisionKeyHintsExpanded: Bool = false
     public private(set) var liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
 
-    // Per-device done-unread & feed bookmarks
-    private var viewedTracker: SpaceViewedTracker
-    private var bookmarkStore: FeedBookmarkStore
+    // Per-device done-unread & feed bookmarks. Not observed directly (A-07): readers subscribe to
+    // `viewedRevision` / `bookmarksRevision`, which change only when the tracked data really changes.
+    @ObservationIgnored private var viewedTracker: SpaceViewedTracker
+    @ObservationIgnored private var bookmarkStore: FeedBookmarkStore
+    /// Incremented only when a Space's last-viewed stamp, the lock baseline or the viewed store changes.
+    public private(set) var viewedRevision: UInt64 = 0
 
     // Transient UI feedback
     public var toast: DeskToast?
@@ -217,6 +265,11 @@ public final class DeskStore {
     @ObservationIgnored private let optimisticSendTimeoutInterval: TimeInterval
     @ObservationIgnored private let startupSnapshotFallbackDelay: TimeInterval
     @ObservationIgnored private let lazyFeedRestFallbackDelay: TimeInterval
+    /// Minimum spacing between snapshot applies while `appPresentation == .hidden` (A-10 / D-14).
+    @ObservationIgnored private let hiddenSnapshotApplyInterval: Duration
+    @ObservationIgnored private var pendingHiddenSnapshot: (snapshot: DeskSnapshot, streamGeneration: UInt64)?
+    @ObservationIgnored private var lastHiddenApplyAt: ContinuousClock.Instant?
+    @ObservationIgnored private var hiddenFlushTask: Task<Void, Never>?
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
     @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
@@ -240,8 +293,11 @@ public final class DeskStore {
         optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval,
         startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay,
         lazyFeedRestFallbackDelay: TimeInterval = DeskStore.defaultLazyFeedRestFallbackDelay,
-        hydratedFeedLRUCapacity: Int = SpaceFeedLRUCache.defaultCapacity
+        hydratedFeedLRUCapacity: Int = SpaceFeedLRUCache.defaultCapacity,
+        hiddenSnapshotApplyInterval: TimeInterval = DeskStore.defaultHiddenSnapshotApplyInterval
     ) {
+        self.chrome = DeskChromeState()
+        self.hiddenSnapshotApplyInterval = .milliseconds(Int64((max(0, hiddenSnapshotApplyInterval) * 1000).rounded()))
         self.auth = auth
         self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
         self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
@@ -291,10 +347,13 @@ public final class DeskStore {
     /// only invalidate when this specific Space's feed or relevant metadata actually changes.
     public func feedSlice(for spaceKey: String) -> SpaceFeedSlice {
         if let existing = feedSlicesBySpace[spaceKey] {
+            if staleSliceKeys.contains(spaceKey) {
+                refreshStaleSliceIfNeeded(spaceKey: spaceKey)
+            }
             return existing
         }
         let slice = SpaceFeedSlice(spaceKey: spaceKey)
-        if let liveSpace = snapshot.spaces.first(where: { $0.spaceKey == spaceKey }) {
+        if let liveSpace = untrackedSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }) {
             slice.update(
                 space: liveSpace,
                 optimisticSends: optimisticSends(for: liveSpace),
@@ -314,8 +373,22 @@ public final class DeskStore {
         return feedSlice(for: key)
     }
 
+    /// Spaces in sidebar order. Observes `snapshot`; the sort runs once per snapshot change, not per
+    /// read (B-08). Chrome should read `chrome.sortedSpaces` instead.
     public var sortedSpaces: [Space] {
-        snapshot.sortedSpaces
+        let current = snapshot
+        if let memo = sortedSpacesMemo {
+            return memo
+        }
+        let sorted = current.sortedSpaces
+        sortedSpacesMemo = sorted
+        return sorted
+    }
+
+    /// The live `Space` for `spaceKey`, read without subscribing the caller to `snapshot`. For action
+    /// handlers that start from a `SpaceChromeSummary` and need the full Space at tap time.
+    public func liveSpace(forKey spaceKey: String) -> Space? {
+        untrackedSnapshot.spaces.first(where: { $0.spaceKey == spaceKey })
     }
 
     public var currentSpace: Space? {
@@ -485,7 +558,8 @@ public final class DeskStore {
     // MARK: - Waiting Spaces, Done-Unread & Fleet Rollup
 
     public var waitingSpaces: [WaitingSpaceEntry] {
-        SpaceAttentionEvaluator.waitingSpaces(
+        _ = viewedRevision
+        return SpaceAttentionEvaluator.waitingSpaces(
             spaces: sortedSpaces,
             lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
             canAccessLocalSpaces: canAccessLocalSpaces,
@@ -498,7 +572,8 @@ public final class DeskStore {
     }
 
     public var fleetRollup: FleetRollupSummary {
-        SpaceAttentionEvaluator.fleetRollup(
+        _ = viewedRevision
+        return SpaceAttentionEvaluator.fleetRollup(
             spaces: sortedSpaces,
             lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
             canAccessLocalSpaces: canAccessLocalSpaces,
@@ -507,7 +582,8 @@ public final class DeskStore {
     }
 
     public func attentionKind(for space: Space) -> SpaceAttentionKind? {
-        SpaceAttentionEvaluator.attentionKind(
+        _ = viewedRevision
+        return SpaceAttentionEvaluator.attentionKind(
             for: space,
             lastViewedAt: viewedTracker.lastViewedAt(for: space),
             canAccessLocalSpaces: canAccessLocalSpaces,
@@ -516,7 +592,8 @@ public final class DeskStore {
     }
 
     public func isDoneUnread(_ space: Space) -> Bool {
-        SpaceAttentionEvaluator.isDoneUnread(
+        _ = viewedRevision
+        return SpaceAttentionEvaluator.isDoneUnread(
             space: space,
             lastViewedAt: viewedTracker.lastViewedAt(for: space),
             canAccessLocalSpaces: canAccessLocalSpaces,
@@ -526,12 +603,16 @@ public final class DeskStore {
 
     public func markSpaceFeedViewed(_ space: Space?) {
         guard let space else { return }
-        _ = viewedTracker.markViewed(
+        let changed = viewedTracker.markViewed(
             space: space,
             at: nowProvider(),
             canAccessLocalSpaces: canAccessLocalSpaces,
             defaults: defaults
         )
+        if changed {
+            viewedRevision &+= 1
+            refreshChrome(changedSpaceKeys: [space.spaceKey])
+        }
     }
 
     /// Jumps straight to the longest-waiting Space (`blocked` first by oldest `blockedSince`,
@@ -776,7 +857,10 @@ public final class DeskStore {
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
+        viewedRevision &+= 1
         bookmarkStore.clearAll(defaults: defaults)
+        lastBookmarkScrubState = nil
+        discardPendingHiddenSnapshot()
         try? await auth.unpair()
         isPaired = false
         isConnected = false
@@ -809,6 +893,8 @@ public final class DeskStore {
             slice.reset(showTurnReceipts: showTurnReceipts)
         }
         feedSlicesBySpace.removeAll()
+        staleSliceKeys.removeAll()
+        backgroundMergeMemo.removeAll()
         MarkdownBlockCache.shared.removeAll()
         wakeAllStartupSnapshotWaiters()
         selectedSpaceKey = nil
@@ -847,22 +933,27 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isSnapshotStreamConnected = false
         let streamGen = snapshotStreamGeneration
-        await snapshotStream.start(activeSpaceKey: selectedSpaceKey) { [weak self] event in
-            Task { @MainActor [weak self] in
-                guard let self, self.snapshotStreamGeneration == streamGen else { return }
-                self.handleSnapshotEvent(event)
-            }
-        }
+        await snapshotStream.start(activeSpaceKey: selectedSpaceKey, onEvent: makeSnapshotEventSink(streamGeneration: streamGen))
     }
 
     private func reconnectSnapshotStream() async {
         snapshotStreamGeneration &+= 1
         isSnapshotStreamConnected = false
         let streamGen = snapshotStreamGeneration
-        await snapshotStream.reconnect(activeSpaceKey: selectedSpaceKey) { [weak self] event in
+        await snapshotStream.reconnect(activeSpaceKey: selectedSpaceKey, onEvent: makeSnapshotEventSink(streamGeneration: streamGen))
+    }
+
+    /// Socket-to-main-actor hop with latest-wins coalescing (A-03). Events land in a per-generation
+    /// inbox; one main-actor task drains whatever is waiting, so a burst of snapshots while the main
+    /// thread is busy costs one apply (the newest), and connection events keep their order.
+    func makeSnapshotEventSink(streamGeneration streamGen: UInt64) -> @Sendable (SnapshotStreamEvent) -> Void {
+        let inbox = SnapshotEventInbox()
+        return { [weak self] event in
+            guard inbox.enqueue(event) else { return }
             Task { @MainActor [weak self] in
+                let events = inbox.drain()
                 guard let self, self.snapshotStreamGeneration == streamGen else { return }
-                self.handleSnapshotEvent(event)
+                self.handleSnapshotEvents(events)
             }
         }
     }
@@ -1080,7 +1171,7 @@ public final class DeskStore {
                 protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
                 snapshot = Self.redactedSnapshotForLockedState(snapshot)
                 telemetrySnapshot = snapshot.telemetry
-                syncFeedSlices(from: snapshot)
+                syncFeedSlices(from: snapshot, eager: true)
                 let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
                 await auth.clearLocalUnlockSession()
                 if shouldDisconnectTerminal {
@@ -1257,8 +1348,11 @@ public final class DeskStore {
         scrubLocalOptimisticSends()
         composerDrafts.clearDrafts(for: privateSpaceKeys)
         viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
+        viewedRevision &+= 1
         bookmarkStore.scrubLocalBookmarks(privateSpaceKeys: privateSpaceKeys, defaults: defaults)
         hydratedFeedLRU.scrubPrivate(privateSpaceKeys: privateSpaceKeys)
+        backgroundMergeMemo.removeAll()
+        discardPendingHiddenSnapshot()
         syncBookmarksObservationState(didMutate: true)
         if !isLocalLoopbackSession {
             activeFilePreviewRequest = nil
@@ -1286,7 +1380,7 @@ public final class DeskStore {
         protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
-        syncFeedSlices(from: snapshot)
+        syncFeedSlices(from: snapshot, eager: true)
         let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
         await auth.clearLocalUnlockSession()
         if shouldDisconnectTerminal {
@@ -1503,7 +1597,7 @@ public final class DeskStore {
         protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
-        syncFeedSlices(from: snapshot)
+        syncFeedSlices(from: snapshot, eager: true)
         let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
         Task { [weak self] in
             guard let self else { return }
@@ -1584,6 +1678,12 @@ public final class DeskStore {
     public func setAppPresentation(_ next: DeskAppPresentation) {
         guard appPresentation != next else { return }
         appPresentation = next
+        // Hidden: the first snapshot applies at once, later ones at most once per interval.
+        // Visible: apply whatever is pending immediately, so the feed is never stale on return.
+        lastHiddenApplyAt = nil
+        if next == .visible {
+            flushPendingHiddenSnapshot()
+        }
     }
 
     // MARK: - Selection & Preferences
@@ -2430,8 +2530,19 @@ public final class DeskStore {
 
     // MARK: - Internal Snapshot Handling
 
+    /// Handles one drained batch from the snapshot inbox, in order.
+    func handleSnapshotEvents(_ events: [SnapshotStreamEvent]) {
+        for event in events {
+            handleSnapshotEvent(event)
+        }
+    }
+
     /// Internal (not private) so `DeskPerformanceBenchmarks` can drive the real apply path.
     func handleSnapshotEvent(_ event: SnapshotStreamEvent) {
+        if !event.isSnapshot {
+            // A snapshot held back while hidden must land before any later event (A-03 ordering).
+            flushPendingHiddenSnapshot()
+        }
         switch event {
         case .connected:
             if !isSnapshotStreamConnected { isSnapshotStreamConnected = true }
@@ -2441,7 +2552,7 @@ public final class DeskStore {
             if !isSnapshotStreamConnected { isSnapshotStreamConnected = true }
             if !isConnected { isConnected = true }
             if connectionError != nil { connectionError = nil }
-            applySnapshot(snap)
+            applyOrDeferWhileHidden(snap)
         case .disconnected(let err):
             if isSnapshotStreamConnected { isSnapshotStreamConnected = false }
             if isConnected { isConnected = false }
@@ -2463,9 +2574,61 @@ public final class DeskStore {
         }
     }
 
+    // MARK: Hidden-app apply rate (A-10 / D-14)
+
+    /// While no window is visible, applies at most one snapshot per `hiddenSnapshotApplyInterval` and
+    /// keeps the newest one pending (nothing is lost; alerts are delayed by at most the interval).
+    private func applyOrDeferWhileHidden(_ snap: DeskSnapshot) {
+        guard appPresentation == .hidden else {
+            applySnapshot(snap)
+            return
+        }
+        let now = ContinuousClock.now
+        if let last = lastHiddenApplyAt, now < last.advanced(by: hiddenSnapshotApplyInterval) {
+            pendingHiddenSnapshot = (snap, snapshotStreamGeneration)
+            scheduleHiddenFlush(at: last.advanced(by: hiddenSnapshotApplyInterval))
+            return
+        }
+        pendingHiddenSnapshot = nil
+        lastHiddenApplyAt = now
+        applySnapshot(snap)
+    }
+
+    private func scheduleHiddenFlush(at deadline: ContinuousClock.Instant) {
+        guard hiddenFlushTask == nil else { return }
+        hiddenFlushTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            self.hiddenFlushTask = nil
+            if self.appPresentation == .hidden {
+                self.lastHiddenApplyAt = .now
+            }
+            self.flushPendingHiddenSnapshot()
+        }
+    }
+
+    /// Applies the held-back snapshot now (on return to visible, before a non-snapshot event, or when
+    /// the hidden interval elapses). Drops it if the stream restarted since it arrived.
+    private func flushPendingHiddenSnapshot() {
+        hiddenFlushTask?.cancel()
+        hiddenFlushTask = nil
+        guard let pending = pendingHiddenSnapshot else { return }
+        pendingHiddenSnapshot = nil
+        guard pending.streamGeneration == snapshotStreamGeneration else { return }
+        applySnapshot(pending.snapshot)
+    }
+
+    private func discardPendingHiddenSnapshot() {
+        hiddenFlushTask?.cancel()
+        hiddenFlushTask = nil
+        pendingHiddenSnapshot = nil
+    }
+
     private func applySnapshot(_ wireSnap: DeskSnapshot, fromREST: Bool = false) {
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.snapshotApply)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.snapshotApply, signpostState) }
+        isApplyingSnapshot = true
+        defer { isApplyingSnapshot = false }
         let nextProtocolWarning: String?
         switch DeskProtocolCompatibility.evaluate(wireSnap.schemaVersion) {
         case .compatible:
@@ -2498,6 +2661,11 @@ public final class DeskStore {
         // lazy tail preview (`feedTruncated: true`).
         let liveKeys = Set(wireSnap.spaces.map(\.spaceKey))
         hydratedFeedLRU.prune(keeping: liveKeys)
+        if backgroundMergeMemo.count > 0 {
+            for key in Array(backgroundMergeMemo.keys) where !liveKeys.contains(key) {
+                backgroundMergeMemo.removeValue(forKey: key)
+            }
+        }
 
         var didRestoreFromLRU = false
         var displaySpaces: [Space] = []
@@ -2505,8 +2673,10 @@ public final class DeskStore {
         for wireSpace in wireSnap.spaces {
             if wireSpace.isPrivateLocal && !canAccessLocalSpaces {
                 hydratedFeedLRU.remove(wireSpace.spaceKey)
+                backgroundMergeMemo.removeValue(forKey: wireSpace.spaceKey)
                 displaySpaces.append(wireSpace)
             } else if !wireSpace.isFeedTruncated {
+                backgroundMergeMemo.removeValue(forKey: wireSpace.spaceKey)
                 hydratedFeedLRU.store(
                     spaceKey: wireSpace.spaceKey,
                     feed: wireSpace.feed,
@@ -2515,6 +2685,15 @@ public final class DeskStore {
                     isPrivateLocal: wireSpace.isPrivateLocal
                 )
                 displaySpaces.append(wireSpace)
+            } else if let memo = backgroundMergeMemo[wireSpace.spaceKey],
+                      memo.wire.isSemanticallyEqualIgnoringTimestamps(to: wireSpace),
+                      let cached = hydratedFeedLRU.entry(for: wireSpace.spaceKey),
+                      cached.feed == memo.display.feed
+            {
+                // A-06: same preview as last time and the cached feed is untouched, so the merge
+                // would rebuild an identical feed. Reuse the display Space (and its feed buffer).
+                didRestoreFromLRU = true
+                displaySpaces.append(memo.display)
             } else if let mergedFeed = hydratedFeedLRU.mergeBackgroundPreview(
                 spaceKey: wireSpace.spaceKey,
                 previewTail: wireSpace.feed,
@@ -2523,10 +2702,12 @@ public final class DeskStore {
                 isPrivateLocal: wireSpace.isPrivateLocal
             ) {
                 didRestoreFromLRU = true
-                displaySpaces.append(
-                    Self.copySpace(wireSpace, feed: mergedFeed)
-                )
+                backgroundMergeCount &+= 1
+                let display = Self.copySpace(wireSpace, feed: mergedFeed)
+                backgroundMergeMemo[wireSpace.spaceKey] = (wireSpace, display)
+                displaySpaces.append(display)
             } else {
+                backgroundMergeMemo.removeValue(forKey: wireSpace.spaceKey)
                 displaySpaces.append(wireSpace)
             }
         }
@@ -2604,21 +2785,32 @@ public final class DeskStore {
         if privateKeysChanged {
             cachedPrivateSpaceKeys = snapPrivateKeys
         }
-        if !snapPrivateKeys.isEmpty {
-            let hadBookmarksCount = bookmarkStore.visibleBookmarks(
-                canAccessLocalSpaces: canAccessLocalSpaces,
-                privateSpaceKeys: snapPrivateKeys
-            ).count
-            bookmarkStore.scrubPersistedForPrivateSpaces(privateSpaceKeys: snapPrivateKeys, defaults: defaults)
-            let afterBookmarksCount = bookmarkStore.visibleBookmarks(
-                canAccessLocalSpaces: canAccessLocalSpaces,
-                privateSpaceKeys: snapPrivateKeys
-            ).count
-            if privateKeysChanged || hadBookmarksCount != afterBookmarksCount {
+        // A-07: the scrub can only remove something when the private-Space key set or the access
+        // state changed since the last scrub (bookmarks for already-private Spaces are never
+        // persisted: `toggleBookmark` stores them as local), so skip it on plain updates.
+        let scrubState = (privateKeys: snapPrivateKeys, canAccess: canAccessLocalSpaces)
+        let needsBookmarkScrub = lastBookmarkScrubState.map {
+            $0.privateKeys != scrubState.privateKeys || $0.canAccess != scrubState.canAccess
+        } ?? true
+        if needsBookmarkScrub {
+            lastBookmarkScrubState = scrubState
+            bookmarkScrubCount &+= 1
+            if !snapPrivateKeys.isEmpty {
+                let hadBookmarksCount = bookmarkStore.visibleBookmarks(
+                    canAccessLocalSpaces: canAccessLocalSpaces,
+                    privateSpaceKeys: snapPrivateKeys
+                ).count
+                bookmarkStore.scrubPersistedForPrivateSpaces(privateSpaceKeys: snapPrivateKeys, defaults: defaults)
+                let afterBookmarksCount = bookmarkStore.visibleBookmarks(
+                    canAccessLocalSpaces: canAccessLocalSpaces,
+                    privateSpaceKeys: snapPrivateKeys
+                ).count
+                if privateKeysChanged || hadBookmarksCount != afterBookmarksCount {
+                    syncBookmarksObservationState(didMutate: true)
+                }
+            } else if privateKeysChanged {
                 syncBookmarksObservationState(didMutate: true)
             }
-        } else if privateKeysChanged {
-            syncBookmarksObservationState(didMutate: true)
         }
         reconcileOptimisticSends(against: snap, now: nowProvider())
         voice.enforceLocalPrivacyGuard(snapshot: snap)
@@ -2661,11 +2853,20 @@ public final class DeskStore {
         if wasInitial || !changedSpaceKeys.isEmpty || spacesOrderOrCountChanged {
             syncFeedSlices(from: snap, changedSpaceKeys: wasInitial ? nil : changedSpaceKeys)
         }
+        // Chrome facts once per apply. A heartbeat that replaced nothing still refreshes selection-
+        // dependent facts (cheap: no Space is recomputed, fleet facts are memo-gated).
+        refreshChrome(
+            changedSpaceKeys: shouldReplaceSnapshot ? (wasInitial || spacesOrderOrCountChanged ? nil : changedSpaceKeys) : [],
+            privateSpaceKeys: snapPrivateKeys
+        )
         wakeAllStartupSnapshotWaiters()
         detectAndDispatchLocalAlerts(snap)
     }
 
-    private func syncFeedSlices(from snap: DeskSnapshot, changedSpaceKeys: Set<String>? = nil) {
+    /// Updates feed slices for changed Spaces. Only the viewed Space's slice is regrouped now; other
+    /// slices are marked stale and refreshed when next requested or selected (A-05). `eager` updates
+    /// every slice now (privacy redaction must never leave private content in a stale slice).
+    private func syncFeedSlices(from snap: DeskSnapshot, changedSpaceKeys: Set<String>? = nil, eager: Bool = false) {
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.sliceUpdate)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.sliceUpdate, signpostState) }
         let liveKeys = Set(snap.spaces.map(\.spaceKey))
@@ -2674,6 +2875,15 @@ public final class DeskStore {
             if let changedSpaceKeys, !changedSpaceKeys.contains(space.spaceKey), slice.space != nil {
                 continue
             }
+            let mustUpdateNow = eager
+                || space.spaceKey == effectiveSelectedSpaceKey
+                || slice.space == nil
+                || (!canAccessLocalSpaces && space.isPrivateLocal)
+            guard mustUpdateNow else {
+                staleSliceKeys.insert(space.spaceKey)
+                continue
+            }
+            staleSliceKeys.remove(space.spaceKey)
             slice.update(
                 space: space,
                 optimisticSends: optimisticSends(for: space),
@@ -2684,12 +2894,50 @@ public final class DeskStore {
 
         // Reset or prune cached slices for Spaces that disappeared from the snapshot.
         for key in Array(feedSlicesBySpace.keys) where !liveKeys.contains(key) {
+            staleSliceKeys.remove(key)
             if key == effectiveSelectedSpaceKey {
                 feedSlicesBySpace[key]?.reset(showTurnReceipts: showTurnReceipts)
             } else {
                 feedSlicesBySpace.removeValue(forKey: key)
             }
         }
+    }
+
+    /// Brings a stale (unviewed) slice up to date from the current snapshot without subscribing the
+    /// caller to `snapshot`.
+    private func refreshStaleSliceIfNeeded(spaceKey: String) {
+        guard staleSliceKeys.remove(spaceKey) != nil, let slice = feedSlicesBySpace[spaceKey] else { return }
+        guard let space = untrackedSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }) else { return }
+        slice.update(
+            space: space,
+            optimisticSends: optimisticSends(for: space),
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            showTurnReceipts: showTurnReceipts
+        )
+    }
+
+    // MARK: Chrome facts (A-01 / A-02)
+
+    private func snapshotDidChange() {
+        untrackedSnapshot = snapshot
+        sortedSpacesMemo = nil
+        guard !isApplyingSnapshot else { return }
+        refreshChrome(changedSpaceKeys: nil)
+    }
+
+    private func chromeInputs(privateSpaceKeys: Set<String>?) -> DeskChromeState.Inputs {
+        DeskChromeState.Inputs(
+            snapshot: untrackedSnapshot,
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            selectedSpaceKey: selectedSpaceKey,
+            viewedTracker: viewedTracker,
+            privateSpaceKeys: privateSpaceKeys
+        )
+    }
+
+    /// Recomputes chrome facts for `changedSpaceKeys` (`nil`: all Spaces) and the fleet facts.
+    private func refreshChrome(changedSpaceKeys: Set<String>?, privateSpaceKeys: Set<String>? = nil) {
+        chrome.refresh(chromeInputs(privateSpaceKeys: privateSpaceKeys), changedSpaceKeys: changedSpaceKeys)
     }
 
     private static func copySpace(_ space: Space, feed: [FeedItem]) -> Space {

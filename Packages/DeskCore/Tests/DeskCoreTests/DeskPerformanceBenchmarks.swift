@@ -332,6 +332,57 @@ struct DeskPerformanceBenchmarks {
         #expect(store.currentFeedSlice?.items.last?.text.hasPrefix("Streaming tail update") == true)
     }
 
+    /// How many chrome bodies one background Space's streaming tail update would re-run. Each chrome
+    /// surface's store reads are tracked (`ChromeReaders`) and every fired tracker counts once per
+    /// update. `count` is the current chrome; `legacy_count` replays the same reads the chrome made
+    /// through `store.snapshot` before JND-113 A-01/A-02, for comparison.
+    @Test("Store: chrome invalidations per background Space tail update")
+    @MainActor
+    func chromeInvalidationsBackgroundUpdate() async {
+        let store = DeskStore(
+            audioEngine: MockAudioDuplexEngine(),
+            defaults: UserDefaults(suiteName: "DeskPerfBench-\(UUID().uuidString)")!
+        )
+        let keys = (0..<10).map { "space\($0)" }
+        let baseFeeds = Dictionary(uniqueKeysWithValues: keys.map { ($0, Self.makeFeed(spaceKey: $0, count: 150)) })
+
+        func snapshot(tick: Int) -> DeskSnapshot {
+            let spaces = keys.enumerated().map { number, key -> Space in
+                var feed = baseFeeds[key]!
+                if number == 5 {
+                    let last = feed[feed.count - 1]
+                    feed[feed.count - 1] = Self.makeFeedItem(id: last.id, text: "Background tail \(tick)", role: .assistant, at: last.at)
+                }
+                return Self.makeSpace(key: key, number: number, feed: feed, updatedAt: Double(1_000 + tick))
+            }
+            return Self.makeSnapshot(spaces: spaces, generatedAt: Double(1_000 + tick))
+        }
+
+        store.handleSnapshotEvent(.snapshot(snapshot(tick: 0)))
+        store.selectedSpaceKey = "space0"
+        _ = store.feedSlice(for: "space0")
+        store.handleSnapshotEvent(.snapshot(snapshot(tick: 1)))
+
+        let updates = 20
+        var count = 0
+        var legacyCount = 0
+        for tick in 2..<(2 + updates) {
+            let probe = ObservationProbe()
+            ChromeReaders.trackAll(ChromeReaders.readers(store), on: probe)
+            let legacy = ObservationProbe()
+            ChromeReaders.trackAll(ChromeReaders.legacyReaders(store), on: legacy)
+            store.handleSnapshotEvent(.snapshot(snapshot(tick: tick)))
+            count += probe.count
+            legacyCount += legacy.count
+            // Let other main-actor tests run between updates (timing-sensitive tests share the actor).
+            await Task.yield()
+        }
+        let readerCount = ChromeReaders.readers(store).count
+        print("BENCH chrome.invalidations.backgroundUpdate count=\(count) legacy_count=\(legacyCount) updates=\(updates) readers=\(readerCount)")
+        #expect(store.snapshot.spaces[5].feed.last?.text == "Background tail \(updates + 1)")
+        #expect(legacyCount > 0, "the legacy reads must see the update, or the comparison means nothing")
+    }
+
     // MARK: - 4. Terminal frame normalise
 
     static let terminalFrame: String = {

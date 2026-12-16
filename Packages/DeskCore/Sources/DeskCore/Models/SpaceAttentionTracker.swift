@@ -66,11 +66,45 @@ public enum SpaceAttentionEvaluator {
         canAccessLocalSpaces: Bool,
         lastLockAt: Date? = nil
     ) -> Bool {
-        guard !space.isBlocked, !space.isActivelyWorking else { return false }
-        guard space.status == .idle || space.status == .done else { return false }
-        guard let finishedAt = parseTimestamp(space.lastFinishedAt) else { return false }
+        doneUnreadSince(
+            space: space,
+            isPrivateLocal: { space.isPrivateLocal },
+            lastViewedAt: lastViewedAt,
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            lastLockAt: lastLockAt
+        ) != nil
+    }
 
-        if space.isPrivateLocal {
+    /// `isDoneUnread` with a caller-supplied `isPrivateLocal` (evaluated only for settled Spaces, so a
+    /// caller that already knows it avoids a feed scan). Returns the parsed `lastFinishedAt` when the
+    /// Space is done-unread, so callers need not parse it again.
+    static func doneUnreadSince(
+        space: Space,
+        isPrivateLocal: () -> Bool,
+        lastViewedAt: Date?,
+        canAccessLocalSpaces: Bool,
+        lastLockAt: Date?
+    ) -> Date? {
+        guard !space.isBlocked, !space.isActivelyWorking else { return nil }
+        guard space.status == .idle || space.status == .done else { return nil }
+        guard let finishedAt = parseTimestamp(space.lastFinishedAt) else { return nil }
+        return isUnread(
+            finishedAt: finishedAt,
+            isPrivateLocal: isPrivateLocal(),
+            lastViewedAt: lastViewedAt,
+            canAccessLocalSpaces: canAccessLocalSpaces,
+            lastLockAt: lastLockAt
+        ) ? finishedAt : nil
+    }
+
+    private static func isUnread(
+        finishedAt: Date,
+        isPrivateLocal: Bool,
+        lastViewedAt: Date?,
+        canAccessLocalSpaces: Bool,
+        lastLockAt: Date?
+    ) -> Bool {
+        if isPrivateLocal {
             if !canAccessLocalSpaces {
                 if let lastLockAt {
                     return finishedAt > lastLockAt
@@ -227,10 +261,15 @@ public struct SpaceViewedTracker: Sendable {
     }
 
     public func lastViewedAt(for space: Space) -> Date? {
-        if space.isPrivateLocal {
-            return privateViewedAt[space.spaceKey].map { Date(timeIntervalSince1970: $0) }
+        lastViewedAt(spaceKey: space.spaceKey, isPrivateLocal: space.isPrivateLocal)
+    }
+
+    /// `lastViewedAt(for:)` with an already-known `isPrivateLocal` (no feed scan).
+    public func lastViewedAt(spaceKey: String, isPrivateLocal: Bool) -> Date? {
+        if isPrivateLocal {
+            return privateViewedAt[spaceKey].map { Date(timeIntervalSince1970: $0) }
         }
-        return publicViewedAt[space.spaceKey].map { Date(timeIntervalSince1970: $0) }
+        return publicViewedAt[spaceKey].map { Date(timeIntervalSince1970: $0) }
     }
 
     @discardableResult

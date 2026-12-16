@@ -588,6 +588,12 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
     /// Permits `ATHENA` and all live non-private Spaces; excludes the protected `DESK` server Space.
     /// Prefers the Space's primary pane or coordinator-role lead pane, and never picks a non-lead worker when primary is ineligible.
     public var rolloverTargetPane: Pane? {
+        resolvedRolloverTargetPane(isPrivateLocal: isPrivateLocal)
+    }
+
+    /// `rolloverTargetPane` with an already-known `isPrivateLocal`, so callers that computed it once
+    /// per snapshot do not scan the feed again (JND-113, A-14).
+    func resolvedRolloverTargetPane(isPrivateLocal: Bool) -> Pane? {
         guard !isDeskServerSpace, !isPrivateLocal else { return nil }
         if let primary = primaryPane {
             if Self.isEligibleRolloverPane(primary) {
