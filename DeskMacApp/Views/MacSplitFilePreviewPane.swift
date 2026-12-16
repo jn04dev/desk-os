@@ -54,12 +54,42 @@ struct MacSplitFilePreviewPane: View {
         response?.kind ?? FileLinkParser.inferredKind(forPath: effectivePath)
     }
 
+    /// Shows the Reveal in Finder buttons. Display only: the probe result is ignored when it was taken
+    /// for another path or the session is no longer loopback, and `revealLocalFileInFinder()` re-checks
+    /// everything at click time before acting.
     private var localDiskFileExists: Bool {
-        localFile.path == effectivePath && localFile.exists
+        store.isLocalLoopbackSession && localFile.path == effectivePath && localFile.exists
     }
 
-    private var safeLocalPreviewFileURL: URL? {
-        localFile.path == effectivePath ? localFile.safeOpenURL : nil
+    /// Shows the Open in Browser / Default App buttons. Display only, like `localDiskFileExists`;
+    /// `openLocalFileExternally()` re-validates at click time and opens the freshly validated URL.
+    private var showsSafeLocalOpen: Bool {
+        store.isLocalLoopbackSession && localFile.path == effectivePath && localFile.safeOpenURL != nil
+    }
+
+    /// Click-time Reveal in Finder: re-runs the loopback and existence checks synchronously (one stat)
+    /// and refuses if either fails, so a stale probe can never drive the action.
+    private func revealLocalFileInFinder() {
+        let path = effectivePath
+        guard store.isLocalLoopbackSession, FileManager.default.fileExists(atPath: path) else {
+            store.showToast("File is no longer available on this Mac.", isError: true)
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// Click-time Open in Browser / Default App: re-runs the loopback, existence and
+    /// `MacFilePreviewSafety` checks synchronously and opens only the URL validated now.
+    private func openLocalFileExternally() {
+        let path = effectivePath
+        guard store.isLocalLoopbackSession,
+              FileManager.default.fileExists(atPath: path),
+              let safeURL = MacFilePreviewSafety.safeLocalPreviewFileURL(forPath: path)
+        else {
+            store.showToast("File can no longer be opened safely.", isError: true)
+            return
+        }
+        NSWorkspace.shared.open(safeURL)
     }
 
     /// The page for the current session only: a page resolved in an earlier session (the pane can
@@ -245,16 +275,16 @@ struct MacSplitFilePreviewPane: View {
                 // Only offer local Finder/app actions on direct Mac mini loopback (never broken local open on remote MacBook)
                 if localDiskFileExists {
                     iconButton(icon: "folder", help: "Reveal in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: effectivePath)])
+                        revealLocalFileInFinder()
                     }
                 }
 
-                if let safeURL = safeLocalPreviewFileURL {
+                if showsSafeLocalOpen {
                     iconButton(
                         icon: effectiveKind == .html ? "safari" : "arrow.up.forward.app",
                         help: effectiveKind == .html ? "Open in Browser" : "Open in Default App"
                     ) {
-                        NSWorkspace.shared.open(safeURL)
+                        openLocalFileExternally()
                     }
                 }
 
@@ -379,7 +409,7 @@ struct MacSplitFilePreviewPane: View {
 
                     if localDiskFileExists {
                         Button("Reveal in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: effectivePath)])
+                            revealLocalFileInFinder()
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
@@ -389,9 +419,9 @@ struct MacSplitFilePreviewPane: View {
                         .buttonStyle(MacScalePressButtonStyle())
                     }
 
-                    if let safeURL = safeLocalPreviewFileURL {
+                    if showsSafeLocalOpen {
                         Button(effectiveKind == .html ? "Open in Browser" : "Open in Default App") {
-                            NSWorkspace.shared.open(safeURL)
+                            openLocalFileExternally()
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.black)
