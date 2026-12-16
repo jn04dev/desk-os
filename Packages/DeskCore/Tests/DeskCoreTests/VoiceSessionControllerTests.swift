@@ -7,6 +7,8 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
     var started = false
     var stoppedCount = 0
     var forcedResumeCount = 0
+    /// When set, `start` fails with this error (for example a denied microphone).
+    var startError: Error?
     var isMuted = false
     var playbackVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
     var playbackVolumeHistory: [Double] = []
@@ -32,11 +34,20 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
         onMicPCM16: @escaping @Sendable (Data, Float) -> Void,
         onInterruptionChanged: @escaping @Sendable (Bool) -> Void
     ) async throws {
-        lock.withLock {
+        try lock.withLock {
+            if let startError { throw startError }
             started = true
             onMic = onMicPCM16
             onInterruption = onInterruptionChanged
         }
+    }
+
+    func setStartError(_ error: Error?) {
+        lock.withLock { startError = error }
+    }
+
+    func engineHandlersSnapshot() -> (drained: Bool, released: Bool, diagnostics: Bool) {
+        lock.withLock { (playoutDrainedHandler != nil, playbackReleasedHandler != nil, diagnosticsHandler != nil) }
     }
 
     func setMuted(_ muted: Bool) {
