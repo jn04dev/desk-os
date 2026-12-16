@@ -173,6 +173,55 @@ struct VoiceAudioPumpTests {
         controller.hangUp()
     }
 
+    @Test("Turn acks run in the pump while the main thread is stalled: listening sends playout_drained, barge_in_ack flushes")
+    func turnAcksDoNotWaitForMainActor() async throws {
+        let (controller, ws, audio) = try await startLiveCall()
+        controller.playoutDrainedDebounce = .seconds(5)
+        let downFrame = try AudioFrameCodec.pack(pcm16: Data(repeating: 0x20, count: 960), sampleRate: 24_000)
+
+        ws.pushIncoming(.text(#"{"type":"state","state":"speaking"}"#))
+        ws.pushIncoming(.data(downFrame))
+        for _ in 0..<80 {
+            if controller.status == .speaking && audio.playedFramesCount() == 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.status == .speaking)
+        // Player ran dry while the server still says speaking: the ack waits on its (5 s) debounce.
+        audio.emitPlayoutDrained()
+        #expect(!ws.sentTextsSnapshot().contains { $0.contains("playout_drained") })
+
+        func blockMainUntil(_ timeout: TimeInterval, _ done: () -> Bool) {
+            let start = Date()
+            while !done() && Date().timeIntervalSince(start) < timeout {
+                usleep(2_000)
+            }
+        }
+
+        // Server moves to listening while the main thread is blocked: the pump acks at once.
+        ws.pushIncoming(.text(#"{"type":"state","state":"listening"}"#))
+        blockMainUntil(2) { ws.sentTextsSnapshot().contains { $0.contains("playout_drained") } }
+        #expect(ws.sentTextsSnapshot().filter { $0.contains("playout_drained") }.count == 1)
+
+        // Next turn, interrupted by the server: barge_in_ack flushes playback without the main actor.
+        ws.pushIncoming(.text(#"{"type":"state","state":"speaking"}"#))
+        ws.pushIncoming(.data(downFrame))
+        ws.pushIncoming(.text(#"{"type":"barge_in_ack"}"#))
+        blockMainUntil(2) { audio.bargeInFlushCountSnapshot() >= 1 }
+        #expect(audio.bargeInFlushCountSnapshot() == 1)
+        #expect(audio.playedFramesCount() == 2)
+
+        // A drained callback after the ack is ignored: the turn was already forgotten.
+        audio.emitPlayoutDrained()
+        for _ in 0..<80 {
+            if controller.status == .listening { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.status == .listening)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(ws.sentTextsSnapshot().filter { $0.contains("playout_drained") }.count == 1)
+        controller.hangUp()
+    }
+
     @Test("Server level and pong events stay in the pump; turn events still reach the main actor in order")
     func levelEventsFeedMeterWithoutMainHops() async throws {
         let (controller, ws, _) = try await startLiveCall()

@@ -61,6 +61,10 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
         lock.unlock()
     }
 
+    func bargeInFlushCountSnapshot() -> Int {
+        lock.withLock { bargeInFlushCount }
+    }
+
     func playedFramesCount() -> Int {
         lock.withLock { playedFrames.count }
     }

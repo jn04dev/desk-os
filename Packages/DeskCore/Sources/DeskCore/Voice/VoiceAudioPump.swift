@@ -19,14 +19,18 @@ import Foundation
 /// `beginUISync`. Facts the main actor owns (status, engine, mute, Echo Guard settings) are mirrored
 /// into the pump with `updateLink`, so a stalled main thread never stalls audio.
 ///
-/// Thread safety: every mutable field lives in `State`, touched only inside `lock`. Engine calls,
-/// socket sends and continuation resumes happen after the lock is released.
+/// Thread safety: every mutable field lives in `State`, touched only inside `lock`. Socket sends,
+/// event yields and continuation resumes happen after the lock is released. Playback hand-off and
+/// playback flushes are made *inside* the lock, so "drop-window check + enqueue" can never interleave
+/// with "interrupt + flush" (a stale frame cannot slip past an Interrupt). Lock order is pump lock ->
+/// engine lock only: engines never call back into the pump while holding their own lock.
 final class VoiceAudioPump: @unchecked Sendable {
     /// Session facts owned by the main actor and mirrored here.
     struct Link: Sendable, Equatable {
         var status: VoiceStatus = .connecting
         var engineKind: VoiceEngineKind = .unconfigured
         var isMuted = false
+        var isAudioPaused = false
         var echoGuardEnabled = true
         var echoGuardTailInterval: TimeInterval = 0.45
         var serverSupportsDTX = false
@@ -338,21 +342,14 @@ final class VoiceAudioPump: @unchecked Sendable {
     /// 1.5 s, drop in-flight playback for 0.6 s, and discard queued echo-guarded audio and controls.
     func applyExplicitInterrupt(nowUptime: TimeInterval) {
         lock.withLock {
+            guard !state.closed else { return }
+            engine.flushPlaybackForBargeIn()
             state.forgetPlaybackTurn()
             state.echoGuardBypassUntilUptime = nowUptime + Self.explicitInterruptEchoGuardBypassInterval
             state.playbackDropUntilUptime = nowUptime + Self.explicitInterruptPlaybackDropInterval
             state.outbound.removeAll { $0.isEchoGuardedAudio || $0.isControl }
             state.lastEchoGuardActive = false
         }
-    }
-
-    /// The server moved to `listening` or `ready`: a drained ack waiting on its debounce goes now.
-    func emitPendingPlayoutDrainedNow() {
-        let json: String? = lock.withLock {
-            guard !state.closed, state.drainedDebouncePending, state.hasUnackedPlaybackTurn else { return nil }
-            return takePlayoutDrainedLocked()
-        }
-        if let json { sendPlayoutDrained(json) }
     }
 
     // MARK: - Uplink (engine tap thread)
@@ -366,7 +363,6 @@ final class VoiceAudioPump: @unchecked Sendable {
 
     private struct UplinkEffects {
         var waiter: CheckedContinuation<Void, Never>?
-        var flushPlayback = false
         var sendBargeIn = false
         var urgentSync = false
         var accepted = false
@@ -434,7 +430,7 @@ final class VoiceAudioPump: @unchecked Sendable {
                     state.drainedDebounceToken &+= 1
                     state.drainedDebouncePending = false
                     state.hasUnackedPlaybackTurn = false
-                    fx.flushPlayback = true
+                    engine.flushPlaybackForBargeIn()
                     fx.sendBargeIn = true
                 }
             } else {
@@ -481,9 +477,6 @@ final class VoiceAudioPump: @unchecked Sendable {
 
         guard effects.accepted else { return }
         effects.waiter?.resume()
-        if effects.flushPlayback {
-            engine.flushPlaybackForBargeIn()
-        }
         if effects.sendBargeIn {
             sendControlNow(.bargeIn)
         }
@@ -594,13 +587,13 @@ final class VoiceAudioPump: @unchecked Sendable {
     }
 
     func handleIncoming(_ message: WebSocketIncomingMessage) {
-        switch message {
-        case .data(let frameData):
-            DeskSignpost.interval(DeskSignpost.audioPump) {
+        DeskSignpost.interval(DeskSignpost.audioPump) {
+            switch message {
+            case .data(let frameData):
                 handleDownlinkAudio(frameData)
+            case .text(let json):
+                handleServerText(json)
             }
-        case .text(let json):
-            handleServerText(json)
         }
     }
 
@@ -637,10 +630,10 @@ final class VoiceAudioPump: @unchecked Sendable {
                 urgent = true
             }
             state.meter.ingest(rms, nowUptime: uiNow)
+            engine.enqueuePlayback(pcm16: frame.pcm16, sampleRate: frame.sampleRate)
             return (true, urgent)
         }
         guard accepted else { return }
-        engine.enqueuePlayback(pcm16: frame.pcm16, sampleRate: frame.sampleRate)
         requestUISync(urgent: urgent)
     }
 
@@ -665,6 +658,7 @@ final class VoiceAudioPump: @unchecked Sendable {
 
         case .ready(let sessionId, _, let muted, _, _, _, _, let engineStatus, _, let capabilities):
             lock.withLock {
+                guard !state.closed else { return }
                 if !sessionId.isEmpty { state.link.sessionId = sessionId }
                 state.link.isMuted = muted
                 state.link.status = muted ? .muted : .listening
@@ -678,22 +672,32 @@ final class VoiceAudioPump: @unchecked Sendable {
 
         case .mute(let muted):
             lock.withLock {
+                guard !state.closed else { return }
                 state.link.isMuted = muted
                 state.link.status = muted ? .muted : .listening
             }
 
-        case .state(let next, _):
-            applyServerState(next, nowUptime: nowUptime)
-            if next == .idleReset {
-                engine.flushPlaybackForBargeIn()
+        case .echoGuard(let enabled):
+            lock.withLock {
+                guard !state.closed else { return }
+                state.link.echoGuardEnabled = enabled
             }
-            if next != .speaking {
-                engine.markPlaybackStreamEnded()
+
+        case .state(let next, _):
+            if let drainedJSON = applyServerState(next, nowUptime: nowUptime) {
+                sendPlayoutDrained(drainedJSON)
             }
 
         case .bargeInAck:
-            lock.withLock { state.forgetPlaybackTurn() }
-            engine.flushPlaybackForBargeIn()
+            lock.withLock {
+                guard !state.closed else { return }
+                engine.flushPlaybackForBargeIn()
+                state.forgetPlaybackTurn()
+                state.lastEchoGuardActive = false
+                if state.link.status == .speaking {
+                    state.link.status = .listening
+                }
+            }
 
         default:
             break
@@ -704,10 +708,18 @@ final class VoiceAudioPump: @unchecked Sendable {
     }
 
     /// Pump-owned effects of a server `state` event, applied in wire order (before any later audio).
-    private func applyServerState(_ next: VoiceStatus, nowUptime: TimeInterval) {
+    /// Returns a `playout_drained` ack to send now when the server moved to `listening`/`ready` while
+    /// a drained ack was waiting on its debounce.
+    private func applyServerState(_ next: VoiceStatus, nowUptime: TimeInterval) -> String? {
         lock.withLock {
-            guard !state.closed else { return }
+            guard !state.closed else { return nil }
             state.link.status = next
+            if next == .idleReset {
+                engine.flushPlaybackForBargeIn()
+            }
+            if next != .speaking {
+                engine.markPlaybackStreamEnded()
+            }
             if next == .thinking && !state.awaitingFirstResponseAudio {
                 state.speechEndUptime = state.lastUserSpeechUptime ?? nowUptime
                 state.awaitingFirstResponseAudio = true
@@ -730,7 +742,15 @@ final class VoiceAudioPump: @unchecked Sendable {
                 state.playbackDropUntilUptime = nil
                 state.lastEchoGuardActive = false
                 state.dtx.resetPauseState()
+                return nil
             }
+            if (next == .listening || next == .ready),
+               !state.link.isMuted, !state.link.isAudioPaused,
+               state.drainedDebouncePending, state.hasUnackedPlaybackTurn
+            {
+                return takePlayoutDrainedLocked()
+            }
+            return nil
         }
     }
 

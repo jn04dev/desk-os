@@ -119,6 +119,7 @@ public final class VoiceSessionController {
     }
     public private(set) var status: VoiceStatus = .off {
         didSet {
+            guard !isApplyingServerEvent else { return }
             let next = status
             pump?.updateLink { $0.status = next }
         }
@@ -126,8 +127,10 @@ public final class VoiceSessionController {
     public private(set) var mode: VoiceMode = .live
     public private(set) var isMuted: Bool = false {
         didSet {
-            let next = isMuted
-            pump?.updateLink { $0.isMuted = next }
+            if !isApplyingServerEvent {
+                let next = isMuted
+                pump?.updateLink { $0.isMuted = next }
+            }
             refreshMicLiveness()
         }
     }
@@ -136,9 +139,11 @@ public final class VoiceSessionController {
     public var autoFollowSpace: Bool = false
     public var echoGuardEnabled: Bool = true {
         didSet {
-            let enabled = echoGuardEnabled
-            pump?.updateLink { $0.echoGuardEnabled = enabled }
-            if !enabled {
+            if !isApplyingServerEvent {
+                let enabled = echoGuardEnabled
+                pump?.updateLink { $0.echoGuardEnabled = enabled }
+            }
+            if !echoGuardEnabled {
                 echoGuardTailTask?.cancel()
                 echoGuardTailTask = nil
                 isEchoGuardActive = false
@@ -161,6 +166,7 @@ public final class VoiceSessionController {
 
     public private(set) var activeSessionId: String? {
         didSet {
+            guard !isApplyingServerEvent else { return }
             let sid = activeSessionId
             pump?.updateLink { $0.sessionId = sid }
         }
@@ -170,6 +176,7 @@ public final class VoiceSessionController {
     public private(set) var targetPaneId: String?
     public private(set) var engineStatus: VoiceEngineStatus = .standby {
         didSet {
+            guard !isApplyingServerEvent else { return }
             let kind = engineStatus.engine
             pump?.updateLink { $0.engineKind = kind }
         }
@@ -192,6 +199,7 @@ public final class VoiceSessionController {
     public private(set) var micFramesSent: Int = 0
     public private(set) var serverSupportsVoiceDTX: Bool = false {
         didSet {
+            guard !isApplyingServerEvent else { return }
             let supported = serverSupportsVoiceDTX
             pump?.updateLink { $0.serverSupportsDTX = supported }
         }
@@ -224,7 +232,11 @@ public final class VoiceSessionController {
     public var playoutDrainedSentCount: Int { pump?.playoutDrainedSentCount ?? 0 }
     public private(set) var isEchoGuardActive: Bool = false
     public private(set) var isAudioPaused: Bool = false {
-        didSet { refreshMicLiveness() }
+        didSet {
+            let paused = isAudioPaused
+            pump?.updateLink { $0.isAudioPaused = paused }
+            refreshMicLiveness()
+        }
     }
     public private(set) var isAutoRecoveringMic: Bool = false {
         didSet { refreshMicLiveness() }
@@ -262,6 +274,9 @@ public final class VoiceSessionController {
     public weak var remoteControlBridge: VoiceRemoteControlBridge?
 
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    /// True while a forwarded server event is applied. The pump already applied that event's link
+    /// fields in wire order, so the mirrors must not push the main actor's (possibly older) copies back.
+    @ObservationIgnored private var isApplyingServerEvent = false
     @ObservationIgnored private var wsTask: DeskWebSocketTaskProtocol?
     @ObservationIgnored private var pump: VoiceAudioPump?
     @ObservationIgnored private var pumpEventTask: Task<Void, Never>?
@@ -525,8 +540,12 @@ public final class VoiceSessionController {
     public func triggerBargeIn() {
         guard isOpen else { return }
         let nowUptime = monotonicClock()
-        audioEngine.flushPlaybackForBargeIn()
-        pump?.applyExplicitInterrupt(nowUptime: nowUptime)
+        if let pump {
+            // Flushes the engine under the pump's lock, so no in-flight frame slips past the interrupt.
+            pump.applyExplicitInterrupt(nowUptime: nowUptime)
+        } else {
+            audioEngine.flushPlaybackForBargeIn()
+        }
         echoGuardTailTask?.cancel()
         echoGuardTailTask = nil
         isEchoGuardActive = false
@@ -669,6 +688,7 @@ public final class VoiceSessionController {
             status: status,
             engineKind: engineStatus.engine,
             isMuted: isMuted,
+            isAudioPaused: isAudioPaused,
             echoGuardEnabled: echoGuardEnabled,
             echoGuardTailInterval: echoGuardTailInterval,
             serverSupportsDTX: serverSupportsVoiceDTX,
@@ -977,6 +997,8 @@ public final class VoiceSessionController {
     /// Applies the UI side of a server event. The pump has already applied its own side (status
     /// mirror, speech timing, playback flushes, meter levels) when it received the message.
     private func applyServerEvent(_ event: VoiceServerEvent) {
+        isApplyingServerEvent = true
+        defer { isApplyingServerEvent = false }
         switch event {
         case .ready(let sessionId, let mode, let muted, let speakReplies, let spaceKey, let label, let paneId, let engine, _, let capabilities):
             if !sessionId.isEmpty {
@@ -1014,7 +1036,6 @@ public final class VoiceSessionController {
                 isEchoGuardActive = false
                 isAutoRecoveringMic = false
             } else if (nextState == .listening || nextState == .ready) && !isMuted && !isAudioPaused {
-                pump?.emitPendingPlayoutDrainedNow()
                 let guardActive = shouldApplyEchoGuard(nowUptime: nowUptime)
                 isEchoGuardActive = guardActive
                 if guardActive {
