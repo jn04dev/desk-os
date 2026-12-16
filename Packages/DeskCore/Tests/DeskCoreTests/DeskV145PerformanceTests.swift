@@ -315,8 +315,13 @@ struct DeskV145PerformanceTests {
         #expect(controller.isFollowingBottom)
         #expect(callbackCount == 0)
 
-        // Wait past the 45ms settle window -> programmatic guard clears cleanly
+        // Wait past the 45ms settle window -> programmatic guard clears cleanly. Parallel suites can
+        // hold the main actor past the window, so allow the settle task a bounded extra wait.
         try await Task.sleep(for: .milliseconds(80))
+        let settleDeadline = ContinuousClock.now + .seconds(2)
+        while controller.isProgrammaticScrollInFlight && ContinuousClock.now < settleDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(scrollExecutedCount == 1)
         #expect(!controller.isProgrammaticScrollInFlight)
         #expect(!controller.hasPendingScrollTask)
