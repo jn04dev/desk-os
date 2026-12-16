@@ -15,10 +15,16 @@ struct FilePreviewSheet: View {
 
     @State private var isLoading = true
     @State private var response: FilePreviewResponse?
-    @State private var webRequest: URLRequest?
-    @State private var allowedOrigin: URL?
-    @State private var allowedPathPrefix: String?
+    /// The server page the session web view shows; nil parks it (C1-19). Left untouched while the next
+    /// file loads, so the current page stays up under the spinner instead of being torn down.
+    @State private var webLoad: IOSServerFileWebLoad?
+    /// The preview session whose web view is mounted. Set by its first HTML page; the web view then
+    /// stays mounted (parked between HTML pages) until the session ends.
+    @State private var mountedWebSessionID: UUID?
     @State private var fetchedData: Data?
+    /// Parsed once per download, off the main actor (C1-17), and reused on every re-render so the
+    /// `PDFView` keeps its document, scroll position and zoom.
+    @State private var pdfDocument: PDFDocument?
     @State private var textContent: String?
     @State private var isSealed = false
     @State private var errorMessage: String?
@@ -42,6 +48,24 @@ struct FilePreviewSheet: View {
 
     private var effectiveKind: FilePreviewKind {
         response?.kind ?? FileLinkParser.inferredKind(forPath: effectivePath)
+    }
+
+    /// The session the sheet shows. While the cover animates away after Done, the store has already
+    /// ended the session (nil); the sheet keeps its last session for that animation. No new session can
+    /// exist then, so nothing crosses sessions.
+    private var displayedSessionID: UUID? {
+        store.filePreviewSessionID ?? mountedWebSessionID
+    }
+
+    /// The page for the displayed session only: a page resolved in an earlier session is never handed
+    /// to a new session's web view.
+    private var sessionWebLoad: IOSServerFileWebLoad? {
+        guard let webLoad, webLoad.sessionID == displayedSessionID else { return nil }
+        return webLoad
+    }
+
+    private var showsWebPage: Bool {
+        sessionWebLoad != nil && !isSealed && errorMessage == nil
     }
 
     var body: some View {
@@ -142,8 +166,43 @@ struct FilePreviewSheet: View {
         }
     }
 
-    @ViewBuilder
+    /// The session web view sits under the other content so Back, Forward, Reload and in-sheet links
+    /// navigate it in place (C1-19); it is hidden and parked while another kind of file shows.
     private var contentBody: some View {
+        ZStack {
+            if let sessionID = mountedWebSessionID, sessionID == displayedSessionID {
+                IOSServerFileWebView(
+                    load: sessionWebLoad,
+                    onOpenLocalFile: { fileURL in
+                        DeskHaptics.light()
+                        _ = store.openFileLink(fileURL)
+                    },
+                    onOpenExternal: { extURL in
+                        systemOpenURL(extURL)
+                    },
+                    onBlockedNavigation: { blocked in
+                        blockedNavigationNote = "Blocked navigation: \(blocked)"
+                    }
+                )
+                .id(sessionID)
+                .opacity(showsWebPage ? 1 : 0)
+                .allowsHitTesting(showsWebPage)
+                .accessibilityHidden(!showsWebPage)
+            }
+
+            if !showsWebPage {
+                nonWebContent
+            } else if isLoading {
+                ProgressView("Loading \(request.displayTitle)...")
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .background(palette.surfaceElevated.opacity(0.94), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var nonWebContent: some View {
         if isLoading {
             ProgressView("Loading \(request.displayTitle)...")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -185,25 +244,8 @@ struct FilePreviewSheet: View {
         } else {
             switch effectiveKind {
             case .html:
-                if let webRequest, let allowedOrigin, let allowedPathPrefix {
-                    IOSServerFileWebView(
-                        request: webRequest,
-                        allowedOrigin: allowedOrigin,
-                        allowedPathPrefix: allowedPathPrefix,
-                        currentFilePath: effectivePath,
-                        reloadToken: reloadToken,
-                        onOpenLocalFile: { fileURL in
-                            DeskHaptics.light()
-                            _ = store.openFileLink(fileURL)
-                        },
-                        onOpenExternal: { extURL in
-                            systemOpenURL(extURL)
-                        },
-                        onBlockedNavigation: { blocked in
-                            blockedNavigationNote = "Blocked navigation: \(blocked)"
-                        }
-                    )
-                } else if let rawHTML = textContent ?? response?.content {
+                // A token page shows in the session web view above; this is the inline fallback.
+                if let rawHTML = textContent ?? response?.content {
                     SandboxedArtifactWebView(
                         rawHTML: rawHTML,
                         onBlockedNavigation: { blocked in
@@ -225,26 +267,8 @@ struct FilePreviewSheet: View {
                 IOSZoomableImageDataView(data: fetchedData)
 
             case .pdf:
-                if let fetchedData, let document = PDFDocument(data: fetchedData) {
-                    IOSPDFKitView(document: document)
-                } else if let webRequest, let allowedOrigin, let allowedPathPrefix {
-                    IOSServerFileWebView(
-                        request: webRequest,
-                        allowedOrigin: allowedOrigin,
-                        allowedPathPrefix: allowedPathPrefix,
-                        currentFilePath: effectivePath,
-                        reloadToken: reloadToken,
-                        onOpenLocalFile: { fileURL in
-                            DeskHaptics.light()
-                            _ = store.openFileLink(fileURL)
-                        },
-                        onOpenExternal: { extURL in
-                            systemOpenURL(extURL)
-                        },
-                        onBlockedNavigation: { blocked in
-                            blockedNavigationNote = "Blocked navigation: \(blocked)"
-                        }
-                    )
+                if let pdfDocument {
+                    IOSPDFKitView(document: pdfDocument)
                 } else {
                     ContentUnavailableView("PDF Unavailable", systemImage: "doc.richtext")
                 }
@@ -270,9 +294,12 @@ struct FilePreviewSheet: View {
         errorMessage = nil
         blockedNavigationNote = nil
         response = nil
-        webRequest = nil
         fetchedData = nil
+        pdfDocument = nil
         textContent = nil
+        // `webLoad` is left as is: the current page stays up (under the spinner) until the next file
+        // resolves, then `finishLoading` either navigates the same web view or parks it.
+        let sessionID = store.filePreviewSessionID
 
         do {
             let res = try await store.resolveFilePreview(path: request.path)
@@ -282,13 +309,13 @@ struct FilePreviewSheet: View {
             if res.locked == true {
                 isSealed = true
                 errorMessage = res.error ?? "This file stays sealed on your local Mac."
-                isLoading = false
+                finishLoading(webLoad: nil)
                 return
             }
 
             guard res.ok else {
                 errorMessage = res.error ?? "Could not resolve file preview."
-                isLoading = false
+                finishLoading(webLoad: nil)
                 return
             }
 
@@ -298,21 +325,27 @@ struct FilePreviewSheet: View {
                let sizeBytes = res.sizeBytes, sizeBytes > maxInAppBytes
             {
                 errorMessage = "File is too large for in-app preview (exceeds 32 MB limit)."
-                isLoading = false
+                finishLoading(webLoad: nil)
                 return
             }
             let baseURL = await store.currentServerBaseURL()
             guard gen == loadGeneration else { return }
 
+            var nextWebLoad: IOSServerFileWebLoad?
             switch kind {
             case .html:
                 if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
                     let req = try await store.makeFileViewURLRequest(viewUrl: viewUrl, fragment: request.fragment)
                     guard gen == loadGeneration else { return }
                     if let fullURL = req.url, let prefix = FilePreviewNavigationPolicy.tokenPathPrefix(for: fullURL) {
-                        webRequest = req
-                        allowedOrigin = baseURL
-                        allowedPathPrefix = prefix
+                        nextWebLoad = IOSServerFileWebLoad(
+                            request: req,
+                            allowedOrigin: baseURL,
+                            allowedPathPrefix: prefix,
+                            currentFilePath: effectivePath,
+                            reloadToken: reloadToken,
+                            sessionID: sessionID
+                        )
                     } else {
                         textContent = res.content
                     }
@@ -331,7 +364,7 @@ struct FilePreviewSheet: View {
                     textContent = ""
                 }
 
-            case .image, .pdf:
+            case .image:
                 if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
                     let (data, _) = try await store.fetchFileViewData(viewUrl: viewUrl)
                     guard gen == loadGeneration else { return }
@@ -339,8 +372,19 @@ struct FilePreviewSheet: View {
                 } else {
                     errorMessage = "Preview URL missing for \(kind.rawValue) file."
                 }
+
+            case .pdf:
+                if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
+                    let (data, _) = try await store.fetchFileViewData(viewUrl: viewUrl)
+                    guard gen == loadGeneration else { return }
+                    let parsed = await IOSParsedPDF.parse(data)
+                    guard gen == loadGeneration else { return }
+                    pdfDocument = parsed?.document
+                } else {
+                    errorMessage = "Preview URL missing for \(kind.rawValue) file."
+                }
             }
-            isLoading = false
+            finishLoading(webLoad: nextWebLoad)
         } catch {
             guard gen == loadGeneration else { return }
             if case DeskAPIError.forbidden(let msg) = error {
@@ -349,8 +393,36 @@ struct FilePreviewSheet: View {
             } else {
                 errorMessage = error.localizedDescription
             }
-            isLoading = false
+            finishLoading(webLoad: nil)
         }
+    }
+
+    /// Ends a load: hands the session web view its next page (navigated in place) or parks it.
+    private func finishLoading(webLoad next: IOSServerFileWebLoad?) {
+        if let next, let sessionID = next.sessionID, sessionID == store.filePreviewSessionID {
+            webLoad = next
+            mountedWebSessionID = sessionID
+        } else {
+            webLoad = nil
+        }
+        isLoading = false
+    }
+}
+
+/// Hands a `PDFDocument` parsed off the main actor to it exactly once (C1-17). `PDFDocument` is not
+/// `Sendable`; after the hand-over only the main actor touches it.
+private final class IOSParsedPDF: @unchecked Sendable {
+    let document: PDFDocument
+
+    private init(document: PDFDocument) {
+        self.document = document
+    }
+
+    /// Parses up to the 32 MB preview cap on a background thread.
+    nonisolated static func parse(_ data: Data) async -> IOSParsedPDF? {
+        await Task.detached(priority: .userInitiated) {
+            PDFDocument(data: data).map(IOSParsedPDF.init(document:))
+        }.value
     }
 }
 
@@ -363,24 +435,43 @@ private final class WeakIOSScriptMessageHandler: NSObject, WKScriptMessageHandle
     }
 }
 
-/// Fail-closed iOS `WKWebView` for Desk server-hosted HTML review sheets (`/api/files/view/:token/*`).
-/// Routes user-activated `file://` clicks (including `target="_blank"` under `sandbox allow-scripts`)
-/// through Desk v2 `POST /api/files/resolve`, opens external web links in Safari, and enforces mobile viewport ergonomics.
-struct IOSServerFileWebView: UIViewRepresentable {
+/// One server-hosted page for `IOSServerFileWebView`: the token URL request, its sandbox scope, and the
+/// preview session it belongs to (C1-19).
+struct IOSServerFileWebLoad: Equatable {
     let request: URLRequest
     let allowedOrigin: URL
     let allowedPathPrefix: String
     let currentFilePath: String
-    var reloadToken: UInt64 = 0
+    let reloadToken: UInt64
+    /// `DeskStore.filePreviewSessionID` when the page was resolved. A page is only ever shown in the web
+    /// view of its own session.
+    let sessionID: UUID?
+}
+
+/// Fail-closed iOS `WKWebView` for Desk server-hosted HTML review sheets (`/api/files/view/:token/*`).
+/// Routes user-activated `file://` clicks (including `target="_blank"` under `sandbox allow-scripts`)
+/// through Desk v2 `POST /api/files/resolve`, opens external web links in Safari, and enforces mobile viewport ergonomics.
+///
+/// C1-19: one instance lives for a whole preview session (the caller keys it with `.id(sessionID)`), so
+/// Back, Forward, Reload and in-sheet file links navigate the same web view in place: the per-token rule
+/// list is swapped and the new token URL loaded. `load == nil` parks it on `about:blank` (page and its
+/// scripts stopped) while the sheet shows a non-HTML file. A new session gets a new web view with a new
+/// non-persistent data store, so nothing a page stores crosses sessions.
+struct IOSServerFileWebView: UIViewRepresentable {
+    let load: IOSServerFileWebLoad?
     let onOpenLocalFile: (URL) -> Void
     let onOpenExternal: (URL) -> Void
     let onBlockedNavigation: (String) -> Void
 
+    private static let parkedRequestKey = "about:blank::parked"
+
     func makeCoordinator() -> Coordinator {
+        // Mounted only once a page exists; the placeholder scope (no origin can match `about:`)
+        // keeps the delegate fail-closed if that ever changes.
         Coordinator(
-            allowedOrigin: allowedOrigin,
-            allowedPathPrefix: allowedPathPrefix,
-            currentFilePath: currentFilePath,
+            allowedOrigin: load?.allowedOrigin ?? URL(string: "about:blank")!,
+            allowedPathPrefix: load?.allowedPathPrefix ?? "/__desk_no_preview__/",
+            currentFilePath: load?.currentFilePath ?? "",
             onOpenLocalFile: onOpenLocalFile,
             onOpenExternal: onOpenExternal,
             onBlockedNavigation: onBlockedNavigation
@@ -432,15 +523,32 @@ struct IOSServerFileWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.allowedOrigin = allowedOrigin
-        coordinator.allowedPathPrefix = allowedPathPrefix
-        coordinator.currentFilePath = currentFilePath
-        coordinator.baseRequestHeaders = request.allHTTPHeaderFields
         coordinator.onOpenLocalFile = onOpenLocalFile
         coordinator.onOpenExternal = onOpenExternal
         coordinator.onBlockedNavigation = onBlockedNavigation
 
-        let requestKey = "\(request.url?.absoluteString ?? "")::\(reloadToken)"
+        guard let load else {
+            // Park: stop the page (and its scripts) but keep the web view for the rest of the session.
+            // The current rule list and scope stay in force; `about:blank` is allowed by both.
+            guard coordinator.loadedRequestKey != Self.parkedRequestKey else { return }
+            coordinator.loadedRequestKey = Self.parkedRequestKey
+            coordinator.loadGeneration &+= 1
+            webView.stopLoading()
+            if let blank = URL(string: "about:blank") {
+                webView.load(URLRequest(url: blank))
+            }
+            return
+        }
+
+        let request = load.request
+        let allowedOrigin = load.allowedOrigin
+        let allowedPathPrefix = load.allowedPathPrefix
+        coordinator.allowedOrigin = allowedOrigin
+        coordinator.allowedPathPrefix = allowedPathPrefix
+        coordinator.currentFilePath = load.currentFilePath
+        coordinator.baseRequestHeaders = request.allHTTPHeaderFields
+
+        let requestKey = "\(request.url?.absoluteString ?? "")::\(load.reloadToken)"
         guard coordinator.loadedRequestKey != requestKey else { return }
         coordinator.loadedRequestKey = requestKey
         coordinator.loadGeneration &+= 1
