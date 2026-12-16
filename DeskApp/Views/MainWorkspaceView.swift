@@ -7,6 +7,7 @@ struct MainWorkspaceView: View {
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
 
     // Left slide-out navigation shelf state
     @State private var isShelfOpen = false
@@ -25,7 +26,6 @@ struct MainWorkspaceView: View {
     @State private var selectedArtifact: ArtifactPreview?
     @State private var selectedRoadmapTarget: LinearRoadmapInspectTarget?
     @State private var lastFilePreviewRequest: FilePreviewSheetRequest?
-    @State private var pulseUrgentBadge = false
     @State private var showOfflineBanner = false
     @State private var offlineBannerDebounceTask: Task<Void, Never>?
 
@@ -38,6 +38,15 @@ struct MainWorkspaceView: View {
     private var hasBlockedSpace: Bool {
         store.snapshot.spaces.contains { $0.status == .blocked || $0.blockedCount > 0 }
     }
+    /// Header pulses (working halo, urgent queue badge, blocked dot) run only while the app is visible
+    /// and Reduce Motion is off, and each only while its own condition holds. They are mounted only then
+    /// (`DeskRepeatingPulse`), so the repeatForever animation really stops otherwise.
+    private var allowsHeaderPulse: Bool {
+        surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+    }
+
+    private static let headerPulseAnimation: Animation = .easeInOut(duration: 1.4).repeatForever(autoreverses: true)
+
     private var shelfAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.28, bounce: 0.0)
     }
@@ -437,10 +446,12 @@ struct MainWorkspaceView: View {
                 VStack(spacing: 1.5) {
                     HStack(spacing: 7) {
                         ZStack {
-                            if isWorking && !reduceMotion {
-                                Circle()
-                                    .fill(palette.working.opacity(pulseUrgentBadge ? 0.34 : 0.12))
-                                    .frame(width: 15, height: 15)
+                            if isWorking && allowsHeaderPulse {
+                                DeskRepeatingPulse(animation: Self.headerPulseAnimation) { pulse in
+                                    Circle()
+                                        .fill(palette.working.opacity(pulse ? 0.34 : 0.12))
+                                        .frame(width: 15, height: 15)
+                                }
                             }
                             Circle()
                                 .fill(palette.color(for: currentSpace?.status ?? .idle))
@@ -496,34 +507,44 @@ struct MainWorkspaceView: View {
                         if queueBadgeCount > 0 {
                             let isPermOnly = waitingPermissionCount > 0 && openDecisionCount == 0
                             let isUrgent = needsApprovalCount > 0
-                            Text("\(queueBadgeCount)")
+                            let badge = Text("\(queueBadgeCount)")
                                 .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                                 .foregroundStyle(isPermOnly ? .white : .black)
                                 .padding(.horizontal, 5)
                                 .frame(minWidth: 17, minHeight: 17)
                                 .background(isPermOnly ? palette.blocked : palette.accent, in: Capsule())
                                 .overlay(Capsule().strokeBorder(palette.canvas, lineWidth: 1.5))
-                                .scaleEffect(!reduceMotion && isUrgent && pulseUrgentBadge ? 1.08 : 1.0)
-                                .offset(x: 4, y: -3)
+                            Group {
+                                if isUrgent && allowsHeaderPulse {
+                                    DeskRepeatingPulse(animation: Self.headerPulseAnimation) { pulse in
+                                        badge.scaleEffect(pulse ? 1.08 : 1.0)
+                                    }
+                                } else {
+                                    badge
+                                }
+                            }
+                            .offset(x: 4, y: -3)
                         } else if hasBlockedSpace {
-                            Circle()
+                            let dot = Circle()
                                 .fill(palette.blocked)
                                 .frame(width: 9, height: 9)
                                 .overlay(Circle().strokeBorder(palette.canvas, lineWidth: 1.5))
-                                .scaleEffect(!reduceMotion && pulseUrgentBadge ? 1.15 : 1.0)
-                                .offset(x: 1, y: -1)
+                            Group {
+                                if allowsHeaderPulse {
+                                    DeskRepeatingPulse(animation: Self.headerPulseAnimation) { pulse in
+                                        dot.scaleEffect(pulse ? 1.15 : 1.0)
+                                    }
+                                } else {
+                                    dot
+                                }
+                            }
+                            .offset(x: 1, y: -1)
                         }
                     }
                     .frame(width: 40, height: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ScalePressButtonStyle())
-                .onAppear {
-                    guard !reduceMotion else { return }
-                    withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                        pulseUrgentBadge = true
-                    }
-                }
                 .accessibilityLabel(shelfButtonAccessibilityLabel)
 
                 if let nextWaiting, waitingCount >= 1 {
