@@ -134,6 +134,9 @@ public final class DeskStore {
     public var selectedPaneId: String?
     public var selectedTab: SpaceTab = .feed
     public var appearance: DeskAppearance = .studioDark
+    /// Whether any Desk window is visible to the user. Written only through `setAppPresentation(_:)`,
+    /// and only when it changes, so readers re-run on visibility changes alone.
+    public private(set) var appPresentation: DeskAppPresentation = .visible
     @ObservationIgnored private var inFlightFeedHydrations: Set<String> = []
 
     // Feature settings (persisted per device in UserDefaults)
@@ -1572,6 +1575,15 @@ public final class DeskStore {
             guard !Task.isCancelled, let self, self.localLockMode != .off else { return }
             await self.lockLocalSpaces(notifyServer: false, showFeedback: true)
         }
+    }
+
+    // MARK: - App Presentation (visible / hidden)
+
+    /// Reports whether any Desk window is visible. Called by the app targets on window and scene
+    /// changes; repeated calls with the same value are no-ops.
+    public func setAppPresentation(_ next: DeskAppPresentation) {
+        guard appPresentation != next else { return }
+        appPresentation = next
     }
 
     // MARK: - Selection & Preferences
