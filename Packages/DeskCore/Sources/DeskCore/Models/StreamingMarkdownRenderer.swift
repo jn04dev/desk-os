@@ -37,6 +37,10 @@ public final class StreamingMarkdownRenderer {
     @ObservationIgnored private var isLive = false
     @ObservationIgnored private var reveal = MarkdownStreamRevealState(fullyRevealed: [])
     @ObservationIgnored private var parseTask: Task<Void, Never>?
+    /// The last parse task started, kept after `retire()` lets go of it so tests can await it.
+    @ObservationIgnored private var lastStartedTask: Task<Void, Never>?
+    /// The newest text this live row asked for (parsed, running or waiting).
+    @ObservationIgnored private var latestRequestedText: String?
     @ObservationIgnored private var pendingText: String?
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private let cache: MarkdownBlockCache
@@ -67,15 +71,20 @@ public final class StreamingMarkdownRenderer {
     }
 
     /// Frame for the live row, called from the row's `body`. The first call parses `text`
-    /// synchronously; later calls return the latest published blocks (new text arrives through
-    /// `submit(_:)`).
+    /// synchronously; later calls return the latest published blocks and, when `text` is newer
+    /// than anything requested so far, start its background parse. Driving this from `body`
+    /// rather than a view's `onChange` means no text is ever missed, whatever the view tree
+    /// looked like when it arrived (an empty reply, or a switch from plain text to blocks).
     public func liveFrame(for text: String) -> StreamingMarkdownFrame {
         _ = revision
         if !isLive {
             isLive = true
             generation &+= 1
             document = StreamingMarkdownDocument(text: text)
+            latestRequestedText = text
             reveal = MarkdownStreamRevealState(fullyRevealed: document.blocks, duration: reveal.duration)
+        } else if text != latestRequestedText {
+            submit(text)
         }
         return StreamingMarkdownFrame(blocks: document.blocks, reveal: reveal)
     }
@@ -84,6 +93,7 @@ public final class StreamingMarkdownRenderer {
     /// waits and replaces any older waiting text.
     public func submit(_ text: String) {
         guard isLive else { return }
+        latestRequestedText = text
         if parseTask != nil {
             pendingText = text
             return
@@ -97,21 +107,24 @@ public final class StreamingMarkdownRenderer {
         parseTask != nil || pendingText != nil
     }
 
-    /// Waits until no parse is running or waiting (tests).
+    /// Waits until no parse is running or waiting, including one dropped by a settle (tests).
     public func waitUntilIdle() async {
         while let task = parseTask {
             await task.value
         }
+        await lastStartedTask?.value
     }
 
     private func startParse(_ text: String) {
         let base = document
         let token = generation
-        parseTask = Task.detached(priority: .userInitiated) { [weak self] in
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
             var next = base
             let kind = next.update(to: text)
             await self?.publish(next, kind: kind, generation: token)
         }
+        parseTask = task
+        lastStartedTask = task
     }
 
     private func publish(_ next: StreamingMarkdownDocument, kind: StreamingMarkdownDocument.UpdateKind, generation token: UInt64) {
@@ -137,5 +150,6 @@ public final class StreamingMarkdownRenderer {
         generation &+= 1
         pendingText = nil
         parseTask = nil
+        latestRequestedText = nil
     }
 }

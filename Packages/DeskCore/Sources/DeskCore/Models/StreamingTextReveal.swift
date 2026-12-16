@@ -96,6 +96,18 @@ public struct MarkdownBlockReveal: Equatable, Sendable {
         reveal.isAnimating(at: t)
     }
 
+    /// How long a revealing view should wait before it re-checks `isAnimating` and pauses its
+    /// frame-rate timeline, or `nil` when it never animates (Reduce Motion, nothing new to show).
+    /// Never negative: a deadline that already passed (between the view's body and its task)
+    /// still asks for the re-check, so the timeline cannot stay unpaused.
+    public func settleDelay(at t: TimeInterval, reduceMotion: Bool) -> TimeInterval? {
+        guard !reduceMotion, reveal.toLength > reveal.fromLength, reveal.duration > 0 else { return nil }
+        return max(0, reveal.endTime - t) + Self.settleMargin
+    }
+
+    /// Slack past the end of a reveal so the re-check sees it finished.
+    public static let settleMargin: TimeInterval = 0.01
+
     /// Units of this block visible at `t`, from 0 (not reached yet) to `length`.
     public func visibleUnits(at t: TimeInterval) -> Int {
         min(max(0, reveal.revealedLength(at: t) - offset), length)

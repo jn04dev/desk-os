@@ -354,6 +354,21 @@ struct StreamingTextRevealTests {
         #expect(!reveal.isAnimating(at: 1))
     }
 
+    @Test("Settle delay: always a re-check while a reveal can animate, never under Reduce Motion")
+    func settleDelay() {
+        var timing = StreamingTextReveal(revealed: 0, duration: 0.25)
+        timing.retarget(to: 100, at: 10)
+        let reveal = MarkdownBlockReveal(reveal: timing, offset: 0, pieceLengths: [100])
+        let margin = MarkdownBlockReveal.settleMargin
+        #expect(reveal.settleDelay(at: 10, reduceMotion: false) == 0.25 + margin)
+        // The deadline passed between body and the task: still wake (at once) so the timeline pauses.
+        #expect(reveal.settleDelay(at: 11, reduceMotion: false) == margin)
+        #expect(reveal.settleDelay(at: 10, reduceMotion: true) == nil)
+        // Nothing new to reveal: the timeline never ran, nothing to wake for.
+        let still = MarkdownBlockReveal(reveal: StreamingTextReveal(revealed: 40), offset: 0, pieceLengths: [40])
+        #expect(still.settleDelay(at: 10, reduceMotion: false) == nil)
+    }
+
     @Test("Piece lengths per block kind")
     func pieceLengths() {
         #expect(MarkdownBlock.paragraph("hello").revealPieceLengths == [5])
@@ -545,10 +560,42 @@ struct StreamingMarkdownRendererTests {
         let renderer = StreamingMarkdownRenderer(cache: MarkdownBlockCache())
         _ = renderer.liveFrame(for: "One")
         renderer.submit("One two three")
+        #expect(renderer.isParsing)
         _ = renderer.settledBlocks(for: "One two three four")
+        // The retired parse is still running; wait for it to really finish and publish (or not).
         await renderer.waitUntilIdle()
         #expect(renderer.revision == 0)
+        #expect(!renderer.isParsing)
         let frame = renderer.liveFrame(for: "Fresh text")
         #expect(frame.blocks == MarkdownBlockParser.parse("Fresh text"))
+        await renderer.waitUntilIdle()
+        #expect(renderer.revision == 0)
+    }
+
+    @Test("New text reaches the renderer from body alone: an empty first appearance still updates")
+    func liveFrameAloneDrivesUpdates() async {
+        let renderer = StreamingMarkdownRenderer(cache: MarkdownBlockCache())
+        // The reply row appears before any text has streamed.
+        #expect(renderer.liveFrame(for: "").blocks.isEmpty)
+        // Body runs again with the first text; no other call is made.
+        let first = "# Heading\n\nFirst **para**"
+        _ = renderer.liveFrame(for: first)
+        #expect(renderer.isParsing)
+        await renderer.waitUntilIdle()
+        #expect(renderer.liveFrame(for: first).blocks == MarkdownBlockParser.parse(first))
+        #expect(renderer.revision == 1)
+
+        // Repeated body runs with the same text start nothing.
+        _ = renderer.liveFrame(for: first)
+        #expect(!renderer.isParsing)
+
+        // A body run mid-parse with newer text waits as the pending text and wins.
+        let second = first + " and more"
+        let third = second + "\n\n- item"
+        _ = renderer.liveFrame(for: second)
+        _ = renderer.liveFrame(for: third)
+        await renderer.waitUntilIdle()
+        #expect(renderer.liveFrame(for: third).blocks == MarkdownBlockParser.parse(third))
+        #expect(!renderer.isParsing)
     }
 }

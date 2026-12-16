@@ -2442,24 +2442,19 @@ struct MacRichMarkdownView: View {
         let frame = isStreaming
             ? renderer.liveFrame(for: text)
             : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
-        Group {
-            if frame.blocks.isEmpty {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    Text(trimmed)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.inkPrimary)
-                        .textSelection(.enabled)
-                }
-            } else {
-                MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
-                    .equatable()
+        // New live text reaches the renderer through `liveFrame(for:)` itself, so nothing here
+        // depends on which branch below is showing.
+        if frame.blocks.isEmpty {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                Text(trimmed)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(palette.inkPrimary)
+                    .textSelection(.enabled)
             }
-        }
-        .onChange(of: text) { _, newText in
-            if isStreaming {
-                renderer.submit(newText)
-            }
+        } else {
+            MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
+                .equatable()
         }
     }
 }
@@ -2552,15 +2547,25 @@ private struct MacMarkdownRevealingBlock: View {
             )
             .opacity(visibleUnits == 0 ? 0 : 1)
         }
-        .task(id: reveal) {
-            let remaining = reveal.reveal.endTime - Date().timeIntervalSinceReferenceDate
-            guard !reduceMotion, remaining > 0 else { return }
-            try? await Task.sleep(for: .seconds(remaining + 0.01))
+        .task(id: RevealSettleKey(reveal: reveal, reduceMotion: reduceMotion)) {
+            // Whenever this reveal can animate, wake once it has ended (at once if it already has)
+            // and re-run body so the timeline pauses; never leave it running at display rate.
+            guard let delay = reveal.settleDelay(
+                at: Date().timeIntervalSinceReferenceDate,
+                reduceMotion: reduceMotion
+            ) else { return }
+            try? await Task.sleep(for: .seconds(delay))
             if !Task.isCancelled {
                 settleTick &+= 1
             }
         }
     }
+}
+
+/// Identity of a revealing block's settle task: a new reveal or a Reduce Motion change restarts it.
+private struct RevealSettleKey: Equatable {
+    let reveal: MarkdownBlockReveal
+    let reduceMotion: Bool
 }
 
 /// One frame of a revealing block: how many units of the block are visible (`nil`: all).
@@ -2583,6 +2588,8 @@ private struct MacMarkdownRevealTextRenderer: TextRenderer {
     private static let edgeOpacities: [Double] = [0.55, 0.22]
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        // Nothing of this text is revealed yet: no faded edge either.
+        guard visibleGlyphs > 0 else { return }
         var glyphIndex = 0
         for line in layout {
             for run in line {
