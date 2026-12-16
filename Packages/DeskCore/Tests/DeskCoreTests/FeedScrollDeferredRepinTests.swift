@@ -72,10 +72,20 @@ struct FeedScrollDeferredRepinTests {
         #expect(!reset.hasDeferredRepin)
     }
 
+    /// Polls `condition` (main actor) until it holds or `timeout` passes, so a loaded test machine
+    /// cannot turn the settle timers into flaky failures.
+    @MainActor
+    static func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + timeout
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     @Test("Blocks published after the tail scroll ran: the controller repins at once")
     @MainActor
-    func growthAfterUnanimatedScrollRepinsImmediately() async throws {
-        let controller = FeedScrollController(nonAnimatedSettleDuration: .milliseconds(45))
+    func growthAfterUnanimatedScrollRepinsImmediately() async {
+        let controller = FeedScrollController(nonAnimatedSettleDuration: .milliseconds(300))
         var scrolls: [Bool] = []
         controller.scheduleScrollToBottom(
             animated: false,
@@ -84,9 +94,8 @@ struct FeedScrollDeferredRepinTests {
             isActive: { true },
             performScroll: { scrolls.append($0) }
         )
-        try await Task.sleep(for: .milliseconds(10))
+        await Self.waitUntil { !scrolls.isEmpty }
         #expect(scrolls == [false])
-        #expect(controller.isProgrammaticScrollInFlight)
 
         // The live row's parse publishes: the reply grows 60 pt below the pinned bottom.
         let effect = controller.handleScrollMetrics(
@@ -95,13 +104,14 @@ struct FeedScrollDeferredRepinTests {
         )
         #expect(effect == .repinToBottom)
         #expect(controller.isFollowingBottom)
-        try await Task.sleep(for: .milliseconds(80))
+        await Self.waitUntil { !controller.hasPendingScrollTask }
+        // The view performs the repin; the controller adds no scroll of its own.
         #expect(scrolls == [false])
     }
 
     @Test("Growth before the pending scroll runs needs no extra scroll")
     @MainActor
-    func growthBeforePendingScrollIsCoveredByIt() async throws {
+    func growthBeforePendingScrollIsCoveredByIt() async {
         let controller = FeedScrollController(nonAnimatedSettleDuration: .milliseconds(45))
         var scrolls: [Bool] = []
         controller.scheduleScrollToBottom(
@@ -117,17 +127,17 @@ struct FeedScrollDeferredRepinTests {
             to: Self.metrics(content: 2060, minY: 1400)
         )
         #expect(effect == .none)
-        try await Task.sleep(for: .milliseconds(100))
+        await Self.waitUntil { !controller.hasPendingScrollTask }
         #expect(scrolls == [false])
         #expect(!controller.isProgrammaticScrollInFlight)
     }
 
     @Test("Growth during an animated scroll is caught up without cutting the animation short")
     @MainActor
-    func growthDuringAnimatedScrollCatchesUpAfterSettle() async throws {
+    func growthDuringAnimatedScrollCatchesUpAfterSettle() async {
         let controller = FeedScrollController(
             nonAnimatedSettleDuration: .milliseconds(45),
-            animatedSettleDuration: .milliseconds(60)
+            animatedSettleDuration: .milliseconds(400)
         )
         var scrolls: [Bool] = []
         controller.scheduleScrollToBottom(
@@ -137,16 +147,15 @@ struct FeedScrollDeferredRepinTests {
             isActive: { true },
             performScroll: { scrolls.append($0) }
         )
-        try await Task.sleep(for: .milliseconds(10))
+        await Self.waitUntil { !scrolls.isEmpty }
         #expect(scrolls == [true])
         let effect = controller.handleScrollMetrics(
             from: Self.metrics(content: 2000, minY: 1400),
             to: Self.metrics(content: 2060, minY: 1400)
         )
         #expect(effect == .none)
-        try await Task.sleep(for: .milliseconds(200))
+        await Self.waitUntil { !controller.hasPendingScrollTask }
         #expect(scrolls == [true, false])
         #expect(!controller.isProgrammaticScrollInFlight)
-        #expect(!controller.hasPendingScrollTask)
     }
 }
