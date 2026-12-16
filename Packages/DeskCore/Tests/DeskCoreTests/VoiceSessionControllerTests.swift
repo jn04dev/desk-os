@@ -25,6 +25,7 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
     )
     var diagnosticsHandler: (@Sendable (AudioDuplexDiagnostics) -> Void)?
     var playoutDrainedHandler: (@Sendable () -> Void)?
+    var playbackReleasedHandler: (@Sendable () -> Void)?
 
     func start(
         inputSampleRate: Int,
@@ -96,6 +97,16 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
 
     func emitPlayoutDrained() {
         let cb = lock.withLock { playoutDrainedHandler }
+        cb?()
+    }
+
+    func setPlaybackReleasedHandler(_ handler: (@Sendable () -> Void)?) {
+        lock.withLock { playbackReleasedHandler = handler }
+    }
+
+    /// Stands in for the jitter cushion handing held audio to the player.
+    func emitPlaybackReleased() {
+        let cb = lock.withLock { playbackReleasedHandler }
         cb?()
     }
 

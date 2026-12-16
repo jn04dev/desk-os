@@ -117,6 +117,10 @@ final class VoiceAudioPump: @unchecked Sendable {
         // Downlink
         var lastPlaybackReceivedAt: Date?
         var lastPlaybackReceivedUptime: TimeInterval?
+        /// The last moment received audio is known to have reached the speaker: the engine released
+        /// audio its jitter cushion held, or the player ran out of audio. The cushion delays playout
+        /// by up to its hold limit, so Echo Guard's tail runs from the later of this and receipt.
+        var lastPlayoutUptime: TimeInterval?
         var playbackDropUntilUptime: TimeInterval?
         var echoGuardBypassUntilUptime: TimeInterval?
         var hasUnackedPlaybackTurn = false
@@ -140,12 +144,19 @@ final class VoiceAudioPump: @unchecked Sendable {
             if link.status == .speaking {
                 return true
             }
-            if let lastPlayback = lastPlaybackReceivedUptime,
-               (nowUptime - lastPlayback) < link.echoGuardTailInterval
+            if let anchor = echoGuardTailAnchor,
+               (nowUptime - anchor) < link.echoGuardTailInterval
             {
                 return true
             }
             return false
+        }
+
+        /// Start of Echo Guard's playback tail: the later of the last frame's receipt and its known
+        /// playout (`nil` when no playback is live this turn).
+        var echoGuardTailAnchor: TimeInterval? {
+            guard let received = lastPlaybackReceivedUptime else { return nil }
+            return max(received, lastPlayoutUptime ?? received)
         }
 
         mutating func enqueueAudio(_ packed: Data, echoGuarded: Bool) {
@@ -169,9 +180,17 @@ final class VoiceAudioPump: @unchecked Sendable {
         }
 
         /// Playback is over for this turn (barge-in, barge-in ack): forget it and its drained ack.
+        /// Moves Echo Guard's tail anchor to a playout moment. Ignored once the turn was forgotten
+        /// (Interrupt, barge-in, idle reset), so a late engine signal cannot re-arm the guard.
+        mutating func notePlayout(nowUptime: TimeInterval) {
+            guard !closed, lastPlaybackReceivedUptime != nil else { return }
+            lastPlayoutUptime = max(lastPlayoutUptime ?? nowUptime, nowUptime)
+        }
+
         mutating func forgetPlaybackTurn() {
             lastPlaybackReceivedAt = nil
             lastPlaybackReceivedUptime = nil
+            lastPlayoutUptime = nil
             consecutiveBargeInFrames = 0
             drainedDebounceToken &+= 1
             drainedDebouncePending = false
@@ -310,7 +329,7 @@ final class VoiceAudioPump: @unchecked Sendable {
     /// When Echo Guard's playback tail ends (`nil` when no playback was received).
     func echoGuardTailDeadline() -> TimeInterval? {
         lock.withLock {
-            state.lastPlaybackReceivedUptime.map { $0 + state.link.echoGuardTailInterval }
+            state.echoGuardTailAnchor.map { $0 + state.link.echoGuardTailInterval }
         }
     }
 
@@ -427,6 +446,7 @@ final class VoiceAudioPump: @unchecked Sendable {
                     state.consecutiveBargeInFrames = 0
                     state.lastPlaybackReceivedAt = nil
                     state.lastPlaybackReceivedUptime = nil
+                    state.lastPlayoutUptime = nil
                     state.drainedDebounceToken &+= 1
                     state.drainedDebouncePending = false
                     state.hasUnackedPlaybackTurn = false
@@ -738,6 +758,7 @@ final class VoiceAudioPump: @unchecked Sendable {
                 state.awaitingFirstResponseAudio = false
                 state.lastPlaybackReceivedAt = nil
                 state.lastPlaybackReceivedUptime = nil
+                state.lastPlayoutUptime = nil
                 state.echoGuardBypassUntilUptime = nil
                 state.playbackDropUntilUptime = nil
                 state.lastEchoGuardActive = false
@@ -754,6 +775,16 @@ final class VoiceAudioPump: @unchecked Sendable {
         }
     }
 
+    // MARK: - Playback released
+
+    /// The engine handed audio its jitter cushion was holding to the player. Echo Guard's tail now
+    /// runs from this moment, so protection after real playout stays the full tail interval.
+    /// Ignored once the turn was forgotten (Interrupt, barge-in ack, idle reset).
+    func handlePlaybackReleased() {
+        let nowUptime = clock()
+        lock.withLock { state.notePlayout(nowUptime: nowUptime) }
+    }
+
     // MARK: - Playout drained
 
     /// The engine's player ran out of scheduled audio. Acknowledge the turn to the server
@@ -764,7 +795,10 @@ final class VoiceAudioPump: @unchecked Sendable {
             case emit(String)
             case debounce(UInt64, Duration)
         }
+        let nowUptime = clock()
         let action: Action = lock.withLock {
+            // The player just finished the turn's audio: Echo Guard's tail runs from here.
+            state.notePlayout(nowUptime: nowUptime)
             guard !state.closed, state.hasUnackedPlaybackTurn else { return .none }
             state.drainedDebounceToken &+= 1
             if state.link.status != .speaking {

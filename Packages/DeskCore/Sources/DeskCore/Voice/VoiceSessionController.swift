@@ -55,6 +55,9 @@ public protocol AudioDuplexEngine: AnyObject, Sendable {
     func currentDiagnostics() -> AudioDuplexDiagnostics
     func setDiagnosticsHandler(_ handler: (@Sendable (AudioDuplexDiagnostics) -> Void)?)
     func setPlayoutDrainedHandler(_ handler: (@Sendable () -> Void)?)
+    /// Called (off the main thread, never under the engine's own lock) each time audio the jitter
+    /// cushion was holding is handed to the player, so Echo Guard's tail can start from there.
+    func setPlaybackReleasedHandler(_ handler: (@Sendable () -> Void)?)
 }
 
 public extension AudioDuplexEngine {
@@ -65,6 +68,7 @@ public extension AudioDuplexEngine {
     func currentDiagnostics() -> AudioDuplexDiagnostics { AudioDuplexDiagnostics() }
     func setDiagnosticsHandler(_ handler: (@Sendable (AudioDuplexDiagnostics) -> Void)?) {}
     func setPlayoutDrainedHandler(_ handler: (@Sendable () -> Void)?) {}
+    func setPlaybackReleasedHandler(_ handler: (@Sendable () -> Void)?) {}
 }
 
 /// Monotonic uptime clock in seconds (defaulting to `ProcessInfo.processInfo.systemUptime`),
@@ -464,6 +468,9 @@ public final class VoiceSessionController {
             audioEngine.setPlayoutDrainedHandler { [weak sessionPump] in
                 sessionPump?.handlePlayoutDrained()
             }
+            audioEngine.setPlaybackReleasedHandler { [weak sessionPump] in
+                sessionPump?.handlePlaybackReleased()
+            }
 
             // Start native duplex audio capture & playback. Microphone buffers go from the engine's
             // tap thread straight into the pump: no main-actor hop per buffer.
@@ -485,6 +492,7 @@ public final class VoiceSessionController {
                 if !isOpen {
                     audioEngine.setDiagnosticsHandler(nil)
                     audioEngine.setPlayoutDrainedHandler(nil)
+                    audioEngine.setPlaybackReleasedHandler(nil)
                     audioEngine.stop()
                 }
                 return
@@ -651,6 +659,7 @@ public final class VoiceSessionController {
 
         audioEngine.setDiagnosticsHandler(nil)
         audioEngine.setPlayoutDrainedHandler(nil)
+        audioEngine.setPlaybackReleasedHandler(nil)
         // Returns at once: the engine tears its graph down on its own audio queue (C2-07).
         audioEngine.stop()
         isOpen = false

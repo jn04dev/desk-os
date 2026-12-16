@@ -266,6 +266,7 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
     private var onInterruptionCallback: (@Sendable (Bool) -> Void)?
     private var onDiagnosticsCallback: (@Sendable (AudioDuplexDiagnostics) -> Void)?
     private var onPlayoutDrainedCallback: (@Sendable () -> Void)?
+    private var onPlaybackReleasedCallback: (@Sendable () -> Void)?
 
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
@@ -325,6 +326,12 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
     public func setPlayoutDrainedHandler(_ handler: (@Sendable () -> Void)?) {
         stateLock.withLock {
             onPlayoutDrainedCallback = handler
+        }
+    }
+
+    public func setPlaybackReleasedHandler(_ handler: (@Sendable () -> Void)?) {
+        stateLock.withLock {
+            onPlaybackReleasedCallback = handler
         }
     }
 
@@ -585,6 +592,7 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
                     self.schedulePlaybackBuffer(held, on: player)
                 }
                 self.schedulePlaybackBuffer(outBuffer, on: player)
+                self.notifyPlaybackReleased(generation: generation)
             case .schedule:
                 self.schedulePlaybackBuffer(outBuffer, on: player)
             }
@@ -646,6 +654,18 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         for buffer in held {
             schedulePlaybackBuffer(buffer, on: player)
         }
+        notifyPlaybackReleased(generation: generation)
+    }
+
+    /// Runs on `audioQueue`, after held audio reached the player. Echo Guard's tail starts from
+    /// here, so the cushion's hold never shortens protection after real playout. Skipped when a
+    /// flush overtook the release.
+    private func notifyPlaybackReleased(generation: UInt64) {
+        let callback: (@Sendable () -> Void)? = stateLock.withLock {
+            guard sessionActive, playbackFlushGeneration == generation else { return nil }
+            return onPlaybackReleasedCallback
+        }
+        callback?()
     }
 
     /// Runs on `audioQueue`. Releases held audio at the cushion's hold limit so short replies play.
