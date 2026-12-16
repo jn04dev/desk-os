@@ -523,15 +523,18 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
             // ran dry) until ~80 ms is in hand, then schedule continuously.
             let duration = Double(outBuffer.frameLength) / outFmt.sampleRate
             let nowUptime = Self.monotonicNow()
-            let (decision, generation): (VoicePlaybackCushion.Decision, UInt64) = self.stateLock.withLock {
-                let decision = self.playbackCushion.frameArrived(
+            // The generation check and the cushion decision share one lock section, so a frame
+            // flushed during its conversion never leaves a phantom hold in the cushion.
+            let decision: VoicePlaybackCushion.Decision? = self.stateLock.withLock {
+                guard self.playbackFlushGeneration == enqueueGeneration else { return nil }
+                return self.playbackCushion.frameArrived(
                     duration: duration,
                     nowUptime: nowUptime,
                     playerQueueEmpty: self.scheduledPlaybackBuffers == 0
                 )
-                return (decision, self.playbackFlushGeneration)
             }
-            guard generation == enqueueGeneration else { return }
+            guard let decision else { return }
+            let generation = enqueueGeneration
 
             switch decision {
             case .hold:
@@ -580,7 +583,8 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
                 if self.scheduledPlaybackBuffers > 0 {
                     self.scheduledPlaybackBuffers -= 1
                 }
-                if self.scheduledPlaybackBuffers == 0 {
+                // Audio the cushion still holds has not played: the turn is not drained yet.
+                if self.scheduledPlaybackBuffers == 0 && !self.playbackCushion.isHolding {
                     return self.onPlayoutDrainedCallback
                 }
                 return nil
@@ -616,11 +620,16 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         let delay = max(0, deadline - Self.monotonicNow())
         audioQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
-            let release = self.stateLock.withLock {
-                self.playbackCushion.deadlineReached(nowUptime: Self.monotonicNow())
+            // 1 ms of leeway absorbs dispatch-to-uptime rounding; if the timer still fired early,
+            // arm it again so held audio can never be stranded.
+            let (release, stillHolding): (Bool, Bool) = self.stateLock.withLock {
+                let release = self.playbackCushion.deadlineReached(nowUptime: Self.monotonicNow() + 0.001)
+                return (release, self.playbackCushion.isHolding)
             }
             if release {
                 self.scheduleHeldPlayback()
+            } else if stillHolding {
+                self.armPlaybackCushionTimer()
             }
         }
     }
@@ -633,7 +642,10 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         }
         audioQueue.async { [weak self] in
             guard let self else { return }
-            self.heldPlaybackBuffers.removeAll()
+            let current = self.stateLock.withLock { self.playbackFlushGeneration }
+            if self.heldPlaybackGeneration != current {
+                self.heldPlaybackBuffers.removeAll()
+            }
             guard let player = self.playerNode, let engine = self.engine, engine.isRunning else { return }
             player.stop()
             player.play()
