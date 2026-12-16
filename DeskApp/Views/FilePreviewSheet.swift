@@ -69,6 +69,7 @@ struct FilePreviewSheet: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("FilePreviewSheet")
         NavigationStack {
             VStack(spacing: 0) {
                 if let blockedNavigationNote {

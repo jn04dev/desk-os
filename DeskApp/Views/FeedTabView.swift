@@ -1593,6 +1593,7 @@ private struct FeedLiveStatusCard: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("FeedLiveStatusCard")
         HStack(spacing: 11) {
             animatedDotsGlyph
                 .frame(width: 24, height: 18)
