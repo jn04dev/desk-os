@@ -17,10 +17,18 @@ struct MacSplitFilePreviewPane: View {
 
     @State private var isLoading = true
     @State private var response: FilePreviewResponse?
-    @State private var webRequest: URLRequest?
-    @State private var allowedOrigin: URL?
-    @State private var allowedPathPrefix: String?
+    /// The server page the session web view shows; nil parks it (C1-19). Left untouched while the next
+    /// file loads, so the current page stays up under the spinner instead of being torn down.
+    @State private var webLoad: MacServerFileWebLoad?
+    /// The preview session whose web view is mounted. Set by its first HTML page; the web view then
+    /// stays mounted (parked between HTML pages) until the session ends.
+    @State private var mountedWebSessionID: UUID?
     @State private var fetchedData: Data?
+    /// Parsed once per download, off the main actor (C1-17), and reused on every re-render so the
+    /// `PDFView` keeps its document, scroll position and zoom.
+    @State private var pdfDocument: PDFDocument?
+    /// Loopback-only Finder / open-in-app facts, probed off the main actor once per path (C1-18).
+    @State private var localFile = MacLocalPreviewFileState.none
     @State private var textContent: String?
     @State private var isLocked = false
     @State private var errorMessage: String?
@@ -47,12 +55,22 @@ struct MacSplitFilePreviewPane: View {
     }
 
     private var localDiskFileExists: Bool {
-        store.isLocalLoopbackSession && FileManager.default.fileExists(atPath: effectivePath)
+        localFile.path == effectivePath && localFile.exists
     }
 
     private var safeLocalPreviewFileURL: URL? {
-        guard localDiskFileExists else { return nil }
-        return MacFilePreviewSafety.safeLocalPreviewFileURL(forPath: effectivePath)
+        localFile.path == effectivePath ? localFile.safeOpenURL : nil
+    }
+
+    /// The page for the current session only: a page resolved in an earlier session (the pane can
+    /// survive a close and reopen in one turn) is never handed to the new session's web view.
+    private var sessionWebLoad: MacServerFileWebLoad? {
+        guard let webLoad, webLoad.sessionID == store.filePreviewSessionID else { return nil }
+        return webLoad
+    }
+
+    private var showsWebPage: Bool {
+        sessionWebLoad != nil && !isLocked && errorMessage == nil
     }
 
     var body: some View {
@@ -95,6 +113,13 @@ struct MacSplitFilePreviewPane: View {
         .background(palette.canvas)
         .task(id: "\(request.id.uuidString):\(reloadToken)") {
             await loadPreview()
+        }
+        .task(id: MacLocalPreviewProbeKey(
+            path: effectivePath,
+            isLoopback: store.isLocalLoopbackSession,
+            reloadToken: reloadToken
+        )) {
+            await probeLocalFile()
         }
         .environment(\.openURL, OpenURLAction { url in
             let action = store.openFileLink(url)
@@ -266,16 +291,54 @@ struct MacSplitFilePreviewPane: View {
 
     // MARK: - Content Body
 
-    @ViewBuilder
+    /// The session web view sits under the other content so Back, Forward, Reload and in-pane links
+    /// navigate it in place (C1-19); it is hidden and parked while another kind of file shows.
     private var contentBody: some View {
-        if isLoading {
-            VStack(spacing: 10) {
-                ProgressView()
-                Text("Opening \(request.displayTitle)...")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.inkSecondary)
+        ZStack {
+            if let sessionID = mountedWebSessionID, sessionID == store.filePreviewSessionID {
+                MacServerFileWebView(
+                    load: sessionWebLoad,
+                    onOpenLocalFile: { fileURL in
+                        _ = store.openFileLink(fileURL)
+                    },
+                    onOpenExternal: { extURL in
+                        NSWorkspace.shared.open(extURL)
+                    },
+                    onBlockedNavigation: { blocked in
+                        blockedNavigationNote = "Blocked navigation: \(blocked)"
+                    }
+                )
+                .id(sessionID)
+                .opacity(showsWebPage ? 1 : 0)
+                .allowsHitTesting(showsWebPage)
+                .accessibilityHidden(!showsWebPage)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !showsWebPage {
+                nonWebContent
+            } else if isLoading {
+                loadingIndicator
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(palette.surfaceElevated.opacity(0.94), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    private var loadingIndicator: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+            Text("Opening \(request.displayTitle)...")
+                .font(.system(size: 12.5))
+                .foregroundStyle(palette.inkSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private var nonWebContent: some View {
+        if isLoading {
+            loadingIndicator
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if isLocked {
             VStack(spacing: 12) {
                 Image(systemName: "lock.shield")
@@ -343,24 +406,8 @@ struct MacSplitFilePreviewPane: View {
         } else {
             switch effectiveKind {
             case .html:
-                if let webRequest, let allowedOrigin, let allowedPathPrefix {
-                    MacServerFileWebView(
-                        request: webRequest,
-                        allowedOrigin: allowedOrigin,
-                        allowedPathPrefix: allowedPathPrefix,
-                        currentFilePath: effectivePath,
-                        reloadToken: reloadToken,
-                        onOpenLocalFile: { fileURL in
-                            _ = store.openFileLink(fileURL)
-                        },
-                        onOpenExternal: { extURL in
-                            NSWorkspace.shared.open(extURL)
-                        },
-                        onBlockedNavigation: { blocked in
-                            blockedNavigationNote = "Blocked navigation: \(blocked)"
-                        }
-                    )
-                } else if let rawHTML = textContent ?? response?.content {
+                // A token page shows in the session web view above; this is the inline fallback.
+                if let rawHTML = textContent ?? response?.content {
                     MacSandboxedArtifactWebView(
                         rawHTML: rawHTML,
                         onBlockedNavigation: { blocked in
@@ -382,25 +429,8 @@ struct MacSplitFilePreviewPane: View {
                 MacZoomableImageDataView(data: fetchedData)
 
             case .pdf:
-                if let fetchedData, let document = PDFDocument(data: fetchedData) {
-                    MacPDFKitView(document: document)
-                } else if let webRequest, let allowedOrigin, let allowedPathPrefix {
-                    MacServerFileWebView(
-                        request: webRequest,
-                        allowedOrigin: allowedOrigin,
-                        allowedPathPrefix: allowedPathPrefix,
-                        currentFilePath: effectivePath,
-                        reloadToken: reloadToken,
-                        onOpenLocalFile: { fileURL in
-                            _ = store.openFileLink(fileURL)
-                        },
-                        onOpenExternal: { extURL in
-                            NSWorkspace.shared.open(extURL)
-                        },
-                        onBlockedNavigation: { blocked in
-                            blockedNavigationNote = "Blocked navigation: \(blocked)"
-                        }
-                    )
+                if let pdfDocument {
+                    MacPDFKitView(document: pdfDocument)
                 } else {
                     ContentUnavailableView("PDF Unavailable", systemImage: "doc.richtext")
                 }
@@ -428,9 +458,12 @@ struct MacSplitFilePreviewPane: View {
         errorMessage = nil
         blockedNavigationNote = nil
         response = nil
-        webRequest = nil
         fetchedData = nil
+        pdfDocument = nil
         textContent = nil
+        // `webLoad` is left as is: the current page stays up (under the spinner) until the next file
+        // resolves, then `finishLoading` either navigates the same web view or parks it.
+        let sessionID = store.filePreviewSessionID
 
         do {
             let res = try await store.resolveFilePreview(path: request.path)
@@ -440,13 +473,13 @@ struct MacSplitFilePreviewPane: View {
             if res.locked == true {
                 isLocked = true
                 errorMessage = res.error ?? "This file is sealed on the local Mac."
-                isLoading = false
+                finishLoading(webLoad: nil)
                 return
             }
 
             guard res.ok else {
                 errorMessage = res.error ?? "Could not resolve file preview."
-                isLoading = false
+                finishLoading(webLoad: nil)
                 return
             }
 
@@ -456,22 +489,28 @@ struct MacSplitFilePreviewPane: View {
                let sizeBytes = res.sizeBytes, sizeBytes > maxInAppBytes
             {
                 errorMessage = "File is too large for in-app preview (\(formatBytes(sizeBytes)) > 32 MB)."
-                isLoading = false
+                finishLoading(webLoad: nil)
                 return
             }
 
             let baseURL = await store.currentServerBaseURL()
             guard gen == loadGeneration else { return }
 
+            var nextWebLoad: MacServerFileWebLoad?
             switch kind {
             case .html:
                 if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
                     let req = try await store.makeFileViewURLRequest(viewUrl: viewUrl, fragment: request.fragment)
                     guard gen == loadGeneration else { return }
                     if let fullURL = req.url, let prefix = FilePreviewNavigationPolicy.tokenPathPrefix(for: fullURL) {
-                        webRequest = req
-                        allowedOrigin = baseURL
-                        allowedPathPrefix = prefix
+                        nextWebLoad = MacServerFileWebLoad(
+                            request: req,
+                            allowedOrigin: baseURL,
+                            allowedPathPrefix: prefix,
+                            currentFilePath: effectivePath,
+                            reloadToken: reloadToken,
+                            sessionID: sessionID
+                        )
                     } else {
                         textContent = res.content
                     }
@@ -490,7 +529,7 @@ struct MacSplitFilePreviewPane: View {
                     textContent = ""
                 }
 
-            case .image, .pdf:
+            case .image:
                 if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
                     let (data, _) = try await store.fetchFileViewData(viewUrl: viewUrl)
                     guard gen == loadGeneration else { return }
@@ -498,8 +537,19 @@ struct MacSplitFilePreviewPane: View {
                 } else {
                     errorMessage = "Preview URL missing for \(kind.rawValue) file."
                 }
+
+            case .pdf:
+                if let viewUrl = res.viewUrl, !viewUrl.isEmpty {
+                    let (data, _) = try await store.fetchFileViewData(viewUrl: viewUrl)
+                    guard gen == loadGeneration else { return }
+                    let parsed = await MacParsedPDF.parse(data)
+                    guard gen == loadGeneration else { return }
+                    pdfDocument = parsed?.document
+                } else {
+                    errorMessage = "Preview URL missing for \(kind.rawValue) file."
+                }
             }
-            isLoading = false
+            finishLoading(webLoad: nextWebLoad)
         } catch {
             guard gen == loadGeneration else { return }
             if case DeskAPIError.forbidden(let msg) = error {
@@ -508,8 +558,34 @@ struct MacSplitFilePreviewPane: View {
             } else {
                 errorMessage = error.localizedDescription
             }
-            isLoading = false
+            finishLoading(webLoad: nil)
         }
+    }
+
+    /// Ends a load: hands the session web view its next page (navigated in place) or parks it.
+    private func finishLoading(webLoad next: MacServerFileWebLoad?) {
+        if let next, let sessionID = next.sessionID, sessionID == store.filePreviewSessionID {
+            webLoad = next
+            mountedWebSessionID = sessionID
+        } else {
+            webLoad = nil
+        }
+        isLoading = false
+    }
+
+    /// C1-18: the loopback Finder / open-in-app probes (existence, symlink resolve, resource values,
+    /// executable check, type lookup) run once per path, off the main actor, never in `body`.
+    private func probeLocalFile() async {
+        let path = effectivePath
+        guard store.isLocalLoopbackSession else {
+            if localFile != .none { localFile = .none }
+            return
+        }
+        let probed = await Task.detached(priority: .utility) {
+            MacLocalPreviewFileState.probe(path: path)
+        }.value
+        guard !Task.isCancelled else { return }
+        localFile = probed
     }
 
     private func iconForKind(_ kind: FilePreviewKind) -> String {
@@ -594,5 +670,48 @@ struct MacSplitResizeDivider: View {
             }
         }
         .help("Drag to resize split pane (double-click to reset 50/50)")
+    }
+}
+
+/// `.task(id:)` key for the loopback file probe: re-probe on a new path, session mode or Reload.
+private struct MacLocalPreviewProbeKey: Hashable {
+    let path: String
+    let isLoopback: Bool
+    let reloadToken: UInt64
+}
+
+/// What the loopback probe found for one path (C1-18).
+struct MacLocalPreviewFileState: Equatable, Sendable {
+    let path: String?
+    let exists: Bool
+    let safeOpenURL: URL?
+
+    static let none = MacLocalPreviewFileState(path: nil, exists: false, safeOpenURL: nil)
+
+    /// Blocking file-system work; call off the main actor.
+    nonisolated static func probe(path: String) -> MacLocalPreviewFileState {
+        let exists = FileManager.default.fileExists(atPath: path)
+        return MacLocalPreviewFileState(
+            path: path,
+            exists: exists,
+            safeOpenURL: exists ? MacFilePreviewSafety.safeLocalPreviewFileURL(forPath: path) : nil
+        )
+    }
+}
+
+/// Hands a `PDFDocument` parsed off the main actor to it exactly once (C1-17). `PDFDocument` is not
+/// `Sendable`; after the hand-over only the main actor touches it.
+final class MacParsedPDF: @unchecked Sendable {
+    let document: PDFDocument
+
+    private init(document: PDFDocument) {
+        self.document = document
+    }
+
+    /// Parses up to the 32 MB preview cap on a background thread.
+    nonisolated static func parse(_ data: Data) async -> MacParsedPDF? {
+        await Task.detached(priority: .userInitiated) {
+            PDFDocument(data: data).map(MacParsedPDF.init(document:))
+        }.value
     }
 }

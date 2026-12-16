@@ -54,25 +54,44 @@ private final class WeakMacScriptMessageHandler: NSObject, WKScriptMessageHandle
     }
 }
 
-/// Fail-closed macOS `WKWebView` for Desk server-hosted HTML review sheets (`/api/files/view/:token/*`).
-/// Allows JS and relative assets strictly inside the single token directory, routes user-activated `file://`
-/// clicks (including `target="_blank"` under `sandbox allow-scripts`) back through Desk v2 `/api/files/resolve`,
-/// opens external user-clicked links in the system browser, and blocks all other origins, schemes, and `/api/*` routes.
-struct MacServerFileWebView: NSViewRepresentable {
+/// One server-hosted page for `MacServerFileWebView`: the token URL request, its sandbox scope, and the
+/// preview session it belongs to (C1-19).
+struct MacServerFileWebLoad: Equatable {
     let request: URLRequest
     let allowedOrigin: URL
     let allowedPathPrefix: String
     let currentFilePath: String
-    var reloadToken: UInt64 = 0
+    let reloadToken: UInt64
+    /// `DeskStore.filePreviewSessionID` when the page was resolved. A page is only ever shown in the web
+    /// view of its own session.
+    let sessionID: UUID?
+}
+
+/// Fail-closed macOS `WKWebView` for Desk server-hosted HTML review sheets (`/api/files/view/:token/*`).
+/// Allows JS and relative assets strictly inside the single token directory, routes user-activated `file://`
+/// clicks (including `target="_blank"` under `sandbox allow-scripts`) back through Desk v2 `/api/files/resolve`,
+/// opens external user-clicked links in the system browser, and blocks all other origins, schemes, and `/api/*` routes.
+///
+/// C1-19: one instance lives for a whole preview session (the caller keys it with `.id(sessionID)`), so
+/// Back, Forward, Reload and in-pane file links navigate the same web view in place: the per-token rule
+/// list is swapped and the new token URL loaded. `load == nil` parks it on `about:blank` (page and its
+/// scripts stopped) while the pane shows a non-HTML file. A new session gets a new web view with a new
+/// non-persistent data store, so nothing a page stores crosses sessions.
+struct MacServerFileWebView: NSViewRepresentable {
+    let load: MacServerFileWebLoad?
     let onOpenLocalFile: (URL) -> Void
     let onOpenExternal: (URL) -> Void
     let onBlockedNavigation: (String) -> Void
 
+    private static let parkedRequestKey = "about:blank::parked"
+
     func makeCoordinator() -> Coordinator {
+        // Mounted only once a page exists; the placeholder scope (no origin can match `about:`)
+        // keeps the delegate fail-closed if that ever changes.
         Coordinator(
-            allowedOrigin: allowedOrigin,
-            allowedPathPrefix: allowedPathPrefix,
-            currentFilePath: currentFilePath,
+            allowedOrigin: load?.allowedOrigin ?? URL(string: "about:blank")!,
+            allowedPathPrefix: load?.allowedPathPrefix ?? "/__desk_no_preview__/",
+            currentFilePath: load?.currentFilePath ?? "",
             onOpenLocalFile: onOpenLocalFile,
             onOpenExternal: onOpenExternal,
             onBlockedNavigation: onBlockedNavigation
@@ -119,15 +138,32 @@ struct MacServerFileWebView: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.allowedOrigin = allowedOrigin
-        coordinator.allowedPathPrefix = allowedPathPrefix
-        coordinator.currentFilePath = currentFilePath
-        coordinator.baseRequestHeaders = request.allHTTPHeaderFields
         coordinator.onOpenLocalFile = onOpenLocalFile
         coordinator.onOpenExternal = onOpenExternal
         coordinator.onBlockedNavigation = onBlockedNavigation
 
-        let requestKey = "\(request.url?.absoluteString ?? "")::\(reloadToken)"
+        guard let load else {
+            // Park: stop the page (and its scripts) but keep the web view for the rest of the session.
+            // The current rule list and scope stay in force; `about:blank` is allowed by both.
+            guard coordinator.loadedRequestKey != Self.parkedRequestKey else { return }
+            coordinator.loadedRequestKey = Self.parkedRequestKey
+            coordinator.loadGeneration &+= 1
+            webView.stopLoading()
+            if let blank = URL(string: "about:blank") {
+                webView.load(URLRequest(url: blank))
+            }
+            return
+        }
+
+        let request = load.request
+        let allowedOrigin = load.allowedOrigin
+        let allowedPathPrefix = load.allowedPathPrefix
+        coordinator.allowedOrigin = allowedOrigin
+        coordinator.allowedPathPrefix = allowedPathPrefix
+        coordinator.currentFilePath = load.currentFilePath
+        coordinator.baseRequestHeaders = request.allHTTPHeaderFields
+
+        let requestKey = "\(request.url?.absoluteString ?? "")::\(load.reloadToken)"
         guard coordinator.loadedRequestKey != requestKey else { return }
         coordinator.loadedRequestKey = requestKey
         coordinator.loadGeneration &+= 1
