@@ -316,10 +316,11 @@ struct DeskV145PerformanceTests {
         #expect(callbackCount == 0)
 
         // Wait past the 45ms settle window -> programmatic guard clears cleanly. Polls (5 s ceiling)
-        // rather than one fixed 80 ms sleep, which a loaded mini can overrun (main actor delayed).
+        // rather than one fixed 80 ms sleep: a loaded mini or parallel suites can hold the main actor.
         try await Task.sleep(for: .milliseconds(80))
         let settleDeadline = ContinuousClock.now + .seconds(5)
-        while controller.hasPendingScrollTask, ContinuousClock.now < settleDeadline {
+        while controller.hasPendingScrollTask || controller.isProgrammaticScrollInFlight,
+              ContinuousClock.now < settleDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(scrollExecutedCount == 1)

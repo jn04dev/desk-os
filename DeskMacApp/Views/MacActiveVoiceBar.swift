@@ -13,7 +13,17 @@ struct MacActiveVoiceBar: View {
     private var voice: VoiceSessionController { store.voice }
     private var isCompactWidth: Bool { barWidth > 0 && barWidth < 560 }
 
+    /// The viewed Space when Live Voice could move to it (same rule as
+    /// `VoiceSessionController.shouldShowMoveVoiceBanner`), read from the stored chrome summary so
+    /// Space feed updates do not re-run this bar.
+    private var movableViewedSpace: SpaceChromeSummary? {
+        guard voice.isOpen, let viewed = store.chrome.currentSpace else { return nil }
+        guard viewed.spaceKey != voice.targetSpaceKey, !viewed.isPrivateLocal else { return nil }
+        return viewed
+    }
+
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacActiveVoiceBar")
         VStack(spacing: 0) {
             Rectangle().fill(palette.hairline).frame(height: 1)
 
@@ -26,11 +36,7 @@ struct MacActiveVoiceBar: View {
             }
 
             if voice.isOpen {
-                if isCompactWidth,
-                   voice.shouldShowMoveVoiceBanner(viewedSpace: store.currentSpace),
-                   let viewed = store.currentSpace,
-                   !viewed.isPrivateLocal
-                {
+                if isCompactWidth, let viewed = movableViewedSpace {
                     compactMoveVoiceStrip(viewed: viewed)
                 }
                 activeCallPill
@@ -52,7 +58,7 @@ struct MacActiveVoiceBar: View {
         }
     }
 
-    private func compactMoveVoiceStrip(viewed: Space) -> some View {
+    private func compactMoveVoiceStrip(viewed: SpaceChromeSummary) -> some View {
         HStack(spacing: 8) {
             Text("Voice on \(voice.targetLabel)")
                 .font(.system(size: 11, weight: .medium))
@@ -61,7 +67,7 @@ struct MacActiveVoiceBar: View {
                 .truncationMode(.tail)
             Spacer(minLength: 4)
             Button {
-                Task { await voice.switchTarget(to: viewed) }
+                moveVoice(to: viewed)
             } label: {
                 Label("Move to \(viewed.label)", systemImage: "arrow.right.circle.fill")
                     .font(.system(size: 11, weight: .semibold))
@@ -80,6 +86,11 @@ struct MacActiveVoiceBar: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(palette.voiceActive.opacity(0.22)).frame(height: 1)
         }
+    }
+
+    private func moveVoice(to viewed: SpaceChromeSummary) {
+        guard let space = store.liveSpace(forKey: viewed.spaceKey) else { return }
+        Task { await voice.switchTarget(to: space) }
     }
 
     private var activeCallPill: some View {
@@ -137,13 +148,9 @@ struct MacActiveVoiceBar: View {
             .help("View Live Voice transcript & routing options")
 
             // Space Peek: 1-tap Move Voice Here when peeking at another non-local Space (wide layout)
-            if !isCompactWidth,
-               voice.shouldShowMoveVoiceBanner(viewedSpace: store.currentSpace),
-               let viewed = store.currentSpace,
-               !viewed.isPrivateLocal
-            {
+            if !isCompactWidth, let viewed = movableViewedSpace {
                 Button {
-                    Task { await voice.switchTarget(to: viewed) }
+                    moveVoice(to: viewed)
                 } label: {
                     Label("Move Voice to \(viewed.label)", systemImage: "arrow.right.circle.fill")
                         .font(.system(size: 11.5, weight: .semibold))

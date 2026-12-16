@@ -31,13 +31,12 @@ struct MainWorkspaceView: View {
 
     private static let offlineBannerDebounceSeconds: Double = 1.8
 
-    private var openDecisionCount: Int { store.openDecisions.count }
-    private var waitingPermissionCount: Int { store.visiblePermissions.count }
-    private var needsApprovalCount: Int { store.unifiedQueueNeedsApprovalCount }
-    private var queueBadgeCount: Int { store.unifiedQueueBadgeCount }
-    private var hasBlockedSpace: Bool {
-        store.snapshot.spaces.contains { $0.status == .blocked || $0.blockedCount > 0 }
-    }
+    // Stored chrome facts (never `store.snapshot`): Space feed updates do not re-run this shell.
+    private var openDecisionCount: Int { store.chrome.queue.openDecisionCount }
+    private var waitingPermissionCount: Int { store.chrome.queue.visiblePermissionCount }
+    private var needsApprovalCount: Int { store.chrome.queue.needsApprovalCount }
+    private var queueBadgeCount: Int { store.chrome.queue.badgeCount }
+    private var hasBlockedSpace: Bool { store.chrome.queue.hasBlockedSpace }
     /// Header pulses (working halo, urgent queue badge, blocked dot) run only while the app is visible
     /// and Reduce Motion is off, and each only while its own condition holds. They are mounted only then
     /// (`DeskRepeatingPulse`), so the repeatForever animation really stops otherwise.
@@ -52,6 +51,7 @@ struct MainWorkspaceView: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MainWorkspaceView")
         GeometryReader { geo in
             let drawerWidth = min(320, max(276, geo.size.width * 0.84))
             let closedOffset = -(drawerWidth + 2)
@@ -67,26 +67,22 @@ struct MainWorkspaceView: View {
                     headerBar
                     tabControlStrip
 
-                    if store.showSessionMetadataStrip, let space = store.currentSpace {
-                        let metadata = SessionMetadataFormatter.format(
-                            space: space,
-                            pane: store.currentPane,
-                            isLocked: false
-                        )
+                    if store.showSessionMetadataStrip, let space = store.chrome.currentSpace {
+                        let metadata = space.metadata(forPaneId: store.selectedPaneId)
                         if !metadata.isEmpty {
                             SessionMetadataStripView(summary: metadata)
                         }
                     }
 
-                    if !store.crossSpaceBlockers.isEmpty {
+                    if !store.chrome.crossSpaceBlockers.isEmpty {
                         CrossSpaceBlockerBanner(store: store)
                     }
 
                     if store.isRollingOver {
-                        rolloverProgressBanner(label: store.rollingOverSpaceLabel ?? store.currentSpace?.label ?? "Lead")
-                    } else if let space = store.currentSpace,
+                        rolloverProgressBanner(label: store.rollingOverSpaceLabel ?? store.chrome.currentSpace?.label ?? "Lead")
+                    } else if let space = store.chrome.currentSpace,
                               space.canRollOver,
-                              let candidate = store.rolloverCandidate(for: space)
+                              let candidate = space.rolloverCandidate
                     {
                         rolloverCandidateBanner(space: space, candidate: candidate)
                     }
@@ -430,13 +426,12 @@ struct MainWorkspaceView: View {
     // MARK: - Minimalist Header Bar
 
     private var headerBar: some View {
-        let currentSpace = store.currentSpace
+        let currentSpace = store.chrome.currentSpace
         let isWorking = currentSpace?.isActivelyWorking == true
         let hasSpaceMenu = (currentSpace?.canRollOver == true) || (currentSpace != nil && currentSpace?.isProtectedSystemSpace == false) || !store.visibleBookmarks.isEmpty
         let rightReserve: CGFloat = hasSpaceMenu ? 52 : 24
-        let waitingSpaces = store.waitingSpaces
-        let waitingCount = waitingSpaces.count
-        let nextWaiting = SpaceAttentionEvaluator.nextWaitingSpace(from: waitingSpaces, excluding: store.selectedSpaceKey)
+        let waitingCount = store.chrome.waitingSpaces.count
+        let nextWaiting = store.chrome.nextWaitingSpace(excluding: store.selectedSpaceKey)
 
         return ZStack {
             // Centered Space Title + Live Status Dot (optically centered regardless of side controls)
@@ -576,7 +571,7 @@ struct MainWorkspaceView: View {
                         )
                     }
                     .buttonStyle(ScalePressButtonStyle())
-                    .accessibilityLabel("Jump to next waiting Space: \(nextWaiting.space.label)")
+                    .accessibilityLabel("Jump to next waiting Space: \(nextWaiting.label)")
                 }
 
                 Spacer()
@@ -597,7 +592,7 @@ struct MainWorkspaceView: View {
                         if space.canRollOver {
                             Button {
                                 DeskHaptics.light()
-                                rolloverConfirmSpace = space
+                                rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
                                 Label("Roll Over Lead", systemImage: "arrow.triangle.2.circlepath")
                             }
@@ -606,13 +601,13 @@ struct MainWorkspaceView: View {
                         if !space.isProtectedSystemSpace {
                             Button {
                                 DeskHaptics.light()
-                                renameTargetSpace = space
+                                renameTargetSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
                                 Label("Rename Space", systemImage: "pencil")
                             }
                             Button(role: .destructive) {
                                 DeskHaptics.light()
-                                closeConfirmSpace = space
+                                closeConfirmSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
                                 Label("Close Space", systemImage: "xmark.circle")
                             }
@@ -668,7 +663,7 @@ struct MainWorkspaceView: View {
                         HStack(spacing: 5) {
                             Text(tab.rawValue)
                                 .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                            if tab == .files, let count = store.currentSpace?.artifacts.count, count > 0 {
+                            if tab == .files, let count = store.chrome.currentSpace?.artifactCount, count > 0 {
                                 Text("\(count)")
                                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(selected ? palette.accent : palette.inkTertiary)
@@ -697,11 +692,12 @@ struct MainWorkspaceView: View {
             )
 
             // Only show pane-switcher chips when the active Space actually has multiple panes
-            if let space = store.currentSpace, space.panes.count > 1 {
+            if let space = store.chrome.currentSpace, space.panes.count > 1 {
+                let currentPaneId = space.resolvedPane(id: store.selectedPaneId)?.paneId
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(space.panes) { pane in
-                            let isSel = store.currentPane?.paneId == pane.paneId
+                            let isSel = currentPaneId == pane.paneId
                             Button {
                                 DeskHaptics.light()
                                 store.selectPane(pane)
@@ -743,7 +739,7 @@ struct MainWorkspaceView: View {
 
     // MARK: - Conditional Banners
 
-    private func rolloverCandidateBanner(space: Space, candidate: RolloverCandidate) -> some View {
+    private func rolloverCandidateBanner(space: SpaceChromeSummary, candidate: RolloverCandidate) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.system(size: 12.5, weight: .semibold))
@@ -760,7 +756,7 @@ struct MainWorkspaceView: View {
             Spacer()
             Button {
                 DeskHaptics.light()
-                rolloverConfirmSpace = space
+                rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
             } label: {
                 Text("Roll Over")
                     .font(.system(size: 12, weight: .semibold))

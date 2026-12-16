@@ -403,30 +403,34 @@ private struct MacOperationsTopHeaderBar: View {
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
-        let queueBadgeCount = store.unifiedQueueBadgeCount
-        let hasPermissionBlocker = !store.visiblePermissions.isEmpty
-        let hasApprovalOrDecision = store.unifiedQueueNeedsApprovalCount > 0
+        let _ = DeskBodyRunCounter.tick("MacOperationsTopHeaderBar")
+        // Stored chrome facts only (never `store.snapshot`): Space feed updates do not re-run this bar.
+        let chrome = store.chrome
+        let queue = chrome.queue
+        let queueBadgeCount = queue.badgeCount
+        let hasPermissionBlocker = queue.visiblePermissionCount > 0
+        let hasApprovalOrDecision = queue.needsApprovalCount > 0
         let queueBadgeColor: Color = hasPermissionBlocker
             ? palette.blocked
             : (hasApprovalOrDecision ? palette.accent : palette.voiceActive)
         let queueBadgeForeground: Color = hasPermissionBlocker
             ? .white
             : (hasApprovalOrDecision ? .black : .white)
-        let waitingSpaces = store.waitingSpaces
-        let fleetTone = FleetDashboardFormatter.healthStrip(snapshot: store.snapshot).overallTone
+        let waitingSpaces = chrome.waitingSpaces
+        let fleetTone = chrome.fleetHealthTone
 
         HStack(spacing: 8) {
             HStack(spacing: 2) {
                 // 1. Active Space / Spaces
                 Button {
-                    if let target = store.currentSpace ?? store.sortedSpaces.first {
+                    if let target = chrome.currentSpace ?? chrome.sortedSpaces.first {
                         router.destination = .space(target.spaceKey)
                     } else {
                         router.destination = nil
                     }
                 } label: {
                     HStack(spacing: 5.5) {
-                        if let current = store.currentSpace {
+                        if let current = chrome.currentSpace {
                             Circle()
                                 .fill(palette.color(for: current.status))
                                 .frame(width: 6.5, height: 6.5)
@@ -506,7 +510,7 @@ private struct MacOperationsTopHeaderBar: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 5) {
-                if let nextWaiting = SpaceAttentionEvaluator.nextWaitingSpace(from: waitingSpaces, excluding: isViewingSpace ? store.selectedSpaceKey : nil) {
+                if let nextWaiting = chrome.nextWaitingSpace(excluding: isViewingSpace ? store.selectedSpaceKey : nil) {
                     let isBlocked = nextWaiting.kind == .blocked
                     Button {
                         router.jumpToNextWaitingSpace(store: store)
@@ -533,7 +537,7 @@ private struct MacOperationsTopHeaderBar: View {
                         )
                     }
                     .buttonStyle(MacScalePressButtonStyle())
-                    .help("Jump to next waiting Space: \(nextWaiting.space.label) (⌘⇧U)")
+                    .help("Jump to next waiting Space: \(nextWaiting.label) (⌘⇧U)")
                 }
 
                 if updater.shouldShowToolbarPill {
@@ -680,8 +684,8 @@ private struct MacOperationsTopHeaderBar: View {
     }
 }
 
-/// Isolated Space top header bar so `store.currentSpace` / `store.currentPane` reads never
-/// invalidate `MacWorkspaceView` or `MacFeedView`.
+/// Isolated Space top header bar. Reads the current Space's stored chrome summary (never
+/// `store.snapshot`), so feed updates do not re-run it, nor `MacWorkspaceView` or `MacFeedView`.
 private struct MacSpaceTopBar: View {
     let store: DeskStore
     @Bindable var router: DeskMacRouter
@@ -689,11 +693,14 @@ private struct MacSpaceTopBar: View {
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacSpaceTopBar")
+        let current = store.chrome.currentSpace
         HStack(spacing: 8) {
             // Left: Space title + status dot + folded inline Model/Effort/Context % pill
-            if let space = store.currentSpace {
+            if let space = current {
+                let currentPane = space.resolvedPane(id: store.selectedPaneId)
                 let metadata = store.showSessionMetadataStrip
-                    ? SessionMetadataFormatter.format(space: space, pane: store.currentPane, isLocked: false)
+                    ? space.metadata(forPaneId: store.selectedPaneId)
                     : .empty
 
                 HStack(spacing: 7) {
@@ -731,7 +738,7 @@ private struct MacSpaceTopBar: View {
                                 } label: {
                                     HStack {
                                         Text("\(pane.paneId) • \(pane.title)")
-                                        if pane.paneId == store.currentPane?.paneId {
+                                        if pane.paneId == currentPane?.paneId {
                                             Image(systemName: "checkmark")
                                         }
                                     }
@@ -739,7 +746,7 @@ private struct MacSpaceTopBar: View {
                             }
                         } label: {
                             HStack(spacing: 3) {
-                                Text(store.currentPane?.paneId ?? "Pane")
+                                Text(currentPane?.paneId ?? "Pane")
                                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 8.5, weight: .semibold))
@@ -771,9 +778,9 @@ private struct MacSpaceTopBar: View {
 
             // Space-specific right-side utility actions
             HStack(spacing: 4) {
-                if let space = store.currentSpace, space.canRollOver, let candidate = store.rolloverCandidate(for: space) {
+                if let space = current, space.canRollOver, let candidate = space.rolloverCandidate {
                     Button {
-                        router.rolloverConfirmSpace = space
+                        router.rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
                     } label: {
                         HStack(spacing: 3.5) {
                             Image(systemName: "arrow.triangle.2.circlepath")
@@ -791,11 +798,11 @@ private struct MacSpaceTopBar: View {
                     .help("Roll over \(space.label): \(candidate.reason)")
                 }
 
-                if let space = store.currentSpace, space.canRollOver || !space.isProtectedSystemSpace {
+                if let space = current, space.canRollOver || !space.isProtectedSystemSpace {
                     Menu {
                         if space.canRollOver {
                             Button {
-                                router.rolloverConfirmSpace = space
+                                router.rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
                                 Label("Roll Over Lead", systemImage: "arrow.triangle.2.circlepath")
                             }
@@ -803,13 +810,13 @@ private struct MacSpaceTopBar: View {
                         }
                         if !space.isProtectedSystemSpace {
                             Button {
-                                router.renamingSpace = space
+                                router.renamingSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
                                 Label("Rename Space...", systemImage: "pencil")
                             }
                             Divider()
                             Button(role: .destructive) {
-                                router.closingSpace = space
+                                router.closingSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
                                 Label("Close Space...", systemImage: "xmark.circle")
                             }
@@ -853,7 +860,7 @@ private struct MacSpaceTopBar: View {
                 let isSelected = isViewingSpace && store.selectedTab == tab
                 Button {
                     store.selectedTab = tab
-                    if let current = store.currentSpace {
+                    if let current = store.chrome.currentSpace {
                         router.destination = .space(current.spaceKey)
                     }
                 } label: {
@@ -977,6 +984,7 @@ private struct MacSidebarView: View {
     @State private var dropTargetWorkspaceId: String?
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacSidebarView")
         VStack(spacing: 0) {
             // Subtle Brand Logo + Quick Jump trigger
             HStack(spacing: 8) {
@@ -1069,7 +1077,7 @@ private struct MacSidebarView: View {
                     .padding(.bottom, 2)
 
                     // Crisp one-line fleet rollup strip in Spaces header
-                    let rollup = store.fleetRollup
+                    let rollup = store.chrome.fleetRollup
                     HStack(spacing: 5) {
                         Circle()
                             .fill(
@@ -1087,21 +1095,34 @@ private struct MacSidebarView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 5)
 
-                    if store.sortedSpaces.isEmpty {
+                    let orderedSpaces = store.chrome.sortedSpaces
+                    if orderedSpaces.isEmpty {
                         Text(store.isConnected ? "No active Spaces" : "Connecting...")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.inkTertiary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                     } else {
-                        let orderedSpaces = store.sortedSpaces
-                        ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, space in
-                            spaceRow(
-                                space: space,
+                        // Each row observes only its own Space summary: a change in one Space
+                        // re-runs that row alone, and feed-only updates re-run none.
+                        ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, summary in
+                            MacSidebarSpaceRow(
+                                store: store,
+                                router: router,
+                                space: summary,
                                 index: index,
                                 totalCount: orderedSpaces.count,
-                                shortcutIndex: index < 9 ? index + 1 : nil
+                                shortcutIndex: index < 9 ? index + 1 : nil,
+                                isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
+                                setDropTarget: { workspaceId, targeted in
+                                    if targeted {
+                                        dropTargetWorkspaceId = workspaceId
+                                    } else if dropTargetWorkspaceId == workspaceId {
+                                        dropTargetWorkspaceId = nil
+                                    }
+                                }
                             )
+                            .equatable()
                         }
                     }
                 }
@@ -1155,18 +1176,41 @@ private struct MacSidebarView: View {
         }
         .background(palette.sidebarBG)
     }
+}
 
-    private func spaceRow(space: Space, index: Int, totalCount: Int, shortcutIndex: Int?) -> some View {
+/// One sidebar Space row. Reads its own `SpaceChromeSummary` only, so it re-runs when that Space's
+/// chrome-facing fields change (status, label, attention, metadata), never on feed-only updates.
+/// Equatable on its plain inputs so a parent re-run with the same inputs skips the row.
+private struct MacSidebarSpaceRow: View, Equatable {
+    let store: DeskStore
+    let router: DeskMacRouter
+    let space: SpaceChromeSummary
+    let index: Int
+    let totalCount: Int
+    let shortcutIndex: Int?
+    let isDropTarget: Bool
+    let setDropTarget: (_ workspaceId: String, _ targeted: Bool) -> Void
+    @Environment(\.deskPalette) private var palette
+
+    nonisolated static func == (lhs: MacSidebarSpaceRow, rhs: MacSidebarSpaceRow) -> Bool {
+        lhs.space === rhs.space
+            && lhs.index == rhs.index
+            && lhs.totalCount == rhs.totalCount
+            && lhs.shortcutIndex == rhs.shortcutIndex
+            && lhs.isDropTarget == rhs.isDropTarget
+    }
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacSidebarSpaceRow")
         let isSelected: Bool = {
             if case .space(let key) = router.destination { return key == space.spaceKey }
             return false
         }()
         let isVoiceTarget = store.voice.isOpen && store.voice.targetSpaceKey == space.spaceKey
-        let isDropTarget = dropTargetWorkspaceId == space.workspaceId
-        let attention = store.attentionKind(for: space)
+        let attention = space.attention
         let hasCue = attention != nil || space.openDecisionCount > 0
         let showPreview = store.showSpacePreviewAndBranch
-        let meta = SessionMetadataFormatter.format(space: space, pane: space.primaryPane, isLocked: false)
+        let meta = space.primaryPaneMetadata
         let cleanBranch = showPreview ? meta.gitBranch : nil
         let cleanLastLine = showPreview ? space.lastLine?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let hasSidebarMetaRow = meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false)
@@ -1178,7 +1222,9 @@ private struct MacSidebarView: View {
         }()
 
         return Button {
-            router.selectSpace(space, store: store)
+            if let live = store.liveSpace(forKey: space.spaceKey) {
+                router.selectSpace(live, store: store)
+            }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
@@ -1321,7 +1367,7 @@ private struct MacSidebarView: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.accent.opacity(0.6), lineWidth: 1))
         }
         .dropDestination(for: String.self) { items, _ in
-            dropTargetWorkspaceId = nil
+            setDropTarget(space.workspaceId, false)
             guard let sourceWorkspaceId = items.first, sourceWorkspaceId != space.workspaceId else {
                 return false
             }
@@ -1330,23 +1376,19 @@ private struct MacSidebarView: View {
             }
             return true
         } isTargeted: { targeted in
-            if targeted {
-                dropTargetWorkspaceId = space.workspaceId
-            } else if dropTargetWorkspaceId == space.workspaceId {
-                dropTargetWorkspaceId = nil
-            }
+            setDropTarget(space.workspaceId, targeted)
         }
         .contextMenu {
             if totalCount > 1 {
                 if index > 0 {
                     Button {
-                        Task { await store.moveSpace(space, delta: -1) }
+                        moveSpace(delta: -1)
                     } label: {
                         Label("Move Up", systemImage: "arrow.up")
                     }
                     if index > 1 {
                         Button {
-                            Task { await store.moveSpace(space, delta: -index) }
+                            moveSpace(delta: -index)
                         } label: {
                             Label("Move to Top", systemImage: "arrow.up.to.line")
                         }
@@ -1354,7 +1396,7 @@ private struct MacSidebarView: View {
                 }
                 if index < totalCount - 1 {
                     Button {
-                        Task { await store.moveSpace(space, delta: 1) }
+                        moveSpace(delta: 1)
                     } label: {
                         Label("Move Down", systemImage: "arrow.down")
                     }
@@ -1363,12 +1405,12 @@ private struct MacSidebarView: View {
             }
             if !space.isProtectedSystemSpace {
                 Button("Rename Space...") {
-                    router.renamingSpace = space
+                    router.renamingSpace = store.liveSpace(forKey: space.spaceKey)
                 }
             }
             if space.canRollOver {
                 Button("Roll Over Lead...") {
-                    router.rolloverConfirmSpace = space
+                    router.rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
                 }
                 .disabled(store.isRollingOver)
             }
@@ -1377,17 +1419,24 @@ private struct MacSidebarView: View {
                     if isVoiceTarget {
                         store.voice.hangUp()
                     } else {
-                        Task { await store.voice.start(space: space) }
+                        if let live = store.liveSpace(forKey: space.spaceKey) {
+                            Task { await store.voice.start(space: live) }
+                        }
                     }
                 }
             }
             if !space.isProtectedSystemSpace {
                 Divider()
                 Button("Close Space...", role: .destructive) {
-                    router.closingSpace = space
+                    router.closingSpace = store.liveSpace(forKey: space.spaceKey)
                 }
             }
         }
+    }
+
+    private func moveSpace(delta: Int) {
+        guard let live = store.liveSpace(forKey: space.spaceKey) else { return }
+        Task { await store.moveSpace(live, delta: delta) }
     }
 
     private func sidebarContextColor(for severity: ContextSeverity) -> Color {
