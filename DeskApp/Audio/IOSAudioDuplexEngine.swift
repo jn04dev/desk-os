@@ -589,12 +589,12 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
                 }
             case .releaseHeldAndSchedule:
                 for held in self.takeHeldPlayback(generation: generation) {
-                    self.schedulePlaybackBuffer(held, on: player)
+                    self.schedulePlaybackBuffer(held, on: player, generation: generation)
                 }
-                self.schedulePlaybackBuffer(outBuffer, on: player)
+                self.schedulePlaybackBuffer(outBuffer, on: player, generation: generation)
                 self.notifyPlaybackReleased(generation: generation)
             case .schedule:
-                self.schedulePlaybackBuffer(outBuffer, on: player)
+                self.schedulePlaybackBuffer(outBuffer, on: player, generation: generation)
             }
         }
     }
@@ -610,18 +610,29 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
     }
 
     /// Runs on `audioQueue`. Schedules one converted buffer and counts it until it has played.
-    private func schedulePlaybackBuffer(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
+    /// `generation` is the flush generation the buffer was accepted under. If a barge-in flush,
+    /// rebuild or `stop()` has bumped it since (or the session ended), the buffer is dropped: it is
+    /// not counted, not scheduled and does not restart the player. If a flush lands after this check,
+    /// the buffer stays counted under the old generation, so its completion is ignored, and the
+    /// flush's own `player.stop()` (queued behind this block on `audioQueue`) discards it.
+    private func schedulePlaybackBuffer(
+        _ buffer: AVAudioPCMBuffer,
+        on player: AVAudioPlayerNode,
+        generation: UInt64
+    ) {
+        let accepted: Bool = stateLock.withLock {
+            guard sessionActive, playbackFlushGeneration == generation else { return false }
+            scheduledPlaybackBuffers += 1
+            return true
+        }
+        guard accepted else { return }
         if !player.isPlaying {
             player.play()
-        }
-        let flushGen: UInt64 = stateLock.withLock {
-            scheduledPlaybackBuffers += 1
-            return playbackFlushGeneration
         }
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             let drainedCallback: (@Sendable () -> Void)? = self.stateLock.withLock {
-                guard self.sessionActive, self.playbackFlushGeneration == flushGen else { return nil }
+                guard self.sessionActive, self.playbackFlushGeneration == generation else { return nil }
                 if self.scheduledPlaybackBuffers > 0 {
                     self.scheduledPlaybackBuffers -= 1
                 }
@@ -652,7 +663,7 @@ public final class IOSAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
               engine.isRunning
         else { return }
         for buffer in held {
-            schedulePlaybackBuffer(buffer, on: player)
+            schedulePlaybackBuffer(buffer, on: player, generation: generation)
         }
         notifyPlaybackReleased(generation: generation)
     }

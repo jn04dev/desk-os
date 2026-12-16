@@ -102,7 +102,8 @@ struct VoiceDockView: View {
             guard !ultraCompact,
                   voice.isOpen,
                   let viewed = store.chrome.currentSpace,
-                  viewed.spaceKey != voice.targetSpaceKey,
+                  let targetKey = voice.targetSpaceKey,
+                  viewed.spaceKey != targetKey,
                   !viewed.isPrivateLocal
             else { return nil }
             return viewed
