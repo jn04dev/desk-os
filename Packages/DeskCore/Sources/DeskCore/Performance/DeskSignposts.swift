@@ -27,10 +27,11 @@ public enum DeskSignpost {
     /// Live Voice pump work: receive, framing, loudness and playback hand-off.
     public static let audioPump: StaticString = "AudioPump"
 
-    /// Runs `body` inside a signpost interval named `name`.
+    /// Runs `body` inside a signpost interval named `name`. Each interval gets its own signpost ID,
+    /// so intervals of the same name that overlap on different threads pair up correctly.
     @inlinable
     public static func interval<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
-        let state = signposter.beginInterval(name)
+        let state = signposter.beginInterval(name, id: signposter.makeSignpostID())
         defer { signposter.endInterval(name, state) }
         return try body()
     }

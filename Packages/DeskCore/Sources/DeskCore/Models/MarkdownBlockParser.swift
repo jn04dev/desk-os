@@ -40,7 +40,10 @@ public enum MarkdownBlockParser {
 
     public static func parse(_ input: String) -> [MarkdownBlock] {
         guard !input.isEmpty else { return [] }
-        let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.markdownParse)
+        let signpostState = DeskSignpost.signposter.beginInterval(
+            DeskSignpost.markdownParse,
+            id: DeskSignpost.signposter.makeSignpostID()
+        )
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.markdownParse, signpostState) }
         var tracker: SafeResumeTracker?
         return parseLines(sourceLines(input[...]).lines, blockquoteDepth: 0, tracker: &tracker)

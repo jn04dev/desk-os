@@ -44,7 +44,10 @@ public struct StreamingMarkdownDocument: Equatable, Sendable {
     /// Brings the document to `newText`, re-parsing as little as the settled prefix allows.
     @discardableResult
     public mutating func update(to newText: String) -> UpdateKind {
-        let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.markdownParse)
+        let signpostState = DeskSignpost.signposter.beginInterval(
+            DeskSignpost.markdownParse,
+            id: DeskSignpost.signposter.makeSignpostID()
+        )
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.markdownParse, signpostState) }
 
         let oldCount = text.utf8.count
