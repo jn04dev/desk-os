@@ -74,6 +74,7 @@ struct MacSplitFilePreviewPane: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacSplitFilePreviewPane")
         VStack(spacing: 0) {
             viewerHeader
 

@@ -1972,6 +1972,7 @@ private struct MacFeedLiveStatusCard: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacFeedLiveStatusCard")
         HStack(spacing: 10) {
             animatedDotsGlyph
                 .frame(width: 22, height: 16)
