@@ -239,6 +239,11 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
     private var inputSampleRate = 16_000
     private var scheduledPlaybackBuffers: Int = 0
     private var playbackFlushGeneration: UInt64 = 0
+    /// Jitter-cushion decisions (C2-02, guarded by stateLock).
+    private var playbackCushion = VoicePlaybackCushion()
+    /// Converted buffers the cushion is holding, oldest first (audioQueue only).
+    private var heldPlaybackBuffers: [AVAudioPCMBuffer] = []
+    private var heldPlaybackGeneration: UInt64 = 0
 
     private var diagnostics = AudioDuplexDiagnostics()
     private var lastDiagnosticsPushUptime: TimeInterval = -1_000
@@ -347,6 +352,7 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
                         self.lastDiagnosticsPushUptime = -1_000
                         self.scheduledPlaybackBuffers = 0
                         self.playbackFlushGeneration &+= 1
+                        self.playbackCushion.flush()
                     }
 
                     try self.startEngineGraph(inputSampleRate: inputSampleRate)
@@ -428,6 +434,9 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
 
     public func enqueuePlayback(pcm16: Data, sampleRate: Int) {
         guard !pcm16.isEmpty, pcm16.count % 2 == 0 else { return }
+        // A flush (barge-in, rebuild, stop) issued after this call but before the block runs makes the
+        // frame stale: skip its conversion entirely so Interrupt is instant.
+        let enqueueGeneration: UInt64 = stateLock.withLock { playbackFlushGeneration }
         audioQueue.async { [weak self] in
             guard let self,
                   let player = self.playerNode,
@@ -435,6 +444,7 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
                   engine.isRunning,
                   let outFmt = self.playbackFormat
             else { return }
+            guard self.stateLock.withLock({ self.playbackFlushGeneration == enqueueGeneration }) else { return }
 
             let (srcFmt, converter): (AVAudioFormat, AVAudioConverter)
             if let cached = self.outputConverters[sampleRate] {
@@ -509,26 +519,108 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
                 }
             }
 
-            if !player.isPlaying {
-                player.play()
+            // Jitter cushion (C2-02): hold the start of a reply (or the first frame after the player
+            // ran dry) until ~80 ms is in hand, then schedule continuously.
+            let duration = Double(outBuffer.frameLength) / outFmt.sampleRate
+            let nowUptime = Self.monotonicNow()
+            let (decision, generation): (VoicePlaybackCushion.Decision, UInt64) = self.stateLock.withLock {
+                let decision = self.playbackCushion.frameArrived(
+                    duration: duration,
+                    nowUptime: nowUptime,
+                    playerQueueEmpty: self.scheduledPlaybackBuffers == 0
+                )
+                return (decision, self.playbackFlushGeneration)
             }
-            let flushGen: UInt64 = self.stateLock.withLock {
-                self.scheduledPlaybackBuffers += 1
-                return self.playbackFlushGeneration
-            }
-            player.scheduleBuffer(outBuffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                guard let self else { return }
-                let drainedCallback: (@Sendable () -> Void)? = self.stateLock.withLock {
-                    guard self.sessionActive, self.playbackFlushGeneration == flushGen else { return nil }
-                    if self.scheduledPlaybackBuffers > 0 {
-                        self.scheduledPlaybackBuffers -= 1
-                    }
-                    if self.scheduledPlaybackBuffers == 0 {
-                        return self.onPlayoutDrainedCallback
-                    }
-                    return nil
+            guard generation == enqueueGeneration else { return }
+
+            switch decision {
+            case .hold:
+                if self.heldPlaybackGeneration != generation {
+                    self.heldPlaybackBuffers.removeAll()
+                    self.heldPlaybackGeneration = generation
                 }
-                drainedCallback?()
+                self.heldPlaybackBuffers.append(outBuffer)
+                if self.heldPlaybackBuffers.count == 1 {
+                    self.armPlaybackCushionTimer()
+                }
+            case .releaseHeldAndSchedule:
+                for held in self.takeHeldPlayback(generation: generation) {
+                    self.schedulePlaybackBuffer(held, on: player)
+                }
+                self.schedulePlaybackBuffer(outBuffer, on: player)
+            case .schedule:
+                self.schedulePlaybackBuffer(outBuffer, on: player)
+            }
+        }
+    }
+
+    public func markPlaybackStreamEnded() {
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            let release = self.stateLock.withLock { self.playbackCushion.streamEnded() }
+            if release {
+                self.scheduleHeldPlayback()
+            }
+        }
+    }
+
+    /// Runs on `audioQueue`. Schedules one converted buffer and counts it until it has played.
+    private func schedulePlaybackBuffer(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
+        if !player.isPlaying {
+            player.play()
+        }
+        let flushGen: UInt64 = stateLock.withLock {
+            scheduledPlaybackBuffers += 1
+            return playbackFlushGeneration
+        }
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            let drainedCallback: (@Sendable () -> Void)? = self.stateLock.withLock {
+                guard self.sessionActive, self.playbackFlushGeneration == flushGen else { return nil }
+                if self.scheduledPlaybackBuffers > 0 {
+                    self.scheduledPlaybackBuffers -= 1
+                }
+                if self.scheduledPlaybackBuffers == 0 {
+                    return self.onPlayoutDrainedCallback
+                }
+                return nil
+            }
+            drainedCallback?()
+        }
+    }
+
+    /// Runs on `audioQueue`. Held buffers from an older flush generation are stale and dropped.
+    private func takeHeldPlayback(generation: UInt64) -> [AVAudioPCMBuffer] {
+        let held = heldPlaybackGeneration == generation ? heldPlaybackBuffers : []
+        heldPlaybackBuffers.removeAll()
+        return held
+    }
+
+    /// Runs on `audioQueue`. Schedules what the cushion released (deadline or end of stream).
+    private func scheduleHeldPlayback() {
+        let generation: UInt64 = stateLock.withLock { playbackFlushGeneration }
+        let held = takeHeldPlayback(generation: generation)
+        guard !held.isEmpty,
+              let player = playerNode,
+              let engine,
+              engine.isRunning
+        else { return }
+        for buffer in held {
+            schedulePlaybackBuffer(buffer, on: player)
+        }
+    }
+
+    /// Runs on `audioQueue`. Releases held audio at the cushion's hold limit so short replies play.
+    private func armPlaybackCushionTimer() {
+        guard let deadline = stateLock.withLock({ playbackCushion.releaseDeadline }) else { return }
+        let delay = max(0, deadline - Self.monotonicNow())
+        audioQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let release = self.stateLock.withLock {
+                self.playbackCushion.deadlineReached(nowUptime: Self.monotonicNow())
+            }
+            if release {
+                self.scheduleHeldPlayback()
             }
         }
     }
@@ -537,23 +629,36 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         stateLock.withLock {
             playbackFlushGeneration &+= 1
             scheduledPlaybackBuffers = 0
+            playbackCushion.flush()
         }
         audioQueue.async { [weak self] in
-            guard let self, let player = self.playerNode, let engine = self.engine, engine.isRunning else { return }
+            guard let self else { return }
+            self.heldPlaybackBuffers.removeAll()
+            guard let player = self.playerNode, let engine = self.engine, engine.isRunning else { return }
             player.stop()
             player.play()
         }
     }
 
+    /// Returns at once (C2-07): stops delivery to the session under the lock, then tears the graph
+    /// down on `audioQueue`. A `start` issued right after queues behind that teardown, and its own
+    /// generation check rejects anything stale, so a new call starts cleanly.
     public func stop() {
         stateLock.withLock {
             startGeneration &+= 1
+            sessionActive = false
+            isRunning = false
+            onMicCallback = nil
+            onInterruptionCallback = nil
+            playbackFlushGeneration &+= 1
+            scheduledPlaybackBuffers = 0
+            playbackCushion.flush()
         }
         if DispatchQueue.getSpecific(key: queueKey) == queueValue {
             teardownLocked()
         } else {
-            audioQueue.sync {
-                teardownLocked()
+            audioQueue.async { [weak self] in
+                self?.teardownLocked()
             }
         }
     }
@@ -841,6 +946,7 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
             lastCapturedFrameUptime = nil
             playbackFlushGeneration &+= 1
             scheduledPlaybackBuffers = 0
+            playbackCushion.flush()
             rebuildSequence &+= 1
             lastRebuildUptime = Self.monotonicNow()
             return (true, onInterruptionCallback, rebuildSequence)
@@ -917,6 +1023,7 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
             lastCapturedFrameUptime = nil
             scheduledPlaybackBuffers = 0
             playbackFlushGeneration &+= 1
+            playbackCushion.flush()
             onMicCallback = nil
             onInterruptionCallback = nil
             diagnostics.isRunning = false
@@ -932,6 +1039,7 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         engine?.stop()
         engine = nil
         playerNode = nil
+        heldPlaybackBuffers.removeAll()
         inputConverter.reset()
         playbackFormat = nil
         outputConverters.removeAll()
