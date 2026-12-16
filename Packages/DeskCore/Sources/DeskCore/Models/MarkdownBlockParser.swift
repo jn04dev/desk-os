@@ -40,6 +40,8 @@ public enum MarkdownBlockParser {
 
     public static func parse(_ input: String) -> [MarkdownBlock] {
         guard !input.isEmpty else { return [] }
+        let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.markdownParse)
+        defer { DeskSignpost.signposter.endInterval(DeskSignpost.markdownParse, signpostState) }
         let normalized = input
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

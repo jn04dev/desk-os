@@ -2418,7 +2418,8 @@ public final class DeskStore {
 
     // MARK: - Internal Snapshot Handling
 
-    private func handleSnapshotEvent(_ event: SnapshotStreamEvent) {
+    /// Internal (not private) so `DeskPerformanceBenchmarks` can drive the real apply path.
+    func handleSnapshotEvent(_ event: SnapshotStreamEvent) {
         switch event {
         case .connected:
             if !isSnapshotStreamConnected { isSnapshotStreamConnected = true }
@@ -2451,6 +2452,8 @@ public final class DeskStore {
     }
 
     private func applySnapshot(_ wireSnap: DeskSnapshot, fromREST: Bool = false) {
+        let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.snapshotApply)
+        defer { DeskSignpost.signposter.endInterval(DeskSignpost.snapshotApply, signpostState) }
         let nextProtocolWarning: String?
         switch DeskProtocolCompatibility.evaluate(wireSnap.schemaVersion) {
         case .compatible:
@@ -2651,6 +2654,8 @@ public final class DeskStore {
     }
 
     private func syncFeedSlices(from snap: DeskSnapshot, changedSpaceKeys: Set<String>? = nil) {
+        let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.sliceUpdate)
+        defer { DeskSignpost.signposter.endInterval(DeskSignpost.sliceUpdate, signpostState) }
         let liveKeys = Set(snap.spaces.map(\.spaceKey))
         for space in snap.spaces {
             guard let slice = feedSlicesBySpace[space.spaceKey] else { continue }
