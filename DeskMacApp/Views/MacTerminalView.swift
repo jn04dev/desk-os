@@ -1,5 +1,6 @@
 import AppKit
 import DeskCore
+import os
 import SwiftTerm
 import SwiftUI
 
@@ -54,6 +55,9 @@ private final class MacTerminalLifecycleController {
     var didAttemptInitialRestFallback: Bool = false
     var restFallbackTask: Task<Void, Never>?
     var resizeTask: Task<Void, Never>?
+    /// Socket close issued by an off-screen pause (C1-07). A reconnect awaits it first so the pause's
+    /// close can never land on the actor after, and kill, the new socket.
+    var pendingPauseDisconnect: Task<Void, Never>?
 
     weak var coordinator: MacSwiftTermHostView.Coordinator?
     var currentCols: Int = 100
@@ -96,6 +100,11 @@ private final class MacTerminalLifecycleController {
         return (gen, cont)
     }
 
+    /// The pane the mirror is streaming, or nil when stopped or paused (C1-07).
+    var streamingPaneId: String? {
+        renderQueueContinuation == nil ? nil : activePaneId
+    }
+
     func stopAll() {
         streamGeneration &+= 1
         activePaneId = nil
@@ -133,6 +142,9 @@ private final class MacTerminalLifecycleController {
             for await job in stream {
                 guard !Task.isCancelled else { break }
                 guard let self, self.streamGeneration == expectedGen else { break }
+                // One interval per frame: normalise (processor actor) plus the SwiftTerm feed.
+                let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.terminalFeed)
+                defer { DeskSignpost.signposter.endInterval(DeskSignpost.terminalFeed, signpostState) }
                 let cols = self.currentCols
                 let rows = self.currentRows
 
@@ -197,11 +209,18 @@ private final class MacTerminalLifecycleController {
     }
 }
 
+/// `.task(id:)` key for the terminal stream: the pane and whether the mirror can be seen.
+private struct MacTerminalStreamKey: Hashable {
+    let paneId: String?
+    let isOnScreen: Bool
+}
+
 struct MacTerminalView: View {
     let store: DeskStore
     let paneId: String?
     let paneTitle: String
     @Environment(\.deskPalette) private var palette
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
 
     @State private var fontSize: CGFloat = 12.5
     @State private var isStreamConnected: Bool = false
@@ -245,9 +264,38 @@ struct MacTerminalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: paneId ?? "none") {
-            inputDispatcher.start(stream: store.terminalStream)
-            await connectTerminalStream()
+        .task(id: MacTerminalStreamKey(paneId: paneId, isOnScreen: surfaceVisibility.isOnScreen)) {
+            // C1-07: stream only while the terminal can be seen (app visible, not under a Full Width
+            // preview). Off screen it pauses after a short grace; back on screen it reconnects with a
+            // cleared screen and the server's full frame, so no stale or half-diffed screen shows.
+            switch DeskTerminalMirrorPolicy.action(
+                isOnScreen: surfaceVisibility.isOnScreen,
+                paneId: paneId,
+                streamingPaneId: lifecycle.streamingPaneId
+            ) {
+            case .connect:
+                if let pendingPause = lifecycle.pendingPauseDisconnect {
+                    await pendingPause.value
+                    lifecycle.pendingPauseDisconnect = nil
+                    guard !Task.isCancelled else { return }
+                }
+                inputDispatcher.start(stream: store.terminalStream)
+                await connectTerminalStream()
+            case .keepStreaming, .stayPaused:
+                return
+            case .pauseAfterGrace:
+                try? await Task.sleep(for: DeskTerminalMirrorPolicy.pauseGrace)
+                guard !Task.isCancelled else { return }
+                // `stopAll` bumps the generation, so late frames, events and the first-frame REST
+                // fallback of the paused stream are all dropped.
+                lifecycle.stopAll()
+                inputDispatcher.stop()
+                if isStreamConnected { isStreamConnected = false }
+                let terminalStream = store.terminalStream
+                let close = Task { await terminalStream.disconnect() }
+                lifecycle.pendingPauseDisconnect = close
+                await close.value
+            }
         }
         .onDisappear {
             lifecycle.stopAll()
