@@ -208,10 +208,28 @@ struct DeskPerformanceBenchmarks {
     }
 
     /// The per-update Markdown cost of a streaming reply, through the exact path the feed rows use.
-    /// Before JND-113 that path re-parses the whole growing text on every update, so the cost grows
+    /// Before JND-113 that path re-parsed the whole growing text on every update, so the cost grew
     /// with the reply's length; `late` (the last 10 updates) against `early` (the first 10) shows it.
+    /// Now the live row parses only the open tail, so `late` should stay close to `early`.
     @Test("Markdown: per-update cost while a 20 KB reply streams in 180-byte chunks")
     func markdownStreamingPerUpdate() {
+        Self.runStreamingBenchmark(name: "markdown.stream.20KB") { StreamingMarkdownBenchSession() }
+    }
+
+    /// The pre-JND-113 per-update path, kept for comparison: a full re-parse (and cache insert) of the
+    /// whole growing text on every update.
+    @Test("Markdown: legacy full re-parse per update while a 20 KB reply streams")
+    func markdownStreamingPerUpdateLegacy() {
+        Self.runStreamingBenchmark(name: "markdown.stream.20KB", variant: ".legacyFullReparse") {
+            LegacyStreamingMarkdownBenchSession()
+        }
+    }
+
+    static func runStreamingBenchmark(
+        name: String,
+        variant: String = "",
+        makeSession: () -> any StreamingMarkdownBenchSessionProtocol
+    ) {
         let prefixes = Self.streamingPrefixes(of: Self.reply20KB)
         let clock = ContinuousClock()
         var totals: [Int64] = []
@@ -220,7 +238,7 @@ struct DeskPerformanceBenchmarks {
         var late: [Int64] = []
         let runs = max(3, Self.iterations / 5)
         for run in 0..<(runs + 1) {
-            let session = StreamingMarkdownBenchSession()
+            let session = makeSession()
             var runTotal: Int64 = 0
             for (i, prefix) in prefixes.enumerated() {
                 let ns = Self.nanoseconds(clock.measure { session.update(prefix) })
@@ -232,8 +250,9 @@ struct DeskPerformanceBenchmarks {
             }
             if run > 0 { totals.append(runTotal) }
             #expect(session.blockCount > 50)
+            #expect(session.blocks == MarkdownBlockParser.parse(Self.reply20KB))
         }
-        Measurement(name: "markdown.stream.20KB.perUpdate", samplesNs: perUpdate).report(
+        Measurement(name: "\(name).perUpdate\(variant)", samplesNs: perUpdate).report(
             extra: String(
                 format: "updates=%d early_median_us=%.1f late_median_us=%.1f",
                 prefixes.count,
@@ -241,7 +260,7 @@ struct DeskPerformanceBenchmarks {
                 Measurement.percentile(late, 0.5) / 1_000
             )
         )
-        Measurement(name: "markdown.stream.20KB.wholeReply", samplesNs: totals).report(
+        Measurement(name: "\(name).wholeReply\(variant)", samplesNs: totals).report(
             extra: "updates=\(prefixes.count)"
         )
     }
@@ -388,17 +407,46 @@ struct DeskPerformanceBenchmarks {
     }
 }
 
-/// The per-update Markdown work a feed row does for a streaming reply. Kept in one place so the
-/// benchmark always measures the path the app actually takes.
+protocol StreamingMarkdownBenchSessionProtocol: AnyObject {
+    var blockCount: Int { get }
+    var blocks: [MarkdownBlock] { get }
+    func update(_ fullText: String)
+}
+
+/// The per-update Markdown work the live feed row does for a streaming reply (JND-113). Kept in one
+/// place so the benchmark always measures the path the app actually takes.
 ///
-/// Baseline (origin/main 1f6a083): the row calls `MarkdownBlockParser.parseCached(fullText)` in its
-/// body on every update, which misses the cache (the key is the whole growing text) and re-parses
-/// from the first byte.
-final class StreamingMarkdownBenchSession {
-    private(set) var blockCount = 0
-    private let cache = MarkdownBlockCache()
+/// `StreamingMarkdownRenderer` does exactly this per update, minus the hop to a background task and
+/// back: copy the document, `StreamingMarkdownDocument.update(to:)` (open-tail parse, off the main
+/// actor in the app), then on the main actor adopt it and update the reveal state. The shared
+/// `MarkdownBlockCache` is not touched while the reply streams.
+final class StreamingMarkdownBenchSession: StreamingMarkdownBenchSessionProtocol {
+    private var document = StreamingMarkdownDocument()
+    private var reveal = MarkdownStreamRevealState(fullyRevealed: [])
+    private var time: TimeInterval = 0
+
+    var blockCount: Int { document.blocks.count }
+    var blocks: [MarkdownBlock] { document.blocks }
 
     func update(_ fullText: String) {
-        blockCount = cache.blocks(for: fullText).count
+        var next = document
+        let kind = next.update(to: fullText)
+        time += 0.18
+        document = next
+        reveal.update(blocks: next.blocks, at: time, animated: kind == .appended)
+    }
+}
+
+/// Baseline (origin/main 1f6a083): the row called `MarkdownBlockParser.parseCached(fullText)` in its
+/// body on every update, which misses the cache (the key is the whole growing text), re-parses from
+/// the first byte and inserts the dead intermediate text.
+final class LegacyStreamingMarkdownBenchSession: StreamingMarkdownBenchSessionProtocol {
+    private(set) var blocks: [MarkdownBlock] = []
+    private let cache = MarkdownBlockCache()
+
+    var blockCount: Int { blocks.count }
+
+    func update(_ fullText: String) {
+        blocks = cache.blocks(for: fullText)
     }
 }
