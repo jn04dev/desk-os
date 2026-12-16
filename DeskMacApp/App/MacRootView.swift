@@ -41,6 +41,8 @@ struct MacRootView: View {
         }
         .frame(minWidth: 820, minHeight: 540)
         .environment(\.deskPalette, palette)
+        // JND-113: views below stop repeating animations and the terminal mirror while hidden.
+        .environment(\.deskSurfaceVisibility, DeskSurfaceVisibility(presentation: store.appPresentation))
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .animation(.easeOut(duration: 0.16), value: store.toast?.id)
         .animation(.easeOut(duration: 0.14), value: router.showQuickJump)
