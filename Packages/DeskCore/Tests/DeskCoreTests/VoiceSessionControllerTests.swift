@@ -61,6 +61,10 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
         lock.unlock()
     }
 
+    func playedFramesCount() -> Int {
+        lock.withLock { playedFrames.count }
+    }
+
     func flushPlaybackForBargeIn() {
         lock.lock()
         bargeInFlushCount += 1
@@ -1682,10 +1686,11 @@ struct VoiceSessionControllerTests {
         #expect(silencedUnpacked.pcm16 == Data(count: 640))
 
         // At +0.25s more (0.55s total monotonic), past 0.50s tail -> echo guard clears and real mic audio passes
+        // (The UI mirror of Echo Guard now follows the off-main pump asynchronously, so wait for it too.)
         clock.advance(by: 0.25)
         audio.emitMicFrame(speechPCM, rms: 0.25)
         for _ in 0..<40 {
-            if ws.sentDataSnapshot().count >= 2 { break }
+            if ws.sentDataSnapshot().count >= 2 && !controller.isEchoGuardActive { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!controller.isEchoGuardActive)
@@ -1693,8 +1698,10 @@ struct VoiceSessionControllerTests {
         #expect(liveUnpacked.pcm16 == speechPCM)
         #expect(controller.isMicLive)
 
-        // 2. Advancing monotonic clock past 3.5s marks isMicLive false immediately (even with zero real-time wait)
+        // 2. Advancing monotonic clock past 3.5s marks isMicLive false on the next liveness check
+        // (C2-03: `isMicLive` is stored and flipped by a timer, not recomputed on every read).
         clock.advance(by: 3.6)
+        controller.refreshMicLiveness()
         #expect(!controller.isMicLive)
 
         // 3. Explicit interrupt drops stale playback for 0.6s on monotonic clock and resumes after 0.6s
