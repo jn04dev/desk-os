@@ -2607,6 +2607,8 @@ private struct MacMarkdownBlockContent: View {
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
+        // Runs at frame rate only inside a revealing leaf's timeline; once per change otherwise.
+        let _ = DeskBodyRunCounter.tick("MacMarkdownBlockContent")
         switch block {
         case .heading(let level, let content):
             if !content.isEmpty {
