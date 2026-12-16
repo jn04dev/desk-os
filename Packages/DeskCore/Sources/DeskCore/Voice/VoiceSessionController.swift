@@ -307,7 +307,8 @@ public final class VoiceSessionController {
 
     public func shouldShowMoveVoiceBanner(viewedSpace: Space?) -> Bool {
         guard isOpen, let viewedSpace else { return false }
-        guard viewedSpace.spaceKey != targetSpaceKey else { return false }
+        // No target yet (still connecting): there is nothing to move voice away from.
+        guard let targetKey = targetSpaceKey, viewedSpace.spaceKey != targetKey else { return false }
         return !viewedSpace.isPrivateLocal
     }
 

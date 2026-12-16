@@ -65,4 +65,25 @@ struct VoiceSessionStartupCleanupTests {
         audio.emitPlaybackReleased()
         #expect(ws.sentTextsSnapshot().isEmpty)
     }
+
+    @Test("Move Voice banner stays hidden while Live Voice has no target Space yet")
+    func moveVoiceBannerNeedsATarget() async throws {
+        // /api/voice returns no target and the call is not tied to a Space, so there is no target key.
+        let (controller, _, _) = try await makeController(
+            voiceResponse: #"{"ok":true,"ticket":"abcdef0123456789abcdef0123456789","sessionId":"s-start"}"#
+        )
+        await controller.start(space: nil)
+        #expect(controller.isOpen)
+        #expect(controller.targetSpaceKey == nil)
+        #expect(!controller.shouldShowMoveVoiceBanner(viewedSpace: makeSpace(key: "desk-ios", label: "DESK IOS")))
+        controller.hangUp()
+
+        // With a target, another non-local Space still gets the banner and the target itself does not.
+        let (targeted, _, _) = try await makeController(voiceResponse: Self.athenaResponse)
+        await targeted.start(space: makeSpace(key: "athena", label: "ATHENA"))
+        #expect(targeted.targetSpaceKey == "athena")
+        #expect(targeted.shouldShowMoveVoiceBanner(viewedSpace: makeSpace(key: "desk-ios", label: "DESK IOS")))
+        #expect(!targeted.shouldShowMoveVoiceBanner(viewedSpace: makeSpace(key: "athena", label: "ATHENA")))
+        targeted.hangUp()
+    }
 }

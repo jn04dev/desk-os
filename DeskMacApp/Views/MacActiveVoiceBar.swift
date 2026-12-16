@@ -18,7 +18,10 @@ struct MacActiveVoiceBar: View {
     /// Space feed updates do not re-run this bar.
     private var movableViewedSpace: SpaceChromeSummary? {
         guard voice.isOpen, let viewed = store.chrome.currentSpace else { return nil }
-        guard viewed.spaceKey != voice.targetSpaceKey, !viewed.isPrivateLocal else { return nil }
+        guard let targetKey = voice.targetSpaceKey,
+              viewed.spaceKey != targetKey,
+              !viewed.isPrivateLocal
+        else { return nil }
         return viewed
     }
 
