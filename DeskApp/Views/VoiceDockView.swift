@@ -49,6 +49,7 @@ struct VoiceDockView: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("VoiceDockView")
         Group {
             if hasVisibleContent {
                 VStack(spacing: 8) {
@@ -95,10 +96,13 @@ struct VoiceDockView: View {
         let ultraCompact = isCompactDock && isComposerFocused
         let buttonSize: CGFloat = isCompactDock ? (ultraCompact ? 30 : 32) : 34
         let cornerRadius: CGFloat = isCompactDock ? 16 : 22
-        let peekingSpace: Space? = {
+        // Same rule as `voice.shouldShowMoveVoiceBanner`, read from the stored chrome summary so
+        // Space feed updates do not re-run the dock.
+        let peekingSpace: SpaceChromeSummary? = {
             guard !ultraCompact,
-                  voice.shouldShowMoveVoiceBanner(viewedSpace: store.currentSpace),
-                  let viewed = store.currentSpace,
+                  voice.isOpen,
+                  let viewed = store.chrome.currentSpace,
+                  viewed.spaceKey != voice.targetSpaceKey,
                   !viewed.isPrivateLocal
             else { return nil }
             return viewed
@@ -133,7 +137,9 @@ struct VoiceDockView: View {
                     Spacer(minLength: 4)
                     Button {
                         DeskHaptics.medium()
-                        Task { await voice.switchTarget(to: viewed) }
+                        if let space = store.liveSpace(forKey: viewed.spaceKey) {
+                            Task { await voice.switchTarget(to: space) }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.right.circle.fill")
@@ -441,7 +447,7 @@ struct VoiceDockView: View {
     }
 
     private var floatingBusyTakeoverCard: some View {
-        let isPrivate = store.currentSpace?.isPrivateLocal == true
+        let isPrivate = store.chrome.currentSpace?.isPrivateLocal == true
         return HStack(spacing: 10) {
             Image(systemName: "waveform.badge.exclamationmark")
                 .font(.system(size: 18, weight: .semibold))

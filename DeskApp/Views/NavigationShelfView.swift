@@ -29,13 +29,15 @@ struct NavigationShelfView: View {
     @State private var isReorderingSpaces = false
     @State private var dropTargetWorkspaceId: String?
 
-    private var openDecisionCount: Int { store.openDecisions.count }
-    private var waitingPermissionCount: Int { store.visiblePermissions.count }
-    private var needsApprovalCount: Int { store.unifiedQueueNeedsApprovalCount }
-    private var queueBadgeCount: Int { store.unifiedQueueBadgeCount }
-    private var isPermissionOnlyAttention: Bool { waitingPermissionCount > 0 && openDecisionCount == 0 }
+    // Stored chrome facts (never `store.snapshot`): Space feed updates do not re-run the shelf.
+    private var openDecisionCount: Int { store.chrome.queue.openDecisionCount }
+    private var waitingPermissionCount: Int { store.chrome.queue.visiblePermissionCount }
+    private var needsApprovalCount: Int { store.chrome.queue.needsApprovalCount }
+    private var queueBadgeCount: Int { store.chrome.queue.badgeCount }
+    private var isPermissionOnlyAttention: Bool { store.chrome.queue.isPermissionOnly }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("NavigationShelfView")
         VStack(spacing: 0) {
             shelfHeader
             sectionSwitcher
@@ -138,7 +140,7 @@ struct NavigationShelfView: View {
             switch selectedSection {
             case .spaces:
                 HStack(spacing: 6) {
-                    if store.sortedSpaces.count > 1 {
+                    if store.chrome.sortedSpaces.count > 1 {
                         Button {
                             DeskHaptics.light()
                             withAnimation(.easeOut(duration: 0.16)) {
@@ -305,7 +307,7 @@ struct NavigationShelfView: View {
 
     @ViewBuilder
     private var fleetMicroIndicator: some View {
-        let tone = FleetDashboardFormatter.healthStrip(snapshot: store.snapshot).overallTone
+        let tone = store.chrome.fleetHealthTone
         if tone != .neutral {
             Circle()
                 .fill(palette.color(for: tone))
@@ -316,7 +318,7 @@ struct NavigationShelfView: View {
     // MARK: - Pure Spaces List
 
     private var spacesContent: some View {
-        let rollup = store.fleetRollup
+        let rollup = store.chrome.fleetRollup
 
         return ScrollView {
             LazyVStack(spacing: 4) {
@@ -334,7 +336,7 @@ struct NavigationShelfView: View {
                         .foregroundStyle(rollup.isAllQuiet ? palette.inkTertiary : palette.inkSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let next = store.nextWaitingSpace {
+                    if let next = store.chrome.nextWaitingSpace(excluding: store.selectedSpaceKey) {
                         Button {
                             DeskHaptics.light()
                             store.jumpToNextWaitingSpace()
@@ -355,7 +357,7 @@ struct NavigationShelfView: View {
                             )
                         }
                         .buttonStyle(ScalePressButtonStyle())
-                        .accessibilityLabel("Jump to next waiting Space \(next.space.label)")
+                        .accessibilityLabel("Jump to next waiting Space \(next.label)")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -403,7 +405,8 @@ struct NavigationShelfView: View {
                     .padding(.bottom, 6)
                 }
 
-                if store.sortedSpaces.isEmpty {
+                let orderedSpaces = store.chrome.sortedSpaces
+                if orderedSpaces.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "square.stack")
                             .font(.system(size: 24))
@@ -415,9 +418,32 @@ struct NavigationShelfView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                 } else {
-                    let orderedSpaces = store.sortedSpaces
-                    ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, space in
-                        spaceRow(space, index: index, totalCount: orderedSpaces.count)
+                    // Each row observes only its own Space summary: a change in one Space re-runs
+                    // that row alone, and feed-only updates re-run none.
+                    let currentKey = store.chrome.currentSpace?.spaceKey
+                    ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, summary in
+                        NavigationShelfSpaceRow(
+                            store: store,
+                            space: summary,
+                            index: index,
+                            totalCount: orderedSpaces.count,
+                            isSelected: currentKey == summary.spaceKey,
+                            isReorderingSpaces: isReorderingSpaces,
+                            isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
+                            setDropTarget: { workspaceId, targeted in
+                                if targeted {
+                                    dropTargetWorkspaceId = workspaceId
+                                } else if dropTargetWorkspaceId == workspaceId {
+                                    dropTargetWorkspaceId = nil
+                                }
+                            },
+                            onDismiss: onDismiss,
+                            onSelectSpace: onSelectSpace,
+                            onRenameSpace: onRenameSpace,
+                            onCloseSpace: onCloseSpace,
+                            onRollover: onRollover
+                        )
+                        .equatable()
                     }
                 }
             }
@@ -426,263 +452,6 @@ struct NavigationShelfView: View {
         }
         .refreshable {
             await store.refreshNow()
-        }
-    }
-
-    private func spaceRow(_ space: Space, index: Int, totalCount: Int) -> some View {
-        let isSelected = store.currentSpace?.spaceKey == space.spaceKey
-        let isVoiceTarget = store.voice.isOpen && store.voice.targetSpaceKey == space.spaceKey
-        let hasLifecycleActions = space.canRollOver || !space.isProtectedSystemSpace || totalCount > 1
-        let isDropTarget = dropTargetWorkspaceId == space.workspaceId
-        let attention = store.attentionKind(for: space)
-        let showPreview = store.showSpacePreviewAndBranch
-        let cleanBranch = showPreview ? space.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        let cleanLastLine = showPreview ? space.lastLine?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        let rowBorderColor: Color = {
-            if let attention {
-                return attention == .blocked ? palette.blocked.opacity(0.50) : palette.working.opacity(0.45)
-            }
-            return isSelected ? palette.hairlineStrong : Color.clear
-        }()
-
-        return HStack(spacing: 8) {
-            Button {
-                onSelectSpace(space)
-            } label: {
-                HStack(spacing: 10) {
-                    VStack(spacing: 3) {
-                        ZStack {
-                            if let attention {
-                                Circle()
-                                    .stroke(
-                                        attention == .blocked ? palette.blocked.opacity(0.55) : palette.working.opacity(0.55),
-                                        lineWidth: 1.5
-                                    )
-                                    .frame(width: 13, height: 13)
-                            }
-                            Circle()
-                                .fill(attention == .doneUnread ? palette.working : palette.color(for: space.status))
-                                .frame(width: 8, height: 8)
-                        }
-                        if isVoiceTarget {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(palette.voiceActive)
-                        }
-                    }
-                    .frame(width: 14)
-
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 5) {
-                            Text(space.label)
-                                .font(.system(size: 14, weight: isSelected || attention != nil ? .semibold : .medium))
-                                .foregroundStyle(palette.inkPrimary)
-                                .lineLimit(1)
-                            if space.isPrivateLocal {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(palette.inkTertiary)
-                            }
-                        }
-
-                        let meta = SessionMetadataFormatter.format(
-                            space: space,
-                            pane: space.primaryPane,
-                            isLocked: false
-                        )
-                        if meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false) {
-                            HStack(spacing: 6) {
-                                if let headline = meta.primaryModelHeadline {
-                                    Text(headline)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(palette.inkTertiary)
-                                        .lineLimit(1)
-                                }
-
-                                if let ctxCompact = meta.contextCompactLabel {
-                                    Text(ctxCompact)
-                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                                        .foregroundStyle(contextColor(for: meta.contextSeverity))
-                                }
-
-                                if let cleanBranch, !cleanBranch.isEmpty {
-                                    HStack(spacing: 2.5) {
-                                        Image(systemName: "arrow.triangle.branch")
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                        Text(cleanBranch)
-                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                            .lineLimit(1)
-                                    }
-                                    .foregroundStyle(palette.inkSecondary)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(palette.surfaceMuted, in: Capsule())
-                                }
-                            }
-                        }
-
-                        if let cleanLastLine, !cleanLastLine.isEmpty {
-                            Text(cleanLastLine)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.inkSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if attention == .doneUnread && space.openDecisionCount == 0 {
-                        Text("Done")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .background(palette.working, in: Capsule())
-                    }
-
-                    if space.openDecisionCount > 0 {
-                        Text("\(space.openDecisionCount)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(palette.accent, in: Capsule())
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isReorderingSpaces && totalCount > 1 {
-                HStack(spacing: 4) {
-                    Button {
-                        DeskHaptics.light()
-                        Task { await store.moveSpace(space, delta: -1) }
-                    } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(index > 0 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
-                            .frame(width: 28, height: 28)
-                            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(index == 0)
-                    .accessibilityLabel("Move \(space.label) up")
-
-                    Button {
-                        DeskHaptics.light()
-                        Task { await store.moveSpace(space, delta: 1) }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(index < totalCount - 1 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
-                            .frame(width: 28, height: 28)
-                            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(index >= totalCount - 1)
-                    .accessibilityLabel("Move \(space.label) down")
-
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.inkTertiary)
-                        .frame(width: 26, height: 28)
-                        .contentShape(Rectangle())
-                        .draggable(space.workspaceId)
-                        .accessibilityLabel("Drag to reorder \(space.label)")
-                }
-            } else if hasLifecycleActions {
-                Menu {
-                    if totalCount > 1 {
-                        if index > 0 {
-                            Button {
-                                DeskHaptics.light()
-                                Task { await store.moveSpace(space, delta: -1) }
-                            } label: {
-                                Label("Move Up", systemImage: "arrow.up")
-                            }
-                        }
-                        if index < totalCount - 1 {
-                            Button {
-                                DeskHaptics.light()
-                                Task { await store.moveSpace(space, delta: 1) }
-                            } label: {
-                                Label("Move Down", systemImage: "arrow.down")
-                            }
-                        }
-                        Divider()
-                    }
-                    if space.canRollOver {
-                        Button {
-                            onRollover(space)
-                        } label: {
-                            Label("Roll Over Lead", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(store.isRollingOver)
-                    }
-                    if !space.isProtectedSystemSpace {
-                        Button {
-                            onDismiss()
-                            onRenameSpace(space)
-                        } label: {
-                            Label("Rename Space", systemImage: "pencil")
-                        }
-                        Button(role: .destructive) {
-                            onDismiss()
-                            onCloseSpace(space)
-                        } label: {
-                            Label("Close Space", systemImage: "xmark.circle")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.inkTertiary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Actions for \(space.label)")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(
-            isSelected ? palette.surfaceElevated : Color.clear,
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(rowBorderColor, lineWidth: attention != nil ? 1.2 : 1)
-        )
-        .overlay(alignment: .top) {
-            if isReorderingSpaces && isDropTarget {
-                Capsule()
-                    .fill(palette.accent)
-                    .frame(height: 2.5)
-                    .padding(.horizontal, 8)
-                    .offset(y: -1.5)
-            }
-        }
-        .dropDestination(for: String.self) { items, _ in
-            dropTargetWorkspaceId = nil
-            guard isReorderingSpaces,
-                  let sourceWorkspaceId = items.first,
-                  sourceWorkspaceId != space.workspaceId
-            else {
-                return false
-            }
-            DeskHaptics.light()
-            Task {
-                await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
-            }
-            return true
-        } isTargeted: { targeted in
-            if targeted && isReorderingSpaces {
-                dropTargetWorkspaceId = space.workspaceId
-            } else if dropTargetWorkspaceId == space.workspaceId {
-                dropTargetWorkspaceId = nil
-            }
         }
     }
 
@@ -802,6 +571,293 @@ struct NavigationShelfView: View {
             return store.isConnected ? label : "\(label) (Reconnecting)"
         }
         return store.isConnected ? "Tailscale Connected" : "Reconnecting..."
+    }
+}
+
+/// One shelf Space row. Reads its own `SpaceChromeSummary` only, so it re-runs when that Space's
+/// chrome-facing fields change, never on feed-only updates. Actions resolve the live `Space` at tap
+/// time. Equatable on its plain inputs so a parent re-run with the same inputs skips the row.
+private struct NavigationShelfSpaceRow: View, Equatable {
+    let store: DeskStore
+    let space: SpaceChromeSummary
+    let index: Int
+    let totalCount: Int
+    let isSelected: Bool
+    let isReorderingSpaces: Bool
+    let isDropTarget: Bool
+    let setDropTarget: (_ workspaceId: String, _ targeted: Bool) -> Void
+    let onDismiss: () -> Void
+    let onSelectSpace: (Space) -> Void
+    let onRenameSpace: (Space) -> Void
+    let onCloseSpace: (Space) -> Void
+    let onRollover: (Space) -> Void
+    @Environment(\.deskPalette) private var palette
+
+    nonisolated static func == (lhs: NavigationShelfSpaceRow, rhs: NavigationShelfSpaceRow) -> Bool {
+        lhs.space === rhs.space
+            && lhs.index == rhs.index
+            && lhs.totalCount == rhs.totalCount
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isReorderingSpaces == rhs.isReorderingSpaces
+            && lhs.isDropTarget == rhs.isDropTarget
+    }
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("NavigationShelfSpaceRow")
+        let isVoiceTarget = store.voice.isOpen && store.voice.targetSpaceKey == space.spaceKey
+        let hasLifecycleActions = space.canRollOver || !space.isProtectedSystemSpace || totalCount > 1
+        let attention = space.attention
+        let showPreview = store.showSpacePreviewAndBranch
+        let cleanBranch = showPreview ? space.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let cleanLastLine = showPreview ? space.lastLine?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let rowBorderColor: Color = {
+            if let attention {
+                return attention == .blocked ? palette.blocked.opacity(0.50) : palette.working.opacity(0.45)
+            }
+            return isSelected ? palette.hairlineStrong : Color.clear
+        }()
+
+        return HStack(spacing: 8) {
+            Button {
+                withLiveSpace(onSelectSpace)
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(spacing: 3) {
+                        ZStack {
+                            if let attention {
+                                Circle()
+                                    .stroke(
+                                        attention == .blocked ? palette.blocked.opacity(0.55) : palette.working.opacity(0.55),
+                                        lineWidth: 1.5
+                                    )
+                                    .frame(width: 13, height: 13)
+                            }
+                            Circle()
+                                .fill(attention == .doneUnread ? palette.working : palette.color(for: space.status))
+                                .frame(width: 8, height: 8)
+                        }
+                        if isVoiceTarget {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(palette.voiceActive)
+                        }
+                    }
+                    .frame(width: 14)
+
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 5) {
+                            Text(space.label)
+                                .font(.system(size: 14, weight: isSelected || attention != nil ? .semibold : .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                                .lineLimit(1)
+                            if space.isPrivateLocal {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(palette.inkTertiary)
+                            }
+                        }
+
+                        let meta = space.primaryPaneMetadata
+                        if meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false) {
+                            HStack(spacing: 6) {
+                                if let headline = meta.primaryModelHeadline {
+                                    Text(headline)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(palette.inkTertiary)
+                                        .lineLimit(1)
+                                }
+
+                                if let ctxCompact = meta.contextCompactLabel {
+                                    Text(ctxCompact)
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                                        .foregroundStyle(contextColor(for: meta.contextSeverity))
+                                }
+
+                                if let cleanBranch, !cleanBranch.isEmpty {
+                                    HStack(spacing: 2.5) {
+                                        Image(systemName: "arrow.triangle.branch")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                        Text(cleanBranch)
+                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(palette.inkSecondary)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1.5)
+                                    .background(palette.surfaceMuted, in: Capsule())
+                                }
+                            }
+                        }
+
+                        if let cleanLastLine, !cleanLastLine.isEmpty {
+                            Text(cleanLastLine)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if attention == .doneUnread && space.openDecisionCount == 0 {
+                        Text("Done")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(palette.working, in: Capsule())
+                    }
+
+                    if space.openDecisionCount > 0 {
+                        Text("\(space.openDecisionCount)")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.accent, in: Capsule())
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isReorderingSpaces && totalCount > 1 {
+                HStack(spacing: 4) {
+                    Button {
+                        DeskHaptics.light()
+                        moveSpace(delta: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(index > 0 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
+                            .frame(width: 28, height: 28)
+                            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(index == 0)
+                    .accessibilityLabel("Move \(space.label) up")
+
+                    Button {
+                        DeskHaptics.light()
+                        moveSpace(delta: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(index < totalCount - 1 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
+                            .frame(width: 28, height: 28)
+                            .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(index >= totalCount - 1)
+                    .accessibilityLabel("Move \(space.label) down")
+
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.inkTertiary)
+                        .frame(width: 26, height: 28)
+                        .contentShape(Rectangle())
+                        .draggable(space.workspaceId)
+                        .accessibilityLabel("Drag to reorder \(space.label)")
+                }
+            } else if hasLifecycleActions {
+                Menu {
+                    if totalCount > 1 {
+                        if index > 0 {
+                            Button {
+                                DeskHaptics.light()
+                                moveSpace(delta: -1)
+                            } label: {
+                                Label("Move Up", systemImage: "arrow.up")
+                            }
+                        }
+                        if index < totalCount - 1 {
+                            Button {
+                                DeskHaptics.light()
+                                moveSpace(delta: 1)
+                            } label: {
+                                Label("Move Down", systemImage: "arrow.down")
+                            }
+                        }
+                        Divider()
+                    }
+                    if space.canRollOver {
+                        Button {
+                            withLiveSpace(onRollover)
+                        } label: {
+                            Label("Roll Over Lead", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(store.isRollingOver)
+                    }
+                    if !space.isProtectedSystemSpace {
+                        Button {
+                            onDismiss()
+                            withLiveSpace(onRenameSpace)
+                        } label: {
+                            Label("Rename Space", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            onDismiss()
+                            withLiveSpace(onCloseSpace)
+                        } label: {
+                            Label("Close Space", systemImage: "xmark.circle")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.inkTertiary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Actions for \(space.label)")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(
+            isSelected ? palette.surfaceElevated : Color.clear,
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(rowBorderColor, lineWidth: attention != nil ? 1.2 : 1)
+        )
+        .overlay(alignment: .top) {
+            if isReorderingSpaces && isDropTarget {
+                Capsule()
+                    .fill(palette.accent)
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 8)
+                    .offset(y: -1.5)
+            }
+        }
+        .dropDestination(for: String.self) { items, _ in
+            setDropTarget(space.workspaceId, false)
+            guard isReorderingSpaces,
+                  let sourceWorkspaceId = items.first,
+                  sourceWorkspaceId != space.workspaceId
+            else {
+                return false
+            }
+            DeskHaptics.light()
+            Task {
+                await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
+            }
+            return true
+        } isTargeted: { targeted in
+            setDropTarget(space.workspaceId, targeted && isReorderingSpaces)
+        }
+    }
+
+    private func withLiveSpace(_ action: (Space) -> Void) {
+        guard let live = store.liveSpace(forKey: space.spaceKey) else { return }
+        action(live)
+    }
+
+    private func moveSpace(delta: Int) {
+        guard let live = store.liveSpace(forKey: space.spaceKey) else { return }
+        Task { await store.moveSpace(live, delta: delta) }
     }
 
     private func contextColor(for severity: ContextSeverity) -> Color {
