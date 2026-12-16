@@ -121,25 +121,6 @@ struct StreamingMarkdownDocumentTests {
         return out
     }
 
-    /// Prefixes with pseudo-random chunk sizes from a fixed seed.
-    static func randomPrefixes(of text: String, seed: UInt64, maxChunk: Int) -> [String] {
-        var state = seed
-        func next() -> Int {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return Int(truncatingIfNeeded: (state >> 33) % UInt64(maxChunk)) + 1
-        }
-        let scalars = Array(text.unicodeScalars)
-        var out: [String] = []
-        var end = 0
-        while end < scalars.count {
-            end = min(scalars.count, end + next())
-            var view = String.UnicodeScalarView()
-            view.append(contentsOf: scalars[0..<end])
-            out.append(String(view))
-        }
-        return out
-    }
-
     /// The line split `MarkdownBlockParser.parse` used before JND-113.
     static func legacyLines(_ text: String) -> [String] {
         text
@@ -182,37 +163,66 @@ struct StreamingMarkdownDocumentTests {
 
     // MARK: - Incremental equals full parse
 
+    /// Every scalar-length prefix of a document with its full parse, computed once and shared by the
+    /// chunking tests (keeps the suite light so it does not slow timing-sensitive suites running
+    /// beside it).
+    struct PrefixOracle: Sendable {
+        let prefixes: [String]
+        let expected: [[MarkdownBlock]]
+
+        init(_ text: String) {
+            var prefixes: [String] = []
+            var view = String.UnicodeScalarView()
+            for scalar in text.unicodeScalars {
+                view.append(scalar)
+                prefixes.append(String(view))
+            }
+            self.prefixes = prefixes
+            expected = prefixes.map(MarkdownBlockParser.parse)
+        }
+
+        /// Streams prefixes ending at the given scalar counts and checks every update.
+        func check(ends: [Int], label: String) -> Bool {
+            var document = StreamingMarkdownDocument()
+            for end in ends {
+                document.update(to: prefixes[end - 1])
+                if document.blocks != expected[end - 1] {
+                    Issue.record("\(label) differs at \(end) scalars")
+                    return false
+                }
+            }
+            return document.text == prefixes.last
+        }
+    }
+
+    static let oracles: [PrefixOracle] = documents.map(PrefixOracle.init)
+
     @Test("Every chunking at many chunk sizes gives exactly the full parse after every update")
     func incrementalEqualsFullParseForEveryChunking() {
         let sizes = [1, 2, 3, 4, 5, 7, 8, 11, 13, 16, 17, 31, 64, 97, 180, 256, 1_000]
-        for (docIndex, text) in Self.documents.enumerated() {
+        for (docIndex, oracle) in Self.oracles.enumerated() {
+            let count = oracle.prefixes.count
             for size in sizes {
-                var document = StreamingMarkdownDocument()
-                for prefix in Self.scalarPrefixes(of: text, size: size) {
-                    document.update(to: prefix)
-                    let expected = MarkdownBlockParser.parse(prefix)
-                    if document.blocks != expected {
-                        Issue.record("doc \(docIndex) chunk \(size) differs at \(prefix.utf8.count) bytes")
-                        return
-                    }
-                }
-                #expect(document.text == text)
+                let ends = Array(stride(from: size, to: count, by: size)) + [count]
+                #expect(oracle.check(ends: ends, label: "doc \(docIndex) chunk \(size)"))
             }
         }
     }
 
     @Test("Random chunkings give exactly the full parse after every update")
     func incrementalEqualsFullParseForRandomChunkings() {
-        for (docIndex, text) in Self.documents.enumerated() {
+        for (docIndex, oracle) in Self.oracles.enumerated() {
+            let count = oracle.prefixes.count
             for seed in UInt64(1)...UInt64(12) {
-                var document = StreamingMarkdownDocument()
-                for prefix in Self.randomPrefixes(of: text, seed: seed, maxChunk: 40) {
-                    document.update(to: prefix)
-                    if document.blocks != MarkdownBlockParser.parse(prefix) {
-                        Issue.record("doc \(docIndex) seed \(seed) differs at \(prefix.utf8.count) bytes")
-                        return
-                    }
+                var state = seed
+                var ends: [Int] = []
+                var end = 0
+                while end < count {
+                    state = state &* 6364136223846793005 &+ 1442695040888963407
+                    end = min(count, end + Int(truncatingIfNeeded: (state >> 33) % 40) + 1)
+                    ends.append(end)
                 }
+                #expect(oracle.check(ends: ends, label: "doc \(docIndex) seed \(seed)"))
             }
         }
     }
