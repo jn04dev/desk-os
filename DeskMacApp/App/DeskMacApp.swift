@@ -84,6 +84,7 @@ private struct DeskMacCommands: Commands {
     @Bindable var updater: MacUpdateManager
 
     var body: some Commands {
+        let _ = DeskBodyRunCounter.tick("DeskMacCommands")
         CommandGroup(replacing: .newItem) {}
 
         CommandGroup(after: .appInfo) {
@@ -113,7 +114,7 @@ private struct DeskMacCommands: Commands {
                 router.jumpToNextWaitingSpace(store: store)
             }
             .keyboardShortcut("u", modifiers: [.command, .shift])
-            .disabled(!store.isPaired || store.waitingSpaces.isEmpty)
+            .disabled(!store.isPaired || store.chrome.waitingSpaces.isEmpty)
 
             Button("New Space...") {
                 router.showCreateSpace = true
@@ -143,15 +144,17 @@ private struct DeskMacCommands: Commands {
 
             Divider()
 
+            // Stored, already sorted order: no re-sort of the Spaces per menu entry.
+            let spaces = store.chrome.sortedSpaces
             ForEach(0..<9, id: \.self) { idx in
-                let label = idx < store.sortedSpaces.count
-                    ? store.sortedSpaces[idx].label
+                let label = idx < spaces.count
+                    ? spaces[idx].label
                     : "Space \(idx + 1)"
                 Button(label) {
                     router.selectSpaceByIndex(idx, store: store)
                 }
                 .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
-                .disabled(!store.isPaired || idx >= store.sortedSpaces.count)
+                .disabled(!store.isPaired || idx >= spaces.count)
             }
         }
 
@@ -186,7 +189,7 @@ private struct DeskMacCommands: Commands {
                 router.toggleVoice(store: store)
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!store.isPaired || (!store.voice.isOpen && store.currentSpace?.isPrivateLocal == true))
+            .disabled(!store.isPaired || (!store.voice.isOpen && store.chrome.currentSpace?.isPrivateLocal == true))
 
             Button(store.voice.isMuted ? "Unmute Live Voice" : "Mute Live Voice") {
                 store.voice.toggleMute()

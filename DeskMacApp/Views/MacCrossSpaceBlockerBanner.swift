@@ -18,8 +18,10 @@ struct MacCrossSpaceBlockerBanner: View {
     @State private var customReply = ""
     @State private var isResponding = false
 
+    /// Stored chrome fact (recomputed once per snapshot, assigned only on change), not a per-read
+    /// `store.snapshot` scan: Space feed updates do not re-run this banner.
     private var summary: CrossSpaceBlockerSummary {
-        store.crossSpaceBlockers
+        store.chrome.crossSpaceBlockers
     }
 
     private var items: [CrossSpaceBlockerItem] {
@@ -40,6 +42,7 @@ struct MacCrossSpaceBlockerBanner: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacCrossSpaceBlockerBanner")
         if let item = activeItem {
             VStack(alignment: .leading, spacing: 8) {
                 headerRow(for: item)
