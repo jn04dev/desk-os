@@ -374,24 +374,38 @@ struct MacActiveVoiceBar: View {
     }
 }
 
-/// Isolated 20 Hz waveform subview so mic-level updates never re-evaluate MacActiveVoiceBar buttons or popovers.
+/// Isolated meter leaf so level updates never re-evaluate MacActiveVoiceBar buttons or popovers.
+/// The controller publishes at most 30 times a second; the bars are drawn in one `Canvas` with no
+/// per-bar views and no layout animation (JND-113 C2-04).
 private struct MacVoiceWaveformView: View {
     let voice: VoiceSessionController
     let barCount: Int
 
     @Environment(\.deskPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let barWidth: CGFloat = 2.5
+    private static let barSpacing: CGFloat = 2
+    private static let maxBarHeight: CGFloat = 18
+    private static let minBarHeight: CGFloat = 4
 
     var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            ForEach(Array(voice.waveformBars.suffix(barCount).enumerated()), id: \.offset) { _, bar in
-                Capsule()
-                    .fill(voice.isMuted ? palette.inkTertiary.opacity(0.45) : palette.voiceActive)
-                    .frame(width: 2.5, height: max(4, CGFloat(bar) * 18))
+        let _ = DeskBodyRunCounter.tick("MacVoiceWaveformView")
+        let bars = Array(voice.waveformBars.suffix(barCount))
+        let color = voice.isMuted ? palette.inkTertiary.opacity(0.45) : palette.voiceActive
+        let width = CGFloat(bars.count) * Self.barWidth + CGFloat(max(0, bars.count - 1)) * Self.barSpacing
+        Canvas { context, size in
+            for (index, bar) in bars.enumerated() {
+                let height = min(size.height, max(Self.minBarHeight, CGFloat(bar) * Self.maxBarHeight))
+                let rect = CGRect(
+                    x: CGFloat(index) * (Self.barWidth + Self.barSpacing),
+                    y: (size.height - height) / 2,
+                    width: Self.barWidth,
+                    height: height
+                )
+                context.fill(Capsule().path(in: rect), with: .color(color))
             }
         }
-        .frame(height: 18)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: voice.waveformBars)
+        .frame(width: width, height: Self.maxBarHeight)
     }
 }
 

@@ -548,32 +548,40 @@ struct VoiceDockView: View {
     }
 }
 
-/// Isolated 20 Hz waveform subview so rapid mic-level ticks never re-evaluate sibling Voice controls or Feed's composer.
+/// Isolated meter leaf so level ticks never re-evaluate sibling Voice controls or Feed's composer.
+/// The controller publishes at most 30 times a second; the bars are drawn in one `Canvas` with no
+/// per-bar views and no layout animation (JND-113 C2-04).
 private struct CompactVoiceWaveformView: View {
     let voice: VoiceSessionController
     let accentColor: Color
     let compact: Bool
 
     @Environment(\.deskPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("CompactVoiceWaveformView")
         let bars = makeSymmetricBars(count: 5)
+        let muted = voice.isMuted
         let maxBarHeight: CGFloat = compact ? 18.0 : 22.0
         let barWidth: CGFloat = compact ? 2.5 : 3.0
-        return HStack(alignment: .center, spacing: compact ? 2.0 : 2.5) {
-            ForEach(Array(bars.enumerated()), id: \.offset) { idx, bar in
+        let spacing: CGFloat = compact ? 2.0 : 2.5
+        let color = muted ? palette.inkTertiary.opacity(0.55) : accentColor
+        Canvas { context, size in
+            let contentWidth = CGFloat(bars.count) * barWidth + CGFloat(max(0, bars.count - 1)) * spacing
+            let originX = (size.width - contentWidth) / 2
+            for (idx, bar) in bars.enumerated() {
                 let weight: CGFloat = idx == 2 ? 1.0 : (idx == 1 || idx == 3 ? 0.82 : 0.62)
-                let height = voice.isMuted
-                    ? 4.5
-                    : max(4.5, CGFloat(bar) * maxBarHeight * weight)
-                Capsule()
-                    .fill(voice.isMuted ? palette.inkTertiary.opacity(0.55) : accentColor)
-                    .frame(width: barWidth, height: height)
+                let height = min(size.height, muted ? 4.5 : max(4.5, CGFloat(bar) * maxBarHeight * weight))
+                let rect = CGRect(
+                    x: originX + CGFloat(idx) * (barWidth + spacing),
+                    y: (size.height - height) / 2,
+                    width: barWidth,
+                    height: height
+                )
+                context.fill(Capsule().path(in: rect), with: .color(color))
             }
         }
         .frame(width: compact ? 22 : 26, height: compact ? 20 : 24)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: voice.waveformBars)
     }
 
     private func makeSymmetricBars(count: Int) -> [Float] {

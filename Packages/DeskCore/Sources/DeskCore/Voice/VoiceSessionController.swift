@@ -47,19 +47,28 @@ public protocol AudioDuplexEngine: AnyObject, Sendable {
     func resumeIfNeeded(force: Bool)
     func enqueuePlayback(pcm16: Data, sampleRate: Int)
     func flushPlaybackForBargeIn()
+    /// The server left `speaking`: play any audio the jitter cushion is still holding now.
+    func markPlaybackStreamEnded()
+    /// Stops capture and playback. Must not block the caller on audio teardown; a `start` issued
+    /// right after must still work (engines order teardown before the next start on their queue).
     func stop()
     func currentDiagnostics() -> AudioDuplexDiagnostics
     func setDiagnosticsHandler(_ handler: (@Sendable (AudioDuplexDiagnostics) -> Void)?)
     func setPlayoutDrainedHandler(_ handler: (@Sendable () -> Void)?)
+    /// Called (off the main thread, never under the engine's own lock) each time audio the jitter
+    /// cushion was holding is handed to the player, so Echo Guard's tail can start from there.
+    func setPlaybackReleasedHandler(_ handler: (@Sendable () -> Void)?)
 }
 
 public extension AudioDuplexEngine {
     func setPlaybackVolume(_ volume: Double) {}
     func resumeIfNeeded() {}
     func resumeIfNeeded(force: Bool) { resumeIfNeeded() }
+    func markPlaybackStreamEnded() {}
     func currentDiagnostics() -> AudioDuplexDiagnostics { AudioDuplexDiagnostics() }
     func setDiagnosticsHandler(_ handler: (@Sendable (AudioDuplexDiagnostics) -> Void)?) {}
     func setPlayoutDrainedHandler(_ handler: (@Sendable () -> Void)?) {}
+    func setPlaybackReleasedHandler(_ handler: (@Sendable () -> Void)?) {}
 }
 
 /// Monotonic uptime clock in seconds (defaulting to `ProcessInfo.processInfo.systemUptime`),
@@ -99,41 +108,83 @@ public enum VoiceControllerError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+
+/// Live Voice session state for the UI (main actor).
+///
+/// Per-buffer audio work lives in `VoiceAudioPump` (JND-113 C2-01): the main actor sees server
+/// events in order and a coalesced sync at most 30 times a second. Observed properties are written
+/// only when their value changes; pump-owned diagnostics no view reads are computed reads of the
+/// pump and never notify observers (C2-10).
 @MainActor
 @Observable
 public final class VoiceSessionController {
-    public private(set) var isOpen: Bool = false
-    public private(set) var status: VoiceStatus = .off
+    public private(set) var isOpen: Bool = false {
+        didSet { refreshMicLiveness() }
+    }
+    public private(set) var status: VoiceStatus = .off {
+        didSet {
+            guard !isApplyingServerEvent else { return }
+            let next = status
+            pump?.updateLink { $0.status = next }
+        }
+    }
     public private(set) var mode: VoiceMode = .live
-    public private(set) var isMuted: Bool = false
+    public private(set) var isMuted: Bool = false {
+        didSet {
+            if !isApplyingServerEvent {
+                let next = isMuted
+                pump?.updateLink { $0.isMuted = next }
+            }
+            refreshMicLiveness()
+        }
+    }
     public private(set) var playbackVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
     public private(set) var speakReplies: Bool = true
     public var autoFollowSpace: Bool = false
     public var echoGuardEnabled: Bool = true {
         didSet {
+            if !isApplyingServerEvent {
+                let enabled = echoGuardEnabled
+                pump?.updateLink { $0.echoGuardEnabled = enabled }
+            }
             if !echoGuardEnabled {
                 echoGuardTailTask?.cancel()
                 echoGuardTailTask = nil
                 isEchoGuardActive = false
-                if dtxState.pauseReason == .echoGuard {
-                    resetDTXPauseState()
-                }
+                pump?.resetDTXPauseIfEchoGuard()
             } else if isOpen {
                 let guardActive = shouldApplyEchoGuard(nowUptime: monotonicClock())
                 isEchoGuardActive = guardActive
                 if guardActive {
-                    scheduleEchoGuardTailRefresh(generation: sessionGeneration)
+                    ensureEchoGuardTailWatcher()
                 }
             }
         }
     }
-    public var echoGuardTailInterval: TimeInterval = 0.45
+    public var echoGuardTailInterval: TimeInterval = 0.45 {
+        didSet {
+            let tail = echoGuardTailInterval
+            pump?.updateLink { $0.echoGuardTailInterval = tail }
+        }
+    }
 
-    public private(set) var activeSessionId: String?
+    public private(set) var activeSessionId: String? {
+        didSet {
+            guard !isApplyingServerEvent else { return }
+            let sid = activeSessionId
+            pump?.updateLink { $0.sessionId = sid }
+        }
+    }
     public private(set) var targetSpaceKey: String?
     public private(set) var targetLabel: String = "ATHENA"
     public private(set) var targetPaneId: String?
-    public private(set) var engineStatus: VoiceEngineStatus = .standby
+    public private(set) var engineStatus: VoiceEngineStatus = .standby {
+        didSet {
+            guard !isApplyingServerEvent else { return }
+            let kind = engineStatus.engine
+            pump?.updateLink { $0.engineKind = kind }
+        }
+    }
     public private(set) var detail: String = ""
     public private(set) var errorMessage: String?
     public private(set) var busyTakeoverPending: Bool = false
@@ -142,61 +193,83 @@ public final class VoiceSessionController {
 
     public private(set) var pendingConfirm: VoicePendingConfirm?
     public private(set) var transcriptLines: [VoiceLine] = []
-    public private(set) var waveformBars: [Float] = Array(repeating: 0.08, count: 24)
-    public private(set) var currentLevel: Float = 0
+    /// Meter bars, oldest first, published at most 30 times a second (`VoiceLevelMeter`).
+    public private(set) var waveformBars: [Float] = VoiceLevelMeter.idleBars
+    /// Latest published meter level. Not observed: no view reads it.
+    public var currentLevel: Float { pump?.currentLevel ?? 0 }
 
-    // Live microphone capture, playout & latency diagnostics
+    // Live microphone capture, playout & latency diagnostics (mirrored from the pump on sync).
     public private(set) var micFramesCaptured: Int = 0
     public private(set) var micFramesSent: Int = 0
-    public private(set) var serverSupportsVoiceDTX: Bool = false
-    public private(set) var isDTXPaused: Bool = false
-    public private(set) var dtxPauseReason: VoiceDTXReason?
-    public private(set) var dtxElidedFrames: Int = 0
-    public private(set) var dtxBytesSaved: Int = 0
-    public var voiceDTXEnabled: Bool = true
+    public private(set) var serverSupportsVoiceDTX: Bool = false {
+        didSet {
+            guard !isApplyingServerEvent else { return }
+            let supported = serverSupportsVoiceDTX
+            pump?.updateLink { $0.serverSupportsDTX = supported }
+        }
+    }
+    /// DTX state lives in the pump; these reads are live and not observed (no view reads them).
+    public var isDTXPaused: Bool { pump?.dtxSnapshot.isPaused ?? false }
+    public var dtxPauseReason: VoiceDTXReason? { pump?.dtxSnapshot.pauseReason }
+    public var dtxElidedFrames: Int { pump?.dtxSnapshot.elidedFrames ?? 0 }
+    public var dtxBytesSaved: Int { pump?.dtxSnapshot.bytesSaved ?? 0 }
+    public var voiceDTXEnabled: Bool = true {
+        didSet {
+            let enabled = voiceDTXEnabled
+            pump?.updateLink { $0.voiceDTXEnabled = enabled }
+        }
+    }
     public var dtxSilenceThreshold: Float = VoiceUplinkDTX.defaultSilenceThreshold {
-        didSet { dtxState.silenceThreshold = dtxSilenceThreshold }
+        didSet { pushDTXParameters() }
     }
     public var dtxSilenceHangoverInterval: TimeInterval = VoiceUplinkDTX.defaultSilenceHangoverInterval {
-        didSet { dtxState.silenceHangoverInterval = dtxSilenceHangoverInterval }
+        didSet { pushDTXParameters() }
     }
     public var dtxPreRollFrameCount: Int = VoiceUplinkDTX.defaultPreRollFrameCount {
-        didSet { dtxState.preRollFrameCount = dtxPreRollFrameCount }
+        didSet { pushDTXParameters() }
     }
-    public private(set) var lastMicFrameAt: Date?
-    public private(set) var lastPlaybackReceivedAt: Date?
+    /// Live pump reads, not observed (no view reads them).
+    public var lastMicFrameAt: Date? { pump?.lastMicFrameAt }
+    public var lastPlaybackReceivedAt: Date? { pump?.lastPlaybackReceivedAt }
     public private(set) var lastResponseLatencyMs: Int?
-    public private(set) var playoutDrainedSentCount: Int = 0
+    /// `playout_drained` acks the socket accepted this session. Live pump read, not observed.
+    public var playoutDrainedSentCount: Int { pump?.playoutDrainedSentCount ?? 0 }
     public private(set) var isEchoGuardActive: Bool = false
-    public private(set) var isAudioPaused: Bool = false
-    public private(set) var isAutoRecoveringMic: Bool = false
+    public private(set) var isAudioPaused: Bool = false {
+        didSet {
+            let paused = isAudioPaused
+            pump?.updateLink { $0.isAudioPaused = paused }
+            refreshMicLiveness()
+        }
+    }
+    public private(set) var isAutoRecoveringMic: Bool = false {
+        didSet { refreshMicLiveness() }
+    }
     public private(set) var autoMicRecoveryAttempts: Int = 0
     public var maxAutoMicRecoveries: Int = 2
-    public private(set) var lastSendError: String?
-    public private(set) var micSilenceWarning: String?
+    public private(set) var lastSendError: String? {
+        didSet { refreshMicLiveness() }
+    }
+    public private(set) var micSilenceWarning: String? {
+        didSet { refreshMicLiveness() }
+    }
     public private(set) var audioDiagnostics: AudioDuplexDiagnostics = AudioDuplexDiagnostics()
     public var deadMicWatchdogInterval: Duration = .seconds(3)
-    public var playoutDrainedDebounce: Duration = .milliseconds(250)
-
-    /// True when Live Voice is actively capturing and uploading recent microphone frames without error.
-    /// Uses monotonic uptime so NTP/wall-clock steps never distort liveness checks.
-    public var isMicLive: Bool {
-        guard isOpen, !isMuted, !isAudioPaused, !isAutoRecoveringMic, micSilenceWarning == nil, lastSendError == nil,
-              let lastUptime = lastMicFrameUptime
-        else {
-            return false
+    public var playoutDrainedDebounce: Duration = .milliseconds(250) {
+        didSet {
+            let debounce = playoutDrainedDebounce
+            pump?.updateLink { $0.playoutDrainedDebounce = debounce }
         }
-        let elapsed = monotonicClock() - lastUptime
-        return elapsed >= 0 && elapsed < 3.5
     }
 
-    private static let maxPendingAudioFrames = 12
-    private static let nonNativeBargeInRMSThreshold: Float = 0.55
-    private static let nonNativeBargeInConsecutiveFrames = 8
-    private static let explicitInterruptEchoGuardBypassInterval: TimeInterval = 1.5
-    private static let explicitInterruptPlaybackDropInterval: TimeInterval = 0.6
-    private static let userSpeechStartRMSThreshold: Float = 0.045
-    private static let userSpeechEndSilenceInterval: TimeInterval = 0.35
+    /// True when Live Voice is capturing and uploading recent microphone frames without error.
+    ///
+    /// Stored and written only when it flips (C2-03): on the first frame after a gap, when a blocking
+    /// state changes (mute, pause, recovery, warning, send error), and from a timer that turns it off
+    /// 3.5 s (monotonic) after the last frame. Views reading it no longer re-run per buffer.
+    public private(set) var isMicLive: Bool = false
+
+    private static let micLiveWindow: TimeInterval = 3.5
 
     private let api: DeskAPIClient
     private let wsFactory: DeskWebSocketFactory
@@ -204,51 +277,19 @@ public final class VoiceSessionController {
     private let monotonicClock: VoiceMonotonicClock
     public weak var remoteControlBridge: VoiceRemoteControlBridge?
 
-    private let decoder = JSONDecoder()
-    private var sessionGeneration: UInt64 = 0
-    private var wsTask: DeskWebSocketTaskProtocol?
-    private var receiveTask: Task<Void, Never>?
-    private var pingTask: Task<Void, Never>?
-    private var audioSendTask: Task<Void, Never>?
-    private var deadMicWatchdogTask: Task<Void, Never>?
-    private var echoGuardTailTask: Task<Void, Never>?
-    private var playoutDrainedTask: Task<Void, Never>?
-    private enum OutboundVoiceFrame {
-        case audio(data: Data, isEchoGuarded: Bool)
-        case controlText(String)
-
-        var isAudio: Bool {
-            if case .audio = self { return true }
-            return false
-        }
-
-        var isEchoGuardedAudio: Bool {
-            if case .audio(_, let guarded) = self { return guarded }
-            return false
-        }
-
-        var isControlText: Bool {
-            if case .controlText = self { return true }
-            return false
-        }
-    }
-
-    private var pendingOutboundFrames: [OutboundVoiceFrame] = []
-    private var dtxState = VoiceUplinkDTX()
-    private var audioSendWaiter: CheckedContinuation<Void, Never>?
-    private var lastMicFrameUptime: TimeInterval?
-    private var lastPlaybackReceivedUptime: TimeInterval?
-    private var listeningWatchdogBaselineUptime: TimeInterval?
-    private var sampleRateIn: Int = 16_000
-    private var lastBargeInSentUptime: TimeInterval?
-    private var consecutiveBargeInFrames: Int = 0
-    private var echoGuardBypassUntilUptime: TimeInterval?
-    private var playbackDropUntilUptime: TimeInterval?
-    private var userSpeechActive: Bool = false
-    private var lastUserSpeechUptime: TimeInterval?
-    private var speechEndUptime: TimeInterval?
-    private var awaitingFirstResponseAudio: Bool = false
-    private var hasUnackedPlaybackTurn: Bool = false
+    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    /// True while a forwarded server event is applied. The pump already applied that event's link
+    /// fields in wire order, so the mirrors must not push the main actor's (possibly older) copies back.
+    @ObservationIgnored private var isApplyingServerEvent = false
+    @ObservationIgnored private var wsTask: DeskWebSocketTaskProtocol?
+    @ObservationIgnored private var pump: VoiceAudioPump?
+    @ObservationIgnored private var pumpEventTask: Task<Void, Never>?
+    @ObservationIgnored private var pingTask: Task<Void, Never>?
+    @ObservationIgnored private var deadMicWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var echoGuardTailTask: Task<Void, Never>?
+    @ObservationIgnored private var micLivenessTask: Task<Void, Never>?
+    @ObservationIgnored private var listeningWatchdogBaselineUptime: TimeInterval?
+    @ObservationIgnored private var sampleRateIn: Int = 16_000
 
     public init(
         api: DeskAPIClient,
@@ -319,32 +360,14 @@ public final class VoiceSessionController {
         micFramesCaptured = 0
         micFramesSent = 0
         serverSupportsVoiceDTX = false
-        resetDTXAll()
-        lastMicFrameAt = nil
-        lastMicFrameUptime = nil
-        lastPlaybackReceivedAt = nil
-        lastPlaybackReceivedUptime = nil
         lastResponseLatencyMs = nil
-        playoutDrainedSentCount = 0
         isEchoGuardActive = false
-        consecutiveBargeInFrames = 0
-        echoGuardBypassUntilUptime = nil
-        playbackDropUntilUptime = nil
-        userSpeechActive = false
-        lastUserSpeechUptime = nil
-        speechEndUptime = nil
-        awaitingFirstResponseAudio = false
-        hasUnackedPlaybackTurn = false
         echoGuardTailTask?.cancel()
         echoGuardTailTask = nil
-        playoutDrainedTask?.cancel()
-        playoutDrainedTask = nil
-        lastBargeInSentUptime = nil
         listeningWatchdogBaselineUptime = nil
         lastSendError = nil
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
-        pendingOutboundFrames.removeAll()
         syncNowPlaying()
 
         var openedWS: DeskWebSocketTaskProtocol?
@@ -419,12 +442,15 @@ public final class VoiceSessionController {
             let ws = wsFactory.makeTask(with: wsRequest)
             openedWS = ws
             wsTask = ws
+            let sessionPump = makePump(ws: ws)
+            pump = sessionPump
+            startPumpEventLoop(sessionPump, generation: myGen)
             ws.resume()
 
             if isDirectLocalAudio {
                 // `agy` already hears and speaks through this Mac: keep only the control and status socket.
                 startPingLoop(ws: ws, generation: myGen)
-                startReceiveLoop(ws: ws, generation: myGen)
+                sessionPump.startReceiveLoop()
                 syncNowPlaying()
                 return
             }
@@ -434,56 +460,28 @@ public final class VoiceSessionController {
             audioEngine.setDiagnosticsHandler { [weak self] diag in
                 Task { @MainActor [weak self] in
                     guard let self, self.isOpen, self.sessionGeneration == myGen else { return }
-                    self.audioDiagnostics = diag
+                    if self.audioDiagnostics != diag {
+                        self.audioDiagnostics = diag
+                    }
                 }
             }
-            audioEngine.setPlayoutDrainedHandler { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.handlePlayoutDrained(generation: myGen)
-                }
+            audioEngine.setPlayoutDrainedHandler { [weak sessionPump] in
+                sessionPump?.handlePlayoutDrained()
+            }
+            audioEngine.setPlaybackReleasedHandler { [weak sessionPump] in
+                sessionPump?.handlePlaybackReleased()
             }
 
-            // Start native duplex audio capture & playback
+            // Start native duplex audio capture & playback. Microphone buffers go from the engine's
+            // tap thread straight into the pump: no main-actor hop per buffer.
             try await audioEngine.start(
                 inputSampleRate: sampleRateIn,
-                onMicPCM16: { [weak self] pcmData, rms in
-                    Task { @MainActor [weak self] in
-                        self?.handleCapturedMicFrame(pcm16: pcmData, rms: rms, generation: myGen)
-                    }
+                onMicPCM16: { [weak sessionPump] pcmData, rms in
+                    sessionPump?.ingestMicFrame(pcm16: pcmData, rms: rms)
                 },
                 onInterruptionChanged: { [weak self] interrupted in
                     Task { @MainActor [weak self] in
-                        guard let self, self.isOpen, self.sessionGeneration == myGen else { return }
-                        self.audioDiagnostics = self.audioEngine.currentDiagnostics()
-                        if interrupted {
-                            self.isAudioPaused = true
-                            self.isAutoRecoveringMic = false
-                            self.deadMicWatchdogTask?.cancel()
-                            self.deadMicWatchdogTask = nil
-                            self.echoGuardTailTask?.cancel()
-                            self.echoGuardTailTask = nil
-                            self.isEchoGuardActive = false
-                            self.resetDTXPauseState()
-                            let diagErr = self.audioDiagnostics.lastAudioError
-                            let msg = (diagErr?.isEmpty == false)
-                                ? "Mic paused: \(diagErr!)"
-                                : "Audio paused (interrupted - tap Resume)"
-                            self.micSilenceWarning = msg
-                            self.detail = msg
-                            self.syncNowPlaying()
-                        } else {
-                            self.isAudioPaused = false
-                            self.audioEngine.setMuted(self.isMuted)
-                            self.micSilenceWarning = nil
-                            if !self.isMuted && self.status != .idleReset {
-                                if !self.isAutoRecoveringMic {
-                                    self.detail = "Listening"
-                                }
-                                self.listeningWatchdogBaselineUptime = self.monotonicClock()
-                                self.armDeadMicWatchdogIfNeeded(generation: myGen)
-                            }
-                            self.syncNowPlaying()
-                        }
+                        self?.handleAudioInterruption(interrupted, generation: myGen)
                     }
                 }
             )
@@ -494,15 +492,16 @@ public final class VoiceSessionController {
                 if !isOpen {
                     audioEngine.setDiagnosticsHandler(nil)
                     audioEngine.setPlayoutDrainedHandler(nil)
+                    audioEngine.setPlaybackReleasedHandler(nil)
                     audioEngine.stop()
                 }
                 return
             }
 
             audioDiagnostics = audioEngine.currentDiagnostics()
-            startAudioSendLoop(ws: ws, generation: myGen)
+            sessionPump.startSendLoop()
             startPingLoop(ws: ws, generation: myGen)
-            startReceiveLoop(ws: ws, generation: myGen)
+            sessionPump.startReceiveLoop()
             syncNowPlaying()
         } catch {
             openedWS?.close(code: 1000, reason: "start failed")
@@ -533,7 +532,7 @@ public final class VoiceSessionController {
             deadMicWatchdogTask = nil
             echoGuardTailTask?.cancel()
             echoGuardTailTask = nil
-            consecutiveBargeInFrames = 0
+            pump?.resetBargeInCounter()
             isEchoGuardActive = false
             resetDTXPauseState()
             isAutoRecoveringMic = false
@@ -549,22 +548,15 @@ public final class VoiceSessionController {
     public func triggerBargeIn() {
         guard isOpen else { return }
         let nowUptime = monotonicClock()
-        audioEngine.flushPlaybackForBargeIn()
-        lastPlaybackReceivedAt = nil
-        lastPlaybackReceivedUptime = nil
-        consecutiveBargeInFrames = 0
+        if let pump {
+            // Flushes the engine under the pump's lock, so no in-flight frame slips past the interrupt.
+            pump.applyExplicitInterrupt(nowUptime: nowUptime)
+        } else {
+            audioEngine.flushPlaybackForBargeIn()
+        }
         echoGuardTailTask?.cancel()
         echoGuardTailTask = nil
-        playoutDrainedTask?.cancel()
-        playoutDrainedTask = nil
-        hasUnackedPlaybackTurn = false
-        awaitingFirstResponseAudio = false
-        speechEndUptime = nil
         isEchoGuardActive = false
-        resetDTXPauseState()
-        echoGuardBypassUntilUptime = nowUptime + Self.explicitInterruptEchoGuardBypassInterval
-        playbackDropUntilUptime = nowUptime + Self.explicitInterruptPlaybackDropInterval
-        pendingOutboundFrames.removeAll { $0.isEchoGuardedAudio || $0.isControlText }
         sendCommand(.bargeIn)
         if status == .speaking {
             status = .listening
@@ -648,16 +640,18 @@ public final class VoiceSessionController {
 
     public func hangUp() {
         sessionGeneration &+= 1
-        receiveTask?.cancel()
-        receiveTask = nil
+        pump?.close()
+        pump = nil
+        pumpEventTask?.cancel()
+        pumpEventTask = nil
         pingTask?.cancel()
         pingTask = nil
         deadMicWatchdogTask?.cancel()
         deadMicWatchdogTask = nil
-        audioSendTask?.cancel()
-        audioSendTask = nil
-        pendingOutboundFrames.removeAll()
-        wakeAudioSender()
+        echoGuardTailTask?.cancel()
+        echoGuardTailTask = nil
+        micLivenessTask?.cancel()
+        micLivenessTask = nil
 
         wsTask?.close(code: 1000, reason: "user hangup")
         wsTask = nil
@@ -665,6 +659,8 @@ public final class VoiceSessionController {
 
         audioEngine.setDiagnosticsHandler(nil)
         audioEngine.setPlayoutDrainedHandler(nil)
+        audioEngine.setPlaybackReleasedHandler(nil)
+        // Returns at once: the engine tears its graph down on its own audio queue (C2-07).
         audioEngine.stop()
         isOpen = false
         activeSessionId = nil
@@ -677,70 +673,111 @@ public final class VoiceSessionController {
         micFramesCaptured = 0
         micFramesSent = 0
         serverSupportsVoiceDTX = false
-        resetDTXAll()
-        lastMicFrameAt = nil
-        lastMicFrameUptime = nil
-        lastPlaybackReceivedAt = nil
-        lastPlaybackReceivedUptime = nil
         lastResponseLatencyMs = nil
-        playoutDrainedSentCount = 0
         isEchoGuardActive = false
-        consecutiveBargeInFrames = 0
-        echoGuardBypassUntilUptime = nil
-        playbackDropUntilUptime = nil
-        userSpeechActive = false
-        lastUserSpeechUptime = nil
-        speechEndUptime = nil
-        awaitingFirstResponseAudio = false
-        hasUnackedPlaybackTurn = false
-        echoGuardTailTask?.cancel()
-        echoGuardTailTask = nil
-        playoutDrainedTask?.cancel()
-        playoutDrainedTask = nil
-        lastBargeInSentUptime = nil
         listeningWatchdogBaselineUptime = nil
         lastSendError = nil
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
         pendingConfirm = nil
-        currentLevel = 0
-        waveformBars = Array(repeating: 0.08, count: 24)
+        if waveformBars != VoiceLevelMeter.idleBars {
+            waveformBars = VoiceLevelMeter.idleBars
+        }
         syncNowPlaying()
     }
 
-    // MARK: - Audio & WebSocket Loops
+    // MARK: - Pump
 
-    private func shouldApplyEchoGuard(nowUptime: TimeInterval) -> Bool {
-        guard echoGuardEnabled, engineStatus.engine == .nativeCli else {
-            return false
-        }
-        if let bypassUntil = echoGuardBypassUntilUptime, nowUptime < bypassUntil {
-            return false
-        }
-        if status == .speaking {
-            return true
-        }
-        if let lastPlayback = lastPlaybackReceivedUptime,
-           (nowUptime - lastPlayback) < echoGuardTailInterval
-        {
-            return true
-        }
-        return false
+    private func makePump(ws: DeskWebSocketTaskProtocol) -> VoiceAudioPump {
+        var dtx = VoiceUplinkDTX()
+        dtx.silenceThreshold = dtxSilenceThreshold
+        dtx.silenceHangoverInterval = dtxSilenceHangoverInterval
+        dtx.preRollFrameCount = dtxPreRollFrameCount
+        let link = VoiceAudioPump.Link(
+            status: status,
+            engineKind: engineStatus.engine,
+            isMuted: isMuted,
+            isAudioPaused: isAudioPaused,
+            echoGuardEnabled: echoGuardEnabled,
+            echoGuardTailInterval: echoGuardTailInterval,
+            serverSupportsDTX: serverSupportsVoiceDTX,
+            voiceDTXEnabled: voiceDTXEnabled,
+            sessionId: activeSessionId,
+            playoutDrainedDebounce: playoutDrainedDebounce
+        )
+        return VoiceAudioPump(
+            ws: ws,
+            engine: audioEngine,
+            link: link,
+            dtx: dtx,
+            sampleRate: sampleRateIn,
+            clock: monotonicClock
+        )
     }
 
-    private func handleCapturedMicFrame(pcm16: Data, rms: Float, generation myGen: UInt64) {
-        guard sessionGeneration == myGen, isOpen, !isMuted, wsTask != nil else { return }
-        guard !pcm16.isEmpty else { return }
-        guard status != .idleReset && status != .off && status != .error else { return }
+    private func startPumpEventLoop(_ sessionPump: VoiceAudioPump, generation myGen: UInt64) {
+        pumpEventTask?.cancel()
+        let events = sessionPump.events
+        pumpEventTask = Task { [weak self] in
+            for await event in events {
+                guard !Task.isCancelled, let self else { return }
+                guard self.pump === sessionPump, self.isOpen, self.sessionGeneration == myGen else { return }
+                switch event {
+                case .server(let serverEvent):
+                    self.applyServerEvent(serverEvent)
+                case .socketClosed(let message):
+                    self.handleSocketClosed(message: message)
+                case .sync:
+                    self.applyPumpSync()
+                }
+            }
+        }
+    }
 
-        let now = Date()
-        let nowUptime = monotonicClock()
-        micFramesCaptured += 1
-        lastMicFrameAt = now
-        lastMicFrameUptime = nowUptime
+    /// Mirrors pump state into observed properties, writing only what changed.
+    private func applyPumpSync() {
+        guard let pump, isOpen else { return }
+        let telemetry = pump.beginUISync(nowUptime: monotonicClock())
+
+        let framesArrived = telemetry.micFramesCaptured > micFramesCaptured
+        if micFramesCaptured != telemetry.micFramesCaptured {
+            micFramesCaptured = telemetry.micFramesCaptured
+        }
+        if micFramesSent != telemetry.micFramesSent {
+            micFramesSent = telemetry.micFramesSent
+        }
+        if lastResponseLatencyMs != telemetry.lastResponseLatencyMs {
+            lastResponseLatencyMs = telemetry.lastResponseLatencyMs
+        }
+        if waveformBars != telemetry.waveformBars {
+            waveformBars = telemetry.waveformBars
+        }
+        if isEchoGuardActive != telemetry.echoGuardActive {
+            isEchoGuardActive = telemetry.echoGuardActive
+        }
+        if telemetry.echoGuardActive {
+            ensureEchoGuardTailWatcher()
+        }
+        if framesArrived {
+            handleMicFramesArrived()
+        }
+        if lastSendError != telemetry.lastSendError {
+            let hadError = lastSendError != nil
+            lastSendError = telemetry.lastSendError
+            if let err = telemetry.lastSendError {
+                detail = "Mic upload failed: \(err)"
+            } else if hadError, detail.hasPrefix("Mic upload failed:"), micSilenceWarning == nil {
+                detail = status == .listening ? "Listening" : ""
+            }
+        }
+        refreshMicLiveness()
+    }
+
+    /// Microphone frames reached the pump since the last sync: clear paused / recovering / warning states.
+    private func handleMicFramesArrived() {
         if isAudioPaused {
             isAudioPaused = false
-            armDeadMicWatchdogIfNeeded(generation: myGen)
+            armDeadMicWatchdogIfNeeded(generation: sessionGeneration)
         }
         if isAutoRecoveringMic {
             isAutoRecoveringMic = false
@@ -754,236 +791,128 @@ public final class VoiceSessionController {
                 detail = "Listening"
             }
         }
-
-        let echoGuardActive = shouldApplyEchoGuard(nowUptime: nowUptime)
-        if isEchoGuardActive != echoGuardActive {
-            isEchoGuardActive = echoGuardActive
-        }
-
-        if !echoGuardActive {
-            pushWaveformLevel(rms)
-            if status == .listening || status == .ready {
-                if rms >= Self.userSpeechStartRMSThreshold {
-                    userSpeechActive = true
-                    lastUserSpeechUptime = nowUptime
-                    speechEndUptime = nil
-                    awaitingFirstResponseAudio = false
-                } else if userSpeechActive,
-                          let lastSpeech = lastUserSpeechUptime,
-                          (nowUptime - lastSpeech) >= Self.userSpeechEndSilenceInterval
-                {
-                    userSpeechActive = false
-                    speechEndUptime = lastSpeech
-                    awaitingFirstResponseAudio = true
-                }
-            }
-        }
-
-        // Barge-in handling:
-        // - For `native_cli`, NEVER auto-flush or send `.bargeIn` from raw mic RMS (prevents speaker echo / ambient
-        //   noise from wiping playback 1-2s into replies; use the Interrupt button or agy's native VAD).
-        // - For cloud/non-native engines, require sustained loud speech (>= 8 consecutive frames > 0.55, ~160ms).
-        if engineStatus.engine == .nativeCli {
-            consecutiveBargeInFrames = 0
-        } else if status == .speaking && rms > Self.nonNativeBargeInRMSThreshold {
-            consecutiveBargeInFrames += 1
-            let canSendBargeIn = lastBargeInSentUptime.map { (nowUptime - $0) > 0.6 } ?? true
-            if consecutiveBargeInFrames >= Self.nonNativeBargeInConsecutiveFrames,
-               canSendBargeIn
-            {
-                lastBargeInSentUptime = nowUptime
-                consecutiveBargeInFrames = 0
-                lastPlaybackReceivedAt = nil
-                lastPlaybackReceivedUptime = nil
-                playoutDrainedTask?.cancel()
-                playoutDrainedTask = nil
-                hasUnackedPlaybackTurn = false
-                audioEngine.flushPlaybackForBargeIn()
-                sendCommand(.bargeIn)
-            }
-        } else {
-            consecutiveBargeInFrames = 0
-        }
-
-        if serverSupportsVoiceDTX && voiceDTXEnabled {
-            let decision = dtxState.processFrame(
-                pcm16: pcm16,
-                rms: rms,
-                sampleRate: sampleRateIn,
-                nowUptime: nowUptime,
-                echoGuardActive: echoGuardActive
-            )
-            syncDTXPublishedState()
-            if let controlCommand = decision.controlCommand {
-                if case .dtxPause(let reason, _) = controlCommand, reason == .echoGuard {
-                    pendingOutboundFrames.removeAll(where: \.isEchoGuardedAudio)
-                }
-                if let data = try? controlCommand.encodeJSON(),
-                   let jsonStr = String(data: data, encoding: .utf8)
-                {
-                    enqueueControlFrame(jsonStr)
-                }
-            }
-            for rawFrame in decision.framesToSend {
-                guard let packed = try? AudioFrameCodec.pack(pcm16: rawFrame, sampleRate: sampleRateIn) else {
-                    continue
-                }
-                enqueueAudioFrame(packed, isEchoGuarded: false)
-            }
-            return
-        }
-
-        // Legacy compatibility path (Desk Server <= 1.4.3 without `voice-dtx-v1`):
-        // While Echo Guard is active on `native_cli`, send clean digital silence (same frame length)
-        // so rxAudioFrames stays healthy and BlackHole 2ch never receives speaker echo or room noise.
-        let outboundPCM16 = echoGuardActive ? Data(count: pcm16.count) : pcm16
-        guard let packed = try? AudioFrameCodec.pack(pcm16: outboundPCM16, sampleRate: sampleRateIn) else {
-            return
-        }
-        enqueueAudioFrame(packed, isEchoGuarded: echoGuardActive)
     }
 
-    private func scheduleEchoGuardTailRefresh(generation myGen: UInt64) {
-        echoGuardTailTask?.cancel()
-        let delay = max(0.05, echoGuardTailInterval + 0.03)
-        echoGuardTailTask = Task { [weak self] in
+    /// Recomputes `isMicLive` and writes it only when it flips. Also tells the pump whether the next
+    /// microphone frame should reach the main actor at once (when the mic is not currently live).
+    func refreshMicLiveness() {
+        var fresh = false
+        if let lastFrame = pump?.lastMicFrameUptime {
+            let elapsed = monotonicClock() - lastFrame
+            fresh = elapsed >= 0 && elapsed < Self.micLiveWindow
+        }
+        let live = isOpen && !isMuted && !isAudioPaused && !isAutoRecoveringMic
+            && micSilenceWarning == nil && lastSendError == nil && fresh
+        if isMicLive != live {
+            isMicLive = live
+        }
+        pump?.setWantsFrameArrivalNotice(
+            !fresh || isAudioPaused || isAutoRecoveringMic || micSilenceWarning != nil
+        )
+        if live {
+            ensureMicLivenessTimer()
+        }
+    }
+
+    /// While the mic is live, wakes when the last frame would age past the live window.
+    private func ensureMicLivenessTimer() {
+        guard micLivenessTask == nil else { return }
+        let myGen = sessionGeneration
+        var wait = Self.micLiveWindow
+        if let lastFrame = pump?.lastMicFrameUptime {
+            wait = lastFrame + Self.micLiveWindow - monotonicClock()
+        }
+        let delay = max(0.25, wait)
+        micLivenessTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, self.isOpen, self.sessionGeneration == myGen else { return }
-            let nextActive = self.shouldApplyEchoGuard(nowUptime: self.monotonicClock())
-            if self.isEchoGuardActive != nextActive {
-                self.isEchoGuardActive = nextActive
-            }
+            self.micLivenessTask = nil
+            self.refreshMicLiveness()
         }
     }
 
-    private func handlePlayoutDrained(generation myGen: UInt64) {
-        guard isOpen, sessionGeneration == myGen, hasUnackedPlaybackTurn else { return }
-        playoutDrainedTask?.cancel()
-        playoutDrainedTask = nil
-
-        if status != .speaking {
-            emitPlayoutDrainedIfPending(generation: myGen)
-            return
-        }
-
-        let debounce = playoutDrainedDebounce
-        playoutDrainedTask = Task { [weak self] in
-            try? await Task.sleep(for: debounce)
-            guard !Task.isCancelled, let self else { return }
-            self.emitPlayoutDrainedIfPending(generation: myGen)
-        }
-    }
-
-    private func emitPlayoutDrainedIfPending(generation myGen: UInt64) {
-        guard isOpen, sessionGeneration == myGen, hasUnackedPlaybackTurn else { return }
-        hasUnackedPlaybackTurn = false
-        playoutDrainedTask = nil
-        playoutDrainedSentCount += 1
-        sendCommand(.playoutDrained(sessionId: activeSessionId))
-    }
-
-    private func syncDTXPublishedState() {
-        isDTXPaused = dtxState.isPaused
-        dtxPauseReason = dtxState.pauseReason
-        dtxElidedFrames = dtxState.elidedFrames
-        dtxBytesSaved = dtxState.bytesSaved
+    private func pushDTXParameters() {
+        pump?.updateDTXParameters(
+            threshold: dtxSilenceThreshold,
+            hangover: dtxSilenceHangoverInterval,
+            preRollFrames: dtxPreRollFrameCount
+        )
     }
 
     private func resetDTXPauseState() {
-        dtxState.resetPauseState()
-        syncDTXPublishedState()
+        pump?.resetDTXPauseState()
     }
 
-    private func resetDTXAll() {
-        dtxState.resetAll()
-        dtxState.silenceThreshold = dtxSilenceThreshold
-        dtxState.silenceHangoverInterval = dtxSilenceHangoverInterval
-        dtxState.preRollFrameCount = dtxPreRollFrameCount
-        syncDTXPublishedState()
+    // MARK: - Echo Guard
+
+    private func shouldApplyEchoGuard(nowUptime: TimeInterval) -> Bool {
+        pump?.echoGuardActive(nowUptime: nowUptime) ?? false
     }
 
-    private func enqueueControlFrame(_ jsonStr: String) {
-        pendingOutboundFrames.append(.controlText(jsonStr))
-        wakeAudioSender()
-    }
-
-    private func enqueueAudioFrame(_ packed: Data, isEchoGuarded: Bool) {
-        var audioCount = pendingOutboundFrames.reduce(0) { $0 + ($1.isAudio ? 1 : 0) }
-        while audioCount >= Self.maxPendingAudioFrames,
-              let oldestAudioIndex = pendingOutboundFrames.firstIndex(where: \.isAudio)
-        {
-            pendingOutboundFrames.remove(at: oldestAudioIndex)
-            audioCount -= 1
-        }
-        pendingOutboundFrames.append(.audio(data: packed, isEchoGuarded: isEchoGuarded))
-        wakeAudioSender()
-    }
-
-    private func wakeAudioSender() {
-        let waiter = audioSendWaiter
-        audioSendWaiter = nil
-        waiter?.resume()
-    }
-
-    private func nextPendingOutboundFrame(generation myGen: UInt64) async -> OutboundVoiceFrame? {
-        while !Task.isCancelled && isOpen && sessionGeneration == myGen {
-            if !pendingOutboundFrames.isEmpty {
-                return pendingOutboundFrames.removeFirst()
-            }
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    if Task.isCancelled || !self.isOpen || self.sessionGeneration != myGen || !self.pendingOutboundFrames.isEmpty {
-                        cont.resume()
-                    } else {
-                        self.audioSendWaiter = cont
-                    }
+    /// One long-lived watcher per active guard period (not a task per playback frame): sleeps until
+    /// the playback tail would end, re-checks, and stops once the guard is off.
+    private func ensureEchoGuardTailWatcher() {
+        guard echoGuardTailTask == nil, isOpen else { return }
+        let myGen = sessionGeneration
+        echoGuardTailTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isOpen, self.sessionGeneration == myGen else { return }
+                let tail = max(0.05, self.echoGuardTailInterval + 0.03)
+                var wait = tail
+                if let deadline = self.pump?.echoGuardTailDeadline() {
+                    wait = min(tail, max(0.05, deadline - self.monotonicClock() + 0.03))
                 }
-            } onCancel: {
-                Task { @MainActor [weak self] in
-                    self?.wakeAudioSender()
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, self.isOpen, self.sessionGeneration == myGen else { return }
+                let active = self.shouldApplyEchoGuard(nowUptime: self.monotonicClock())
+                if self.isEchoGuardActive != active {
+                    self.isEchoGuardActive = active
                 }
-            }
-        }
-        return nil
-    }
-
-    private func startAudioSendLoop(ws: DeskWebSocketTaskProtocol, generation myGen: UInt64) {
-        audioSendTask?.cancel()
-        wakeAudioSender()
-        audioSendTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled && self.isOpen && self.sessionGeneration == myGen {
-                guard let frame = await self.nextPendingOutboundFrame(generation: myGen) else {
-                    break
-                }
-                guard !Task.isCancelled && self.isOpen && self.sessionGeneration == myGen else {
-                    break
-                }
-                do {
-                    switch frame {
-                    case .audio(let data, _):
-                        try await ws.sendData(data)
-                        guard self.isOpen && self.sessionGeneration == myGen else { break }
-                        self.micFramesSent += 1
-                    case .controlText(let jsonStr):
-                        try await ws.sendText(jsonStr)
-                        guard self.isOpen && self.sessionGeneration == myGen else { break }
-                    }
-                    if self.lastSendError != nil {
-                        self.lastSendError = nil
-                        if self.detail.hasPrefix("Mic upload failed:") && self.micSilenceWarning == nil {
-                            self.detail = self.status == .listening ? "Listening" : ""
-                        }
-                    }
-                } catch {
-                    guard !Task.isCancelled && self.isOpen && self.sessionGeneration == myGen else { break }
-                    let errMsg = error.localizedDescription
-                    self.lastSendError = errMsg
-                    self.detail = "Mic upload failed: \(errMsg)"
+                if !active {
+                    self.echoGuardTailTask = nil
+                    return
                 }
             }
         }
     }
+
+    // MARK: - Audio interruptions
+
+    private func handleAudioInterruption(_ interrupted: Bool, generation myGen: UInt64) {
+        guard isOpen, sessionGeneration == myGen else { return }
+        audioDiagnostics = audioEngine.currentDiagnostics()
+        if interrupted {
+            isAudioPaused = true
+            isAutoRecoveringMic = false
+            deadMicWatchdogTask?.cancel()
+            deadMicWatchdogTask = nil
+            echoGuardTailTask?.cancel()
+            echoGuardTailTask = nil
+            isEchoGuardActive = false
+            resetDTXPauseState()
+            let diagErr = audioDiagnostics.lastAudioError
+            let msg = (diagErr?.isEmpty == false)
+                ? "Mic paused: \(diagErr!)"
+                : "Audio paused (interrupted - tap Resume)"
+            micSilenceWarning = msg
+            detail = msg
+            syncNowPlaying()
+        } else {
+            isAudioPaused = false
+            audioEngine.setMuted(isMuted)
+            micSilenceWarning = nil
+            if !isMuted && status != .idleReset {
+                if !isAutoRecoveringMic {
+                    detail = "Listening"
+                }
+                listeningWatchdogBaselineUptime = monotonicClock()
+                armDeadMicWatchdogIfNeeded(generation: myGen)
+            }
+            syncNowPlaying()
+        }
+    }
+
+    // MARK: - Watchdog & ping
 
     private func armDeadMicWatchdogIfNeeded(generation myGen: UInt64) {
         deadMicWatchdogTask?.cancel()
@@ -1021,7 +950,8 @@ public final class VoiceSessionController {
 
                 let nowUptime = self.monotonicClock()
                 let refBaseline = self.listeningWatchdogBaselineUptime ?? baseline
-                let newestRef = max(self.lastMicFrameUptime ?? -TimeInterval.greatestFiniteMagnitude, refBaseline)
+                let lastFrame = self.pump?.lastMicFrameUptime
+                let newestRef = max(lastFrame ?? -TimeInterval.greatestFiniteMagnitude, refBaseline)
                 if (nowUptime - newestRef) >= thresholdSeconds {
                     if self.autoMicRecoveryAttempts < self.maxAutoMicRecoveries {
                         self.autoMicRecoveryAttempts += 1
@@ -1046,6 +976,8 @@ public final class VoiceSessionController {
                             self.detail = warning
                         }
                     }
+                } else {
+                    self.refreshMicLiveness()
                 }
             }
         }
@@ -1069,75 +1001,19 @@ public final class VoiceSessionController {
         }
     }
 
-    private func startReceiveLoop(ws: DeskWebSocketTaskProtocol, generation myGen: UInt64) {
-        receiveTask?.cancel()
-        receiveTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    let message = try await ws.receive()
-                    guard !Task.isCancelled else { break }
-                    self?.handleIncomingMessage(message, generation: myGen)
-                } catch {
-                    guard !Task.isCancelled else { break }
-                    self?.handleSocketClosed(error: error, generation: myGen)
-                    break
-                }
-            }
-        }
-    }
+    // MARK: - Server events (forwarded by the pump in wire order)
 
-    private func handleIncomingMessage(_ message: WebSocketIncomingMessage, generation myGen: UInt64) {
-        guard isOpen, sessionGeneration == myGen else { return }
-
-        switch message {
-        case .data(let frameData):
-            guard let frame = try? AudioFrameCodec.unpack(frameData) else { return }
-            let now = Date()
-            let nowUptime = monotonicClock()
-            if let dropUntil = playbackDropUntilUptime, nowUptime < dropUntil {
-                // Drop stale in-flight playback frames right after Interrupt so old speaker audio never bleeds into the live mic.
-                return
-            }
-            if awaitingFirstResponseAudio, let endUptime = speechEndUptime {
-                let elapsed = max(0.0, nowUptime - endUptime)
-                lastResponseLatencyMs = Int((elapsed * 1000.0).rounded())
-                awaitingFirstResponseAudio = false
-                speechEndUptime = nil
-                userSpeechActive = false
-                lastUserSpeechUptime = nil
-            }
-            playoutDrainedTask?.cancel()
-            playoutDrainedTask = nil
-            hasUnackedPlaybackTurn = true
-            lastPlaybackReceivedAt = now
-            lastPlaybackReceivedUptime = nowUptime
-            let guardActive = shouldApplyEchoGuard(nowUptime: nowUptime)
-            if isEchoGuardActive != guardActive {
-                isEchoGuardActive = guardActive
-            }
-            if guardActive {
-                scheduleEchoGuardTailRefresh(generation: myGen)
-            }
-            let rms = AudioFrameCodec.normalizedRMS(pcm16: frame.pcm16)
-            pushWaveformLevel(rms)
-            audioEngine.enqueuePlayback(pcm16: frame.pcm16, sampleRate: frame.sampleRate)
-
-        case .text(let jsonStr):
-            guard let data = jsonStr.data(using: .utf8),
-                  let event = try? decoder.decode(VoiceServerEvent.self, from: data)
-            else { return }
-            applyServerEvent(event)
-        }
-    }
-
+    /// Applies the UI side of a server event. The pump has already applied its own side (status
+    /// mirror, speech timing, playback flushes, meter levels) when it received the message.
     private func applyServerEvent(_ event: VoiceServerEvent) {
+        isApplyingServerEvent = true
+        defer { isApplyingServerEvent = false }
         switch event {
         case .ready(let sessionId, let mode, let muted, let speakReplies, let spaceKey, let label, let paneId, let engine, _, let capabilities):
             if !sessionId.isEmpty {
                 self.activeSessionId = sessionId
             }
             self.serverSupportsVoiceDTX = capabilities.contains(DeskProtocolConstants.voiceDTXCapability)
-            self.resetDTXPauseState()
             self.mode = mode
             self.isMuted = muted
             self.speakReplies = speakReplies
@@ -1161,45 +1037,18 @@ public final class VoiceSessionController {
             let nowUptime = monotonicClock()
             self.status = nextState
             if let detail { self.detail = detail }
-            if nextState == .thinking && !awaitingFirstResponseAudio {
-                speechEndUptime = lastUserSpeechUptime ?? nowUptime
-                awaitingFirstResponseAudio = true
-                userSpeechActive = false
-            }
-            if nextState != .speaking {
-                consecutiveBargeInFrames = 0
-            }
             if nextState == .idleReset || nextState == .off || nextState == .error {
                 deadMicWatchdogTask?.cancel()
                 deadMicWatchdogTask = nil
                 echoGuardTailTask?.cancel()
                 echoGuardTailTask = nil
-                playoutDrainedTask?.cancel()
-                playoutDrainedTask = nil
-                hasUnackedPlaybackTurn = false
-                userSpeechActive = false
-                lastUserSpeechUptime = nil
-                speechEndUptime = nil
-                awaitingFirstResponseAudio = false
-                lastPlaybackReceivedAt = nil
-                lastPlaybackReceivedUptime = nil
-                echoGuardBypassUntilUptime = nil
-                playbackDropUntilUptime = nil
                 isEchoGuardActive = false
-                resetDTXPauseState()
                 isAutoRecoveringMic = false
-                if nextState == .idleReset {
-                    audioEngine.flushPlaybackForBargeIn()
-                }
             } else if (nextState == .listening || nextState == .ready) && !isMuted && !isAudioPaused {
-                if playoutDrainedTask != nil && hasUnackedPlaybackTurn {
-                    playoutDrainedTask?.cancel()
-                    emitPlayoutDrainedIfPending(generation: sessionGeneration)
-                }
                 let guardActive = shouldApplyEchoGuard(nowUptime: nowUptime)
                 isEchoGuardActive = guardActive
                 if guardActive {
-                    scheduleEchoGuardTailRefresh(generation: sessionGeneration)
+                    ensureEchoGuardTailWatcher()
                 }
                 armDeadMicWatchdogIfNeeded(generation: sessionGeneration)
             } else {
@@ -1210,23 +1059,15 @@ public final class VoiceSessionController {
             }
             syncNowPlaying()
 
-        case .level(let level, _):
-            pushWaveformLevel(Float(max(0, min(1, level))))
+        case .level:
+            // Handled by the pump's meter; never forwarded.
+            break
 
         case .bargeInAck:
-            audioEngine.flushPlaybackForBargeIn()
-            lastPlaybackReceivedAt = nil
-            lastPlaybackReceivedUptime = nil
-            consecutiveBargeInFrames = 0
+            // The pump already flushed playback and forgot the turn.
             echoGuardTailTask?.cancel()
             echoGuardTailTask = nil
-            playoutDrainedTask?.cancel()
-            playoutDrainedTask = nil
-            hasUnackedPlaybackTurn = false
-            awaitingFirstResponseAudio = false
-            speechEndUptime = nil
             isEchoGuardActive = false
-            resetDTXPauseState()
             if status == .speaking {
                 status = .listening
                 if !isMuted && !isAudioPaused {
@@ -1272,7 +1113,6 @@ public final class VoiceSessionController {
             self.targetLabel = label
             self.targetPaneId = paneId
             self.detail = "Connected to \(label)"
-            self.resetDTXPauseState()
             syncNowPlaying()
 
         case .mode(let mode):
@@ -1308,11 +1148,10 @@ public final class VoiceSessionController {
         }
     }
 
-    private func handleSocketClosed(error: Error, generation myGen: UInt64) {
-        guard isOpen, sessionGeneration == myGen else { return }
-        let msg = error.localizedDescription
+    private func handleSocketClosed(message: String) {
+        guard isOpen else { return }
         hangUp()
-        errorMessage = "Voice disconnected: \(msg)"
+        errorMessage = "Voice disconnected: \(message)"
     }
 
     private func sendCommand(_ command: VoiceCommand) {
@@ -1331,13 +1170,6 @@ public final class VoiceSessionController {
         if transcriptLines.count > 80 {
             transcriptLines.removeFirst(transcriptLines.count - 80)
         }
-    }
-
-    private func pushWaveformLevel(_ level: Float) {
-        let clamped = max(0.08, min(1.0, level))
-        currentLevel = clamped
-        waveformBars.removeFirst()
-        waveformBars.append(clamped)
     }
 
     private func syncNowPlaying() {
