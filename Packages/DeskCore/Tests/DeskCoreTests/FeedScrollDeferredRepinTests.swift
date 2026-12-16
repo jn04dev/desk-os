@@ -158,4 +158,39 @@ struct FeedScrollDeferredRepinTests {
         #expect(scrolls == [true, false])
         #expect(!controller.isProgrammaticScrollInFlight)
     }
+
+    @Test("The catch-up after an animated scroll is itself a guarded programmatic scroll")
+    @MainActor
+    func catchUpScrollIsGuarded() async {
+        let controller = FeedScrollController(
+            nonAnimatedSettleDuration: .milliseconds(45),
+            animatedSettleDuration: .milliseconds(400)
+        )
+        var scrolls: [Bool] = []
+        var catchUpWasGuarded: Bool?
+        controller.scheduleScrollToBottom(
+            animated: true,
+            isExplicitUserAction: true,
+            reduceMotion: false,
+            isActive: { true },
+            performScroll: { animated in
+                scrolls.append(animated)
+                if !animated {
+                    catchUpWasGuarded = controller.stateMarksProgrammaticScroll
+                }
+            }
+        )
+        await Self.waitUntil { !scrolls.isEmpty }
+        _ = controller.handleScrollMetrics(
+            from: Self.metrics(content: 2000, minY: 1400),
+            to: Self.metrics(content: 2060, minY: 1400)
+        )
+        // An `.idle` callback after the guard window clears the follow state's flag.
+        controller.lapseProgrammaticGuardForTesting()
+        #expect(!controller.stateMarksProgrammaticScroll)
+        await Self.waitUntil { !controller.hasPendingScrollTask }
+        #expect(scrolls == [true, false])
+        #expect(catchUpWasGuarded == true)
+        #expect(!controller.isProgrammaticScrollInFlight)
+    }
 }

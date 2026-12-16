@@ -666,6 +666,18 @@ public final class FeedScrollController {
         scrollTask != nil
     }
 
+    /// The follow state's own programmatic flag (tests; `isProgrammaticScrollInFlight` also counts
+    /// the guard deadline).
+    var stateMarksProgrammaticScroll: Bool {
+        state.isProgrammaticScrollInFlight
+    }
+
+    /// Tests: what an `.idle` callback arriving after the guard window does, without the timing.
+    func lapseProgrammaticGuardForTesting() {
+        programmaticGuardDeadline = nil
+        state.endProgrammaticScroll()
+    }
+
     public var currentGeneration: UInt64 {
         scrollTaskGeneration
     }
@@ -840,6 +852,9 @@ public final class FeedScrollController {
                self.state.isFollowingBottom,
                !self.state.isUserScrollActive
             {
+                // A fresh programmatic scroll: an `.idle` callback after the animated guard window
+                // may already have cleared the flag.
+                self.state.beginProgrammaticScroll()
                 self.programmaticGuardDeadline = ContinuousClock.now + self.nonAnimatedSettleDuration
                 performScroll(false)
                 self.currentScrollRanUnanimated = true
