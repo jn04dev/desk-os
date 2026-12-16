@@ -22,6 +22,7 @@
 		87D1A03AF08BF6E2CE0B2DFC /* DeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC9C8CB6B373C3A15B924555 /* DeskTheme.swift */; };
 		B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */; };
 		11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */; };
+		13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */; };
 		C9C343B3ABCEA18B43DA1CB8 /* CrossSpaceBlockerBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B84B00F868E27081058AB6C3 /* CrossSpaceBlockerBanner.swift */; };
 		3B340AA6E15FEA7A7370CE54 /* DecisionQueueSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3F235F3233209F1348E5E38 /* DecisionQueueSheet.swift */; };
 		7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */; };
@@ -53,6 +54,7 @@
 		C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */; };
 		08916A58620BFFC283924980 /* MacActiveVoiceBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */; };
 		0ED101A24529B5E4E16C23F3 /* MacArtifactWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDD9A634BC79B98CA1E37FB7 /* MacArtifactWebView.swift */; };
+		9B6A2CBD513B0E05A49A17DA /* MacBodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */; };
 		4C54FD639A99B12094657E32 /* MacComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */; };
 		36D41378B6775F356F513904 /* MacCrossSpaceBlockerBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */; };
 		5D48303C95415E791016F5FF /* MacDecisionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E089B351D7F710E11E8AD7F4 /* MacDecisionsView.swift */; };
@@ -96,6 +98,7 @@
 		BC9C8CB6B373C3A15B924555 /* DeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskTheme.swift"; path = "DeskApp/Theme/DeskTheme.swift"; sourceTree = "<group>"; };
 		8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactViewerSheet.swift"; path = "DeskApp/Views/ArtifactViewerSheet.swift"; sourceTree = "<group>"; };
 		6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactWebView.swift"; path = "DeskApp/Views/ArtifactWebView.swift"; sourceTree = "<group>"; };
+		C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BodyRunOverlay.swift"; path = "DeskApp/Views/BodyRunOverlay.swift"; sourceTree = "<group>"; };
 		B84B00F868E27081058AB6C3 /* CrossSpaceBlockerBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CrossSpaceBlockerBanner.swift"; path = "DeskApp/Views/CrossSpaceBlockerBanner.swift"; sourceTree = "<group>"; };
 		F3F235F3233209F1348E5E38 /* DecisionQueueSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionQueueSheet.swift"; path = "DeskApp/Views/DecisionQueueSheet.swift"; sourceTree = "<group>"; };
 		B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedTabView.swift"; path = "DeskApp/Views/FeedTabView.swift"; sourceTree = "<group>"; };
@@ -127,6 +130,7 @@
 		5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDeskTheme.swift"; path = "DeskMacApp/Theme/MacDeskTheme.swift"; sourceTree = "<group>"; };
 		415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacActiveVoiceBar.swift"; path = "DeskMacApp/Views/MacActiveVoiceBar.swift"; sourceTree = "<group>"; };
 		BDD9A634BC79B98CA1E37FB7 /* MacArtifactWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacArtifactWebView.swift"; path = "DeskMacApp/Views/MacArtifactWebView.swift"; sourceTree = "<group>"; };
+		099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacBodyRunOverlay.swift"; path = "DeskMacApp/Views/MacBodyRunOverlay.swift"; sourceTree = "<group>"; };
 		0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacComposerTextView.swift"; path = "DeskMacApp/Views/MacComposerTextView.swift"; sourceTree = "<group>"; };
 		9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacCrossSpaceBlockerBanner.swift"; path = "DeskMacApp/Views/MacCrossSpaceBlockerBanner.swift"; sourceTree = "<group>"; };
 		E089B351D7F710E11E8AD7F4 /* MacDecisionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDecisionsView.swift"; path = "DeskMacApp/Views/MacDecisionsView.swift"; sourceTree = "<group>"; };
@@ -263,6 +267,7 @@
 			children = (
 				8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */,
 				6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */,
+				C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */,
 				B84B00F868E27081058AB6C3 /* CrossSpaceBlockerBanner.swift */,
 				F3F235F3233209F1348E5E38 /* DecisionQueueSheet.swift */,
 				B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */,
@@ -336,6 +341,7 @@
 			children = (
 				415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */,
 				BDD9A634BC79B98CA1E37FB7 /* MacArtifactWebView.swift */,
+				099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */,
 				0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */,
 				9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */,
 				E089B351D7F710E11E8AD7F4 /* MacDecisionsView.swift */,
@@ -472,6 +478,7 @@
 				87D1A03AF08BF6E2CE0B2DFC /* DeskTheme.swift in Sources */,
 				B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */,
 				11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */,
+				13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */,
 				C9C343B3ABCEA18B43DA1CB8 /* CrossSpaceBlockerBanner.swift in Sources */,
 				3B340AA6E15FEA7A7370CE54 /* DecisionQueueSheet.swift in Sources */,
 				7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */,
@@ -510,6 +517,7 @@
 				C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */,
 				08916A58620BFFC283924980 /* MacActiveVoiceBar.swift in Sources */,
 				0ED101A24529B5E4E16C23F3 /* MacArtifactWebView.swift in Sources */,
+				9B6A2CBD513B0E05A49A17DA /* MacBodyRunOverlay.swift in Sources */,
 				4C54FD639A99B12094657E32 /* MacComposerTextView.swift in Sources */,
 				36D41378B6775F356F513904 /* MacCrossSpaceBlockerBanner.swift in Sources */,
 				5D48303C95415E791016F5FF /* MacDecisionsView.swift in Sources */,

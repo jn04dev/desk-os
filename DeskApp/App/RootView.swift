@@ -11,6 +11,7 @@ struct RootView: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("RootView")
         ZStack(alignment: .top) {
             palette.canvas.ignoresSafeArea()
 
@@ -31,6 +32,7 @@ struct RootView: View {
         .environment(\.deskPalette, palette)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .animation(.easeOut(duration: 0.2), value: store.toast?.id)
+        .deskBodyRunOverlay()
         .task {
             await notificationManager.refreshStatus()
             await store.bootstrap()

@@ -12,6 +12,7 @@ struct MacRootView: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacRootView")
         ZStack(alignment: .top) {
             palette.canvas.ignoresSafeArea()
 
@@ -40,6 +41,7 @@ struct MacRootView: View {
             }
         }
         .frame(minWidth: 820, minHeight: 540)
+        .deskBodyRunOverlay()
         .environment(\.deskPalette, palette)
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .animation(.easeOut(duration: 0.16), value: store.toast?.id)
