@@ -28,6 +28,7 @@ struct DeskMacApp: App {
 
     private let nowPlayingController = MacNowPlayingVoiceController()
     private let notificationManager = MacNotificationManager()
+    private let presentationMonitor = MacAppPresentationMonitor()
 
     init() {
         let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
@@ -67,6 +68,7 @@ struct DeskMacApp: App {
                 store.voice.remoteControlBridge = nowPlayingController
                 store.notifier = notificationManager
                 appDelegate.attach(store: store, updater: updater)
+                presentationMonitor.start(store: store)
             }
         }
         .windowStyle(.titleBar)

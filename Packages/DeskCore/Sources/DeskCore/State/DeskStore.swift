@@ -2945,6 +2945,13 @@ public final class DeskStore {
         filePreviewHistory.clear()
     }
 
+    /// The open preview session (C1-19): one `WKWebView` is reused within it, a fresh one is built for
+    /// the next. Starts when a preview opens while none is open; Back, Forward, reloads and in-pane file
+    /// links keep it; close, unpair and remote lock (every `filePreviewHistory.clear()`) end it.
+    public var filePreviewSessionID: UUID? {
+        filePreviewHistory.sessionID
+    }
+
     /// Resolves a local file path through Desk v2 `POST /api/files/resolve`.
     public func resolveFilePreview(path: String) async throws -> FilePreviewResponse {
         try await api.resolveFilePreview(path: path)

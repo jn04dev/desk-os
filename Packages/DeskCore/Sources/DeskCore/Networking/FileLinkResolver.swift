@@ -25,11 +25,19 @@ public struct FilePreviewHistoryStack: Equatable, Sendable {
     public private(set) var entries: [FilePreviewSheetRequest]
     public private(set) var currentIndex: Int?
     public let maxEntries: Int
+    /// Identity of the open preview session (C1-19), nil while no preview is open.
+    ///
+    /// A session starts when a request is pushed while no preview is open, continues through further
+    /// pushes (in-pane file links), Back, Forward and reloads, and ends on `clear()` (close, unpair,
+    /// remote lock). Views reuse one `WKWebView` per session id and build a fresh one, with a fresh
+    /// non-persistent data store, for each new id, so pages from two sessions never share web state.
+    public private(set) var sessionID: UUID?
 
     public init(maxEntries: Int = 64) {
         self.entries = []
         self.currentIndex = nil
         self.maxEntries = max(1, maxEntries)
+        self.sessionID = nil
     }
 
     public var current: FilePreviewSheetRequest? {
@@ -54,6 +62,9 @@ public struct FilePreviewHistoryStack: Equatable, Sendable {
     public mutating func push(_ request: FilePreviewSheetRequest) {
         if let active = current, active.path == request.path, active.fragment == request.fragment {
             return
+        }
+        if current == nil {
+            sessionID = UUID()
         }
         if let idx = currentIndex, idx + 1 < entries.count {
             entries.removeSubrange((idx + 1)...)
@@ -85,6 +96,7 @@ public struct FilePreviewHistoryStack: Equatable, Sendable {
     public mutating func clear() {
         entries.removeAll()
         currentIndex = nil
+        sessionID = nil
     }
 }
 

@@ -181,6 +181,7 @@ struct MacWorkspaceView: View {
                     .disabled(isFull)
                     .allowsHitTesting(!isFull)
                     .accessibilityHidden(isFull)
+                    .deskSurfaceCovered(when: isFull)
 
                 if let previewRequest {
                     if !isFull {
@@ -241,6 +242,7 @@ struct MacWorkspaceView: View {
                 .allowsHitTesting(isViewingSpace)
                 .disabled(!isViewingSpace)
                 .accessibilityHidden(!isViewingSpace)
+                .deskSurfaceCovered(when: !isViewingSpace)
                 .zIndex(isViewingSpace ? 1 : 0)
 
             switch router.destination {
@@ -310,6 +312,7 @@ struct MacWorkspaceView: View {
                 .equatable()
                 .environment(\.openURL, resolvedFeedOpenURLAction())
                 .opacity(store.selectedTab == .feed ? 1 : 0)
+                .deskSurfaceCovered(when: store.selectedTab != .feed)
                 .allowsHitTesting(isFeedActive)
                 .disabled(!isFeedActive)
                 .accessibilityHidden(!isFeedActive)

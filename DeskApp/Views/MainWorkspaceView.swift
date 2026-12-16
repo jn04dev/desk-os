@@ -95,6 +95,7 @@ struct MainWorkspaceView: View {
                             onOpenDecisions: { openShelf(to: .queue) }
                         )
                         .opacity(store.selectedTab == .feed ? 1 : 0)
+                        .deskSurfaceCovered(when: store.selectedTab != .feed)
                         .allowsHitTesting(store.selectedTab == .feed)
                         .disabled(store.selectedTab != .feed)
                         .accessibilityHidden(store.selectedTab != .feed)

@@ -1917,12 +1917,18 @@ private struct MacFeedLiveStatusCard: View {
     var isAnimating: Bool = true
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var pulse = false
     @State private var shimmerSweep = false
+    @State private var isScrolledIntoView = true
 
+    /// B-12: the dots, border pulse and shimmer run only while the Feed is active, the card is scrolled
+    /// into view, the window can be seen and Reduce Motion is off. Otherwise the animated views are
+    /// removed (which really stops them) and the static card shows.
     private var shouldAnimate: Bool {
-        isAnimating && !reduceMotion
+        isAnimating
+            && isScrolledIntoView
+            && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
     }
 
     private var accentColor: Color {
@@ -1966,6 +1972,7 @@ private struct MacFeedLiveStatusCard: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacFeedLiveStatusCard")
         HStack(spacing: 10) {
             animatedDotsGlyph
                 .frame(width: 22, height: 16)
@@ -2019,14 +2026,17 @@ private struct MacFeedLiveStatusCard: View {
                     }
                 }
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(accentColor.opacity(pulse ? 0.54 : 0.28), lineWidth: 1)
-                .animation(
-                    shouldAnimate ? .easeInOut(duration: 1.15).repeatForever(autoreverses: true) : nil,
-                    value: pulse
-                )
-        )
+        .overlay {
+            if shouldAnimate {
+                MacRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(accentColor.opacity(pulse ? 0.54 : 0.28), lineWidth: 1)
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
+            }
+        }
         .animation(.easeInOut(duration: 0.22), value: mode)
         .opacity(appeared ? 1 : 0)
         .offset(y: (appeared || reduceMotion) ? 0 : 7)
@@ -2037,13 +2047,16 @@ private struct MacFeedLiveStatusCard: View {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                     appeared = true
                 }
-                pulse = shouldAnimate
             }
         }
         .onChange(of: shouldAnimate) { _, active in
-            pulse = active
             if !active {
                 shimmerSweep = false
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isScrolledIntoView != visible {
+                isScrolledIntoView = visible
             }
         }
         .accessibilityElement(children: .combine)
@@ -2059,17 +2072,17 @@ private struct MacFeedLiveStatusCard: View {
         } else {
             HStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(accentColor)
-                        .frame(width: 5, height: 5)
-                        .opacity(pulse ? 1.0 : 0.35)
-                        .offset(y: pulse ? -2.5 : 1.0)
-                        .animation(
-                            .easeInOut(duration: 0.6)
-                                .repeatForever(autoreverses: true)
-                                .delay(Double(index) * 0.16),
-                            value: pulse
-                        )
+                    MacRepeatingPulse(
+                        animation: .easeInOut(duration: 0.6)
+                            .repeatForever(autoreverses: true)
+                            .delay(Double(index) * 0.16)
+                    ) { pulse in
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 5, height: 5)
+                            .opacity(pulse ? 1.0 : 0.35)
+                            .offset(y: pulse ? -2.5 : 1.0)
+                    }
                 }
             }
         }

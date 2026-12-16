@@ -4,6 +4,8 @@ import SwiftUI
 @main
 struct DeskIOSApp: App {
     @State private var store: DeskStore
+    /// App-level phase: the aggregate of every scene (background only when no scene is on screen).
+    @Environment(\.scenePhase) private var scenePhase
     private let nowPlayingController = NowPlayingVoiceController()
     private let notificationManager = DeskNotificationManager()
 
@@ -31,6 +33,20 @@ struct DeskIOSApp: App {
                     store.voice.remoteControlBridge = nowPlayingController
                     store.notifier = notificationManager
                 }
+        }
+        // JND-113 D-14: the one place iOS reports visibility. `.inactive` stays visible; see
+        // `DeskAppPresentation.ios(scenePhase:)` for why.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            store.setAppPresentation(.ios(scenePhase: Self.sample(phase)))
+        }
+    }
+
+    private static func sample(_ phase: ScenePhase) -> DeskScenePhaseSample {
+        switch phase {
+        case .active: return .active
+        case .inactive: return .inactive
+        case .background: return .background
+        @unknown default: return .active
         }
     }
 }
