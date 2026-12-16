@@ -225,6 +225,8 @@ public final class DeskChromeState {
 
     @ObservationIgnored private var summariesByKey: [String: SpaceChromeSummary] = [:]
     @ObservationIgnored private var lastRolloverCandidates: [RolloverCandidate]?
+    /// Privacy / viewed inputs every summary depends on; a change re-evaluates all of them.
+    @ObservationIgnored private var lastAccessInputs: (canAccessLocalSpaces: Bool, lastLockAt: Date?)?
     @ObservationIgnored private var lastQueueInputs: QueueInputs?
     @ObservationIgnored private var lastBlockerInputs: BlockerInputs?
     @ObservationIgnored private var lastHealthInputs: HealthInputs?
@@ -266,7 +268,13 @@ public final class DeskChromeState {
 
         let rolloverChanged = lastRolloverCandidates != snapshot.rolloverCandidates
         if rolloverChanged { lastRolloverCandidates = snapshot.rolloverCandidates }
-        let updateAll = changedSpaceKeys == nil || rolloverChanged
+        let accessChanged = lastAccessInputs.map {
+            $0.canAccessLocalSpaces != inputs.canAccessLocalSpaces || $0.lastLockAt != inputs.viewedTracker.lastLockAt
+        } ?? true
+        if accessChanged {
+            lastAccessInputs = (inputs.canAccessLocalSpaces, inputs.viewedTracker.lastLockAt)
+        }
+        let updateAll = changedSpaceKeys == nil || rolloverChanged || accessChanged
         var rolloverByKey: [String: RolloverCandidate] = [:]
         if !snapshot.rolloverCandidates.isEmpty {
             for candidate in snapshot.rolloverCandidates where rolloverByKey[candidate.spaceKey] == nil {

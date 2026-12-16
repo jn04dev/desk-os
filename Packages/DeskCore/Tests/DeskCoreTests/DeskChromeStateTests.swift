@@ -106,7 +106,8 @@ struct DeskChromeStateTests {
         permissions: [PermissionPrompt] = [],
         rolloverCandidates: [RolloverCandidate] = [],
         reviewQueue: ReviewQueueSummary? = .empty,
-        generatedAt: Double = 1_000
+        generatedAt: Double = 1_000,
+        security: SnapshotSecurityPolicy = .defaultPolicy
     ) -> DeskSnapshot {
         DeskSnapshot(
             schemaVersion: "desk-v2-2",
@@ -122,7 +123,7 @@ struct DeskChromeStateTests {
             voice: .standby,
             telemetry: .empty,
             reviewQueue: reviewQueue,
-            security: .defaultPolicy
+            security: security
         )
     }
 

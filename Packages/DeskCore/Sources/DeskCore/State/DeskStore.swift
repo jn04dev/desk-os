@@ -141,6 +141,16 @@ public final class DeskStore {
     /// Test hooks: snapshots applied so far, and the current stream generation.
     var appliedSnapshotCount: UInt64 { snapshotApplySequence }
     var currentSnapshotStreamGeneration: UInt64 { snapshotStreamGeneration }
+    var backgroundMergeMemoCount: Int { backgroundMergeMemo.count }
+    var hasPendingHiddenSnapshot: Bool { pendingHiddenSnapshot != nil }
+
+    /// Test hook: installs an unlocked private local session without Face ID, the keychain or the
+    /// server grant, so the lock paths can be exercised. Never called by the apps.
+    func installLocalUnlockForTesting(expiresAt: Date) {
+        isLocalUnlocked = true
+        localUnlockExpiresAt = expiresAt
+        localUnlockGeneration &+= 1
+    }
     /// Ordered list of active Space keys (mutated strictly when Space membership or order changes so
     /// root/router observers never subscribe to full `snapshot` updates).
     public private(set) var spaceKeys: [String] = []
@@ -267,9 +277,14 @@ public final class DeskStore {
     @ObservationIgnored private let lazyFeedRestFallbackDelay: TimeInterval
     /// Minimum spacing between snapshot applies while `appPresentation == .hidden` (A-10 / D-14).
     @ObservationIgnored private let hiddenSnapshotApplyInterval: Duration
-    @ObservationIgnored private var pendingHiddenSnapshot: (snapshot: DeskSnapshot, streamGeneration: UInt64)?
+    @ObservationIgnored private var pendingHiddenSnapshot: (snapshot: DeskSnapshot, streamGeneration: UInt64, localAccessEpoch: UInt64)?
+    /// Bumped by every path that revokes private local access (`redactPrivateLocalStateForLock()`).
+    /// A snapshot held back while hidden applies only if no lock happened since it arrived.
+    @ObservationIgnored private var localAccessEpoch: UInt64 = 0
     @ObservationIgnored private var lastHiddenApplyAt: ContinuousClock.Instant?
     @ObservationIgnored private var hiddenFlushTask: Task<Void, Never>?
+    /// When the scheduled hidden-mode flush fires (nil when none is scheduled). Read by tests.
+    @ObservationIgnored private(set) var hiddenFlushDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
     @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
@@ -1167,11 +1182,7 @@ public final class DeskStore {
                 isLocalUnlocked = false
                 localUnlockExpiresAt = nil
                 backgroundedSinceLocalUnlock = false
-                scrubPrivateLocalStateInMemory(preRedactionSpaces: previousSpaces)
-                protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
-                snapshot = Self.redactedSnapshotForLockedState(snapshot)
-                telemetrySnapshot = snapshot.telemetry
-                syncFeedSlices(from: snapshot, eager: true)
+                redactPrivateLocalStateForLock(preRedactionSpaces: previousSpaces)
                 let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
                 await auth.clearLocalUnlockSession()
                 if shouldDisconnectTerminal {
@@ -1343,6 +1354,20 @@ public final class DeskStore {
         }
     }
 
+    /// The one in-RAM lock redaction that every path revoking private local access runs (lock-mode
+    /// tightening, manual / expiry / background lock, expired unlock on scene activation). Scrubs the
+    /// private caches (incl. the LRU merge memo and any snapshot held back while hidden), bumps
+    /// `localAccessEpoch` so nothing taken in before the lock can apply afterwards, and redacts both
+    /// snapshots and every feed slice before returning.
+    private func redactPrivateLocalStateForLock(preRedactionSpaces: [Space]) {
+        localAccessEpoch &+= 1
+        scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
+        protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
+        snapshot = Self.redactedSnapshotForLockedState(snapshot)
+        telemetrySnapshot = snapshot.telemetry
+        syncFeedSlices(from: snapshot, eager: true)
+    }
+
     private func scrubPrivateLocalStateInMemory(preRedactionSpaces: [Space]) {
         let privateSpaceKeys = Set(preRedactionSpaces.filter(\.isPrivateLocal).map(\.spaceKey))
         scrubLocalOptimisticSends()
@@ -1374,13 +1399,13 @@ public final class DeskStore {
             return
         }
         localUnlockGeneration &+= 1
+        if wasUnlocked && isPaired {
+            // The stream is reconnected below; until then, drop anything the unlocked session sends
+            // (queued socket events included), so no private content lands after the redaction.
+            snapshotStreamGeneration &+= 1
+        }
         // Synchronously redact private local content in RAM before any await so UI & snapshots clear immediately.
-        let preRedactionSpaces = snapshot.spaces
-        scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
-        protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
-        snapshot = Self.redactedSnapshotForLockedState(snapshot)
-        telemetrySnapshot = snapshot.telemetry
-        syncFeedSlices(from: snapshot, eager: true)
+        redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces)
         let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
         await auth.clearLocalUnlockSession()
         if shouldDisconnectTerminal {
@@ -1592,12 +1617,11 @@ public final class DeskStore {
         localUnlockExpiresAt = nil
         backgroundedSinceLocalUnlock = false
         localUnlockGeneration &+= 1
-        let preRedactionSpaces = snapshot.spaces
-        scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
-        protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
-        snapshot = Self.redactedSnapshotForLockedState(snapshot)
-        telemetrySnapshot = snapshot.telemetry
-        syncFeedSlices(from: snapshot, eager: true)
+        if isPaired {
+            // Reconnected below; drop anything the expired session sends until then.
+            snapshotStreamGeneration &+= 1
+        }
+        redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces)
         let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
         Task { [weak self] in
             guard let self else { return }
@@ -2539,9 +2563,16 @@ public final class DeskStore {
 
     /// Internal (not private) so `DeskPerformanceBenchmarks` can drive the real apply path.
     func handleSnapshotEvent(_ event: SnapshotStreamEvent) {
-        if !event.isSnapshot {
+        switch event {
+        case .localUnlockExpired, .deviceRevoked:
+            // These revoke private local access: a snapshot held back while hidden was taken in under
+            // the old access, so drop it instead of applying it ahead of the lock.
+            discardPendingHiddenSnapshot()
+        case .connected, .disconnected:
             // A snapshot held back while hidden must land before any later event (A-03 ordering).
             flushPendingHiddenSnapshot()
+        case .snapshot:
+            break
         }
         switch event {
         case .connected:
@@ -2585,21 +2616,24 @@ public final class DeskStore {
         }
         let now = ContinuousClock.now
         if let last = lastHiddenApplyAt, now < last.advanced(by: hiddenSnapshotApplyInterval) {
-            pendingHiddenSnapshot = (snap, snapshotStreamGeneration)
+            pendingHiddenSnapshot = (snap, snapshotStreamGeneration, localAccessEpoch)
             scheduleHiddenFlush(at: last.advanced(by: hiddenSnapshotApplyInterval))
             return
         }
-        pendingHiddenSnapshot = nil
+        // Applying now supersedes anything held back; also cancel its flush timer.
+        discardPendingHiddenSnapshot()
         lastHiddenApplyAt = now
         applySnapshot(snap)
     }
 
     private func scheduleHiddenFlush(at deadline: ContinuousClock.Instant) {
         guard hiddenFlushTask == nil else { return }
+        hiddenFlushDeadline = deadline
         hiddenFlushTask = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
             self.hiddenFlushTask = nil
+            self.hiddenFlushDeadline = nil
             if self.appPresentation == .hidden {
                 self.lastHiddenApplyAt = .now
             }
@@ -2608,25 +2642,35 @@ public final class DeskStore {
     }
 
     /// Applies the held-back snapshot now (on return to visible, before a non-snapshot event, or when
-    /// the hidden interval elapses). Drops it if the stream restarted since it arrived.
+    /// the hidden interval elapses). Drops it if the stream restarted, private local access was
+    /// revoked, or a newer snapshot (e.g. a REST refresh) was applied since it arrived.
     private func flushPendingHiddenSnapshot() {
         hiddenFlushTask?.cancel()
         hiddenFlushTask = nil
+        hiddenFlushDeadline = nil
         guard let pending = pendingHiddenSnapshot else { return }
         pendingHiddenSnapshot = nil
-        guard pending.streamGeneration == snapshotStreamGeneration else { return }
+        guard pending.streamGeneration == snapshotStreamGeneration,
+              pending.localAccessEpoch == localAccessEpoch,
+              pending.snapshot.generatedAt >= lastSnapshotGeneratedAt
+        else { return }
         applySnapshot(pending.snapshot)
     }
 
     private func discardPendingHiddenSnapshot() {
         hiddenFlushTask?.cancel()
         hiddenFlushTask = nil
+        hiddenFlushDeadline = nil
         pendingHiddenSnapshot = nil
     }
 
     private func applySnapshot(_ wireSnap: DeskSnapshot, fromREST: Bool = false) {
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.snapshotApply)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.snapshotApply, signpostState) }
+        if fromREST {
+            // A REST snapshot is newer than anything the socket handed in while hidden.
+            discardPendingHiddenSnapshot()
+        }
         isApplyingSnapshot = true
         defer { isApplyingSnapshot = false }
         let nextProtocolWarning: String?
