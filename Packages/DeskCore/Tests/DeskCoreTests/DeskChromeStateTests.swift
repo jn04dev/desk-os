@@ -106,7 +106,8 @@ struct DeskChromeStateTests {
         permissions: [PermissionPrompt] = [],
         rolloverCandidates: [RolloverCandidate] = [],
         reviewQueue: ReviewQueueSummary? = .empty,
-        generatedAt: Double = 1_000
+        generatedAt: Double = 1_000,
+        security: SnapshotSecurityPolicy = .defaultPolicy
     ) -> DeskSnapshot {
         DeskSnapshot(
             schemaVersion: "desk-v2-2",
@@ -122,7 +123,7 @@ struct DeskChromeStateTests {
             voice: .standby,
             telemetry: .empty,
             reviewQueue: reviewQueue,
-            security: .defaultPolicy
+            security: security
         )
     }
 
@@ -195,6 +196,16 @@ struct DeskChromeStateTests {
         return store
     }
 
+    /// Polls `condition` on the main actor until it holds or `timeout` passes (no fixed sleeps).
+    static func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
     // MARK: - A-01: zero chrome invalidations on feed updates
 
     @Test("A background Space tail update invalidates no chrome reader")
@@ -213,9 +224,9 @@ struct DeskChromeStateTests {
     }
 
     @Test("A viewed Space tail update invalidates no chrome reader; only its feed slice changes")
-    func viewedTailUpdateInvalidatesNoChrome() {
+    func viewedTailUpdateInvalidatesNoChrome() throws {
         let store = Self.viewingAlpha()
-        let slice = try! #require(store.currentFeedSlice)
+        let slice = try #require(store.currentFeedSlice)
         #expect(slice.spaceKey == "alpha")
         let probe = ObservationProbe()
         ChromeReaders.trackAll(ChromeReaders.readers(store), on: probe)
@@ -480,17 +491,20 @@ struct DeskChromeStateTests {
         sink(.disconnected(error: "socket closed"))
         #expect(store.appliedSnapshotCount == before)
 
-        try await Task.sleep(for: .milliseconds(50))
+        // The disconnect is the last event queued, so once it has landed the batch is done.
+        #expect(await Self.waitUntil { !store.isConnected && store.connectionError == "socket closed" })
         #expect(store.appliedSnapshotCount == before + 1)
         #expect(store.snapshot.spaces.first { $0.spaceKey == "alpha" }?.feed.last?.text == "three")
         // The disconnect came after the snapshots, so it must win.
         #expect(!store.isConnected)
         #expect(store.connectionError == "socket closed")
 
-        // A stale generation's sink is ignored.
+        // A stale generation's sink is ignored. Its drain is queued on the main actor before the
+        // live sink's `.connected`, so once that lands the stale batch has been dropped.
         let staleSink = store.makeSnapshotEventSink(streamGeneration: store.currentSnapshotStreamGeneration &+ 1)
         staleSink(.snapshot(Self.fleet(alphaTail: "stale", generatedAt: 9)))
-        try await Task.sleep(for: .milliseconds(30))
+        sink(.connected)
+        #expect(await Self.waitUntil { store.isConnected })
         #expect(store.snapshot.spaces.first { $0.spaceKey == "alpha" }?.feed.last?.text == "three")
     }
 
@@ -531,8 +545,7 @@ struct DeskChromeStateTests {
         store.handleSnapshotEvent(.snapshot(Self.fleet(alphaTail: "h1", generatedAt: 1)))
         store.handleSnapshotEvent(.snapshot(Self.fleet(alphaTail: "h2", generatedAt: 2)))
         #expect(Self.alphaTail(store) == "h1")
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(Self.alphaTail(store) == "h2")
+        #expect(await Self.waitUntil { Self.alphaTail(store) == "h2" })
     }
 
     @Test("While hidden, a held-back snapshot lands before a later connection event")
