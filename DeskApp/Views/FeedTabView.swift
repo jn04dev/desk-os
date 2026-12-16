@@ -99,6 +99,8 @@ struct FeedTabView: View {
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("FeedTabView")
+        let _ = DeskSignpost.event(DeskSignpost.feedBody)
         let cachedOpenURL = resolvedOpenURLAction()
         let currentSlice = slice
         let entries = currentSlice?.groupedEntries ?? []
@@ -107,6 +109,7 @@ struct FeedTabView: View {
         // Stable per-calendar-day reference so SwiftUI skips re-rendering unchanged bubbles on each poll tick.
         let renderNow = Calendar.current.startOfDay(for: Date())
         let isWorking = currentSlice?.isActivelyWorking ?? false
+        let streamingEntryId = FeedStreamingTail.liveEntryID(in: entries, isWorking: isWorking)
         let isBusyTarget = currentSlice?.isBusyTarget ?? false
         let workingPhaseText = currentSlice?.workingPhaseText ?? "Thinking..."
         let liveStatusMode: FeedLiveStatusMode? = {
@@ -233,6 +236,7 @@ struct FeedTabView: View {
                                     case .message(let item):
                                         FeedBubbleView(
                                             item: item,
+                                            isStreaming: entry.id == streamingEntryId,
                                             isBookmarked: bookmarkedEntryIDs.contains(entry.id),
                                             referenceDate: renderNow,
                                             onContextAction: { action in
@@ -1900,18 +1904,21 @@ private func feedBlockContextMenuButtons(
 
 private struct FeedBubbleView: View, Equatable {
     let item: FeedItem
+    let isStreaming: Bool
     let isBookmarked: Bool
     let referenceDate: Date
     let onContextAction: @MainActor (FeedBlockContextAction) -> Void
     @Environment(\.deskPalette) private var palette
 
     nonisolated static func == (lhs: FeedBubbleView, rhs: FeedBubbleView) -> Bool {
-        lhs.item == rhs.item
+        lhs.isStreaming == rhs.isStreaming
+            && lhs.item == rhs.item
             && lhs.isBookmarked == rhs.isBookmarked
             && lhs.referenceDate == rhs.referenceDate
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("FeedBubbleView")
         let timestampText = FeedTimestampFormatter.format(isoString: item.at, now: referenceDate)
         VStack(alignment: item.role == .user ? .trailing : .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -1940,7 +1947,7 @@ private struct FeedBubbleView: View, Equatable {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                RichMarkdownView(text: item.text)
+                RichMarkdownView(text: item.text, isStreaming: isStreaming)
                     .equatable()
             }
             .padding(.horizontal, 13)
@@ -2002,50 +2009,87 @@ enum IOSInlineMarkdownCache {
         let key = InlineMarkdownCacheKey(text: content, isDark: palette.isDark)
         let byteCost = max(1, content.utf8.count)
         return shared.getOrInsert(key, cost: byteCost) {
-            let prepared = FileLinkParser.prepareInlineMarkdown(content)
-            guard var attributed = try? AttributedString(
-                markdown: prepared,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-            ) else {
-                return AttributedString(content)
+            makeAttributedString(for: content, palette: palette)
+        }
+    }
+
+    /// Styles `content` without touching the cache. The streaming reply's open tail uses this: its
+    /// text changes on every update, so caching it would only evict settled rows (JND-113).
+    static func makeAttributedString(for content: String, palette: DeskPalette) -> AttributedString {
+        let prepared = FileLinkParser.prepareInlineMarkdown(content)
+        guard var attributed = try? AttributedString(
+            markdown: prepared,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else {
+            return AttributedString(content)
+        }
+        for run in attributed.runs {
+            if let intent = run.inlinePresentationIntent, intent.contains(.code) {
+                attributed[run.range].swiftUI.backgroundColor = palette.surfaceMuted
+                attributed[run.range].swiftUI.foregroundColor = palette.inkPrimary
             }
-            for run in attributed.runs {
-                if let intent = run.inlinePresentationIntent, intent.contains(.code) {
-                    attributed[run.range].swiftUI.backgroundColor = palette.surfaceMuted
-                    attributed[run.range].swiftUI.foregroundColor = palette.inkPrimary
-                }
-                if run.link != nil {
-                    attributed[run.range].swiftUI.foregroundColor = palette.accent
-                    attributed[run.range].swiftUI.underlineStyle = .single
-                }
+            if run.link != nil {
+                attributed[run.range].swiftUI.foregroundColor = palette.accent
+                attributed[run.range].swiftUI.underlineStyle = .single
             }
-            return attributed
+        }
+        return attributed
+    }
+
+    /// Uncached styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
+    /// order (heading or paragraph: one; list: one per item; other blocks: none).
+    static func makeStyledPieces(for block: MarkdownBlock, palette: DeskPalette) -> [AttributedString] {
+        switch block {
+        case .heading(_, let text), .paragraph(let text):
+            return [makeAttributedString(for: text, palette: palette)]
+        case .list(let items):
+            return items.map { makeAttributedString(for: $0.text, palette: palette) }
+        case .codeBlock, .blockquote, .thematicBreak:
+            return []
         }
     }
 }
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with dedicated SF Mono code cards.
+///
+/// A settled row reads its blocks from the shared `MarkdownBlockCache` synchronously. The live row
+/// (`isStreaming`: the reply an agent is streaming) gets them from a `StreamingMarkdownRenderer`,
+/// which parses only the open tail, off the main actor, and never caches intermediate texts. Each
+/// block is its own `Equatable` view, so blocks that did not change are not rebuilt, and only the
+/// open tail's last blocks reveal new text over ~150 ms (JND-113).
 struct RichMarkdownView: View, Equatable {
     let text: String
+    var isStreaming: Bool = false
     @Environment(\.deskPalette) private var palette
+    @State private var renderer = StreamingMarkdownRenderer()
 
     nonisolated static func == (lhs: RichMarkdownView, rhs: RichMarkdownView) -> Bool {
-        lhs.text == rhs.text
+        lhs.isStreaming == rhs.isStreaming && lhs.text == rhs.text
     }
 
     var body: some View {
-        let blocks = MarkdownBlockParser.parseCached(text)
-        if blocks.isEmpty {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                Text(trimmed)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.inkPrimary)
-                    .textSelection(.enabled)
+        let _ = DeskBodyRunCounter.tick("RichMarkdownView")
+        let frame = isStreaming
+            ? renderer.liveFrame(for: text)
+            : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
+        Group {
+            if frame.blocks.isEmpty {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Text(trimmed)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.inkPrimary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                RichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
+                    .equatable()
             }
-        } else {
-            RichMarkdownBlocksView(blocks: blocks, isQuoted: false)
-                .equatable()
+        }
+        .onChange(of: text) { _, newText in
+            if isStreaming {
+                renderer.submit(newText)
+            }
         }
     }
 }
@@ -2053,27 +2097,166 @@ struct RichMarkdownView: View, Equatable {
 private struct RichMarkdownBlocksView: View, Equatable {
     let blocks: [MarkdownBlock]
     let isQuoted: Bool
-    @Environment(\.deskPalette) private var palette
+    var reveal: MarkdownStreamRevealState? = nil
 
     nonisolated static func == (lhs: RichMarkdownBlocksView, rhs: RichMarkdownBlocksView) -> Bool {
-        lhs.blocks == rhs.blocks && lhs.isQuoted == rhs.isQuoted
+        lhs.isQuoted == rhs.isQuoted
+            && lhs.reveal == rhs.reveal
+            && lhs.blocks == rhs.blocks
     }
 
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("RichMarkdownBlocksView")
         VStack(alignment: .leading, spacing: isQuoted ? 6 : 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                blockView(block, index: index)
+            // Identity is the block's index within this message (the row is keyed by entry id), so
+            // a settled block keeps its view and, being Equatable, is skipped when unchanged.
+            ForEach(blocks.indices, id: \.self) { index in
+                MarkdownBlockView(
+                    block: blocks[index],
+                    isFirst: index == 0,
+                    isQuoted: isQuoted,
+                    reveal: reveal?.blockReveal(at: index)
+                )
+                .equatable()
             }
         }
     }
+}
 
-    @ViewBuilder
-    private func blockView(_ block: MarkdownBlock, index: Int) -> some View {
+/// One Markdown block. Settled blocks (`reveal == nil`) draw once and are skipped by SwiftUI while
+/// they stay equal; the streaming reply's last blocks hand off to `MarkdownRevealingBlock`.
+private struct MarkdownBlockView: View, Equatable {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let reveal: MarkdownBlockReveal?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isFirst == rhs.isFirst
+            && lhs.isQuoted == rhs.isQuoted
+            && lhs.reveal == rhs.reveal
+            && lhs.block == rhs.block
+    }
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MarkdownBlockView")
+        if let reveal {
+            MarkdownRevealingBlock(block: block, isFirst: isFirst, isQuoted: isQuoted, reveal: reveal)
+        } else {
+            MarkdownBlockContent(block: block, isFirst: isFirst, isQuoted: isQuoted, styledPieces: nil, revealFrame: nil)
+        }
+    }
+}
+
+/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
+/// view's `TimelineView` content re-renders at frame rate while a reveal runs, and it only changes
+/// which glyphs are drawn (`MarkdownRevealTextRenderer`), never the layout, so the row's height
+/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
+/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+private struct MarkdownRevealingBlock: View {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let reveal: MarkdownBlockReveal
+    @Environment(\.deskPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Bumped when the reveal ends so the timeline pauses.
+    @State private var settleTick: UInt = 0
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MarkdownRevealingBlock")
+        let _ = settleTick
+        // Styled once per update, outside the timeline, and never cached (the text keeps changing).
+        let pieces = IOSInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
+        let isAnimating = !reduceMotion && reveal.isAnimating(at: Date().timeIntervalSinceReferenceDate)
+        TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+            let visibleUnits: Int? = isAnimating
+                ? reveal.visibleUnits(at: context.date.timeIntervalSinceReferenceDate)
+                : nil
+            MarkdownBlockContent(
+                block: block,
+                isFirst: isFirst,
+                isQuoted: isQuoted,
+                styledPieces: pieces,
+                revealFrame: MarkdownRevealFrame(reveal: reveal, visibleUnits: visibleUnits)
+            )
+            .opacity(visibleUnits == 0 ? 0 : 1)
+        }
+        .task(id: reveal) {
+            let remaining = reveal.reveal.endTime - Date().timeIntervalSinceReferenceDate
+            guard !reduceMotion, remaining > 0 else { return }
+            try? await Task.sleep(for: .seconds(remaining + 0.01))
+            if !Task.isCancelled {
+                settleTick &+= 1
+            }
+        }
+    }
+}
+
+/// One frame of a revealing block: how many units of the block are visible (`nil`: all).
+private struct MarkdownRevealFrame {
+    let reveal: MarkdownBlockReveal
+    let visibleUnits: Int?
+
+    /// Glyphs to draw for inline piece `index`.
+    func visibleGlyphs(ofPiece index: Int) -> Int {
+        guard let visibleUnits else { return .max }
+        return reveal.visibleUnits(ofPiece: index, blockVisibleUnits: visibleUnits)
+    }
+}
+
+/// Draws only the first `visibleGlyphs` glyphs of a `Text`, fading the next two in, for the
+/// streamed-text reveal. Layout is untouched, so the reveal never changes size or line wrapping.
+private struct MarkdownRevealTextRenderer: TextRenderer {
+    var visibleGlyphs: Int
+
+    private static let edgeOpacities: [Double] = [0.55, 0.22]
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        var glyphIndex = 0
+        for line in layout {
+            for run in line {
+                let runStart = glyphIndex
+                glyphIndex += run.count
+                if glyphIndex <= visibleGlyphs {
+                    context.draw(run)
+                    continue
+                }
+                for (offset, slice) in run.enumerated() {
+                    let glyph = runStart + offset
+                    if glyph < visibleGlyphs {
+                        context.draw(slice)
+                    } else if glyph - visibleGlyphs < Self.edgeOpacities.count {
+                        var faded = context
+                        faded.opacity = Self.edgeOpacities[glyph - visibleGlyphs]
+                        faded.draw(slice)
+                    } else {
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws one Markdown block. `styledPieces` (live tail) replaces the inline cache lookups;
+/// `revealFrame` (live tail) limits the drawn glyphs. Settled blocks pass `nil` for both.
+private struct MarkdownBlockContent: View {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let styledPieces: [AttributedString]?
+    let revealFrame: MarkdownRevealFrame?
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        // Runs at frame rate only inside a revealing leaf's timeline; once per change otherwise.
+        let _ = DeskBodyRunCounter.tick("MarkdownBlockContent")
         switch block {
         case .heading(let level, let content):
             if !content.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    inlineText(content)
+                    revealing(inlineText(content, piece: 0), piece: 0)
                         .font(headingFont(for: level))
                         .tracking(level >= 5 ? 0.2 : 0)
                         .foregroundStyle(headingColor(for: level))
@@ -2085,11 +2268,11 @@ private struct RichMarkdownBlocksView: View, Equatable {
                             .frame(height: 1)
                     }
                 }
-                .padding(.top, headingTopPadding(for: level, isFirst: index == 0))
+                .padding(.top, headingTopPadding(for: level, isFirst: isFirst))
             }
 
         case .paragraph(let content):
-            inlineText(content)
+            revealing(inlineText(content, piece: 0), piece: 0)
                 .font(.system(size: isQuoted ? 13.5 : 14))
                 .lineSpacing(2)
                 .foregroundStyle(isQuoted ? palette.inkSecondary : palette.inkPrimary)
@@ -2098,10 +2281,11 @@ private struct RichMarkdownBlocksView: View, Equatable {
 
         case .list(let items):
             VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         listMarkerView(item.marker, indentLevel: item.indentLevel)
-                        inlineText(item.text)
+                            .opacity(isPieceReached(index) ? 1 : 0)
+                        revealing(inlineText(item.text, piece: index), piece: index)
                             .font(.system(size: isQuoted ? 13.5 : 14))
                             .lineSpacing(2)
                             .foregroundStyle(isQuoted ? palette.inkSecondary : palette.inkPrimary)
@@ -2131,8 +2315,28 @@ private struct RichMarkdownBlocksView: View, Equatable {
                 .padding(.vertical, 4)
 
         case .codeBlock(let lang, let code):
-            IOSCodeBlockCard(language: lang, code: code)
+            IOSCodeBlockCard(
+                language: lang,
+                code: code,
+                visibleGlyphs: revealFrame.map { $0.visibleGlyphs(ofPiece: 0) }
+            )
         }
+    }
+
+    /// A settled block draws its text plainly; a revealing one always goes through the reveal
+    /// renderer (drawing everything once the reveal ends) so its structure never changes.
+    @ViewBuilder
+    private func revealing(_ text: Text, piece: Int) -> some View {
+        if let revealFrame {
+            text.textRenderer(MarkdownRevealTextRenderer(visibleGlyphs: revealFrame.visibleGlyphs(ofPiece: piece)))
+        } else {
+            text
+        }
+    }
+
+    private func isPieceReached(_ piece: Int) -> Bool {
+        guard let revealFrame else { return true }
+        return revealFrame.visibleGlyphs(ofPiece: piece) > 0
     }
 
     @ViewBuilder
@@ -2164,8 +2368,11 @@ private struct RichMarkdownBlocksView: View, Equatable {
         }
     }
 
-    private func inlineText(_ content: String) -> Text {
-        Text(IOSInlineMarkdownCache.attributedString(for: content, palette: palette))
+    private func inlineText(_ content: String, piece: Int) -> Text {
+        if let styledPieces, styledPieces.indices.contains(piece) {
+            return Text(styledPieces[piece])
+        }
+        return Text(IOSInlineMarkdownCache.attributedString(for: content, palette: palette))
     }
 
     private func headingFont(for level: Int) -> Font {
@@ -2197,6 +2404,8 @@ private struct RichMarkdownBlocksView: View, Equatable {
 private struct IOSCodeBlockCard: View {
     let language: String
     let code: String
+    /// `nil` for a settled block; glyphs to draw while the streaming reply reveals this block.
+    var visibleGlyphs: Int? = nil
     @Environment(\.deskPalette) private var palette
     @State private var copied = false
 
@@ -2227,7 +2436,7 @@ private struct IOSCodeBlockCard: View {
                 .buttonStyle(.plain)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
+                codeText
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(palette.inkPrimary)
                     .textSelection(.enabled)
@@ -2240,5 +2449,14 @@ private struct IOSCodeBlockCard: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(palette.hairline, lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    private var codeText: some View {
+        if let visibleGlyphs {
+            Text(code).textRenderer(MarkdownRevealTextRenderer(visibleGlyphs: visibleGlyphs))
+        } else {
+            Text(code)
+        }
     }
 }

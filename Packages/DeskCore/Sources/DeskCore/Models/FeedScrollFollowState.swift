@@ -313,6 +313,11 @@ public struct FeedScrollFollowState: Equatable, Sendable {
     public private(set) var pendingScrollToBottom: Bool
     public private(set) var scrollPhase: FeedScrollPhase
     public private(set) var isProgrammaticScrollInFlight: Bool
+    /// Content grew (or the viewport shrank) past the bottom while following and while a
+    /// programmatic scroll was in flight, so that scroll may stop short of the new bottom.
+    /// `FeedScrollController` turns it into a catch-up scroll. The streaming reply's blocks are
+    /// published off the main actor a moment after the tail-change scroll (JND-113).
+    public private(set) var hasDeferredRepin: Bool = false
     private var hasUserInteractedInCurrentGesture: Bool
 
     public init(
@@ -358,6 +363,12 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         isProgrammaticScrollInFlight = false
     }
 
+    /// Returns and clears `hasDeferredRepin`.
+    public mutating func takeDeferredRepin() -> Bool {
+        defer { hasDeferredRepin = false }
+        return hasDeferredRepin
+    }
+
     /// Processes a scroll phase transition from SwiftUI's `onScrollPhaseChange`.
     @discardableResult
     public mutating func handleScrollPhaseChange(
@@ -371,6 +382,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             isProgrammaticScrollInFlight = false
             hasUserInteractedInCurrentGesture = true
             pendingScrollToBottom = false
+            hasDeferredRepin = false
             return .cancelPendingScroll
         case .decelerating:
             if oldPhase == .interacting {
@@ -448,6 +460,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
                 if isAboveBottom && movedUpward {
                     isFollowingBottom = false
                     pendingScrollToBottom = false
+                    hasDeferredRepin = false
                     return .cancelPendingScroll
                 }
                 if !isFollowingBottom && movedDownward && new.distanceFromBottom <= Self.reLatchBottomThreshold {
@@ -458,8 +471,6 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             }
 
             if isFollowingBottom,
-               !isProgrammaticScrollInFlight,
-               scrollPhase != .animating,
                new.distanceFromBottom > Self.bottomRubberBandTolerance
             {
                 let contentOrInsetGrew =
@@ -467,6 +478,12 @@ public struct FeedScrollFollowState: Equatable, Sendable {
                     || (new.contentInsetBottom > old.contentInsetBottom + Self.scrollDeltaEpsilon)
                 let viewportShrank = new.visibleHeight < old.visibleHeight - Self.viewportResizeEpsilon
                 if contentOrInsetGrew || viewportShrank {
+                    guard !isProgrammaticScrollInFlight, scrollPhase != .animating else {
+                        // Not a duplicate repin now; the controller catches up once it knows the
+                        // in-flight scroll already ran (see `hasDeferredRepin`).
+                        hasDeferredRepin = true
+                        return .none
+                    }
                     return .repinToBottom
                 }
             }
@@ -483,6 +500,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             isFollowingBottom = false
             pendingScrollToBottom = false
             isProgrammaticScrollInFlight = false
+            hasDeferredRepin = false
             return .cancelPendingScroll
         }
 
@@ -494,6 +512,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             isFollowingBottom = false
             pendingScrollToBottom = false
             isProgrammaticScrollInFlight = false
+            hasDeferredRepin = false
             return .cancelPendingScroll
         }
 
@@ -560,6 +579,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
     public mutating func handleBecameActive() -> FeedTailUpdateEffect {
         scrollPhase = .idle
         isProgrammaticScrollInFlight = false
+        hasDeferredRepin = false
         hasUserInteractedInCurrentGesture = false
         guard isFollowingBottom else {
             return .none
@@ -595,6 +615,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         pendingScrollToBottom = false
         scrollPhase = .idle
         isProgrammaticScrollInFlight = false
+        hasDeferredRepin = false
         hasUserInteractedInCurrentGesture = false
     }
 }
@@ -616,6 +637,9 @@ public final class FeedScrollController {
     @ObservationIgnored private var scrollTask: Task<Void, Never>?
     @ObservationIgnored private var scrollTaskGeneration: UInt64 = 0
     @ObservationIgnored private var programmaticGuardDeadline: ContinuousClock.Instant?
+    /// The current scroll task already called `performScroll`, without animation, so content that
+    /// grows now is not covered by it.
+    @ObservationIgnored private var currentScrollRanUnanimated = false
     @ObservationIgnored private let nonAnimatedSettleDuration: Duration
     @ObservationIgnored private let animatedSettleDuration: Duration
     @ObservationIgnored public var onUIStateChange: ((_ isFollowingBottom: Bool, _ shouldShowJumpToLatestPill: Bool) -> Void)?
@@ -691,9 +715,16 @@ public final class FeedScrollController {
             state.endProgrammaticScroll()
         }
         guard old != new else { return .none }
-        let effect = state.handleScrollMetrics(from: old, to: new)
+        var effect = state.handleScrollMetrics(from: old, to: new)
         if effect == .cancelPendingScroll {
             cancelPendingScroll()
+        }
+        // Content grew while following, during a programmatic scroll's guard window. If no scroll
+        // is still to run (or the one that ran was unanimated), repin now; otherwise the pending
+        // scroll lands on the new bottom, or an animated one catches up when it settles.
+        if effect == .none, state.hasDeferredRepin, scrollTask == nil || currentScrollRanUnanimated {
+            _ = state.takeDeferredRepin()
+            effect = .repinToBottom
         }
         syncObservedUIState()
         return effect
@@ -779,6 +810,7 @@ public final class FeedScrollController {
         // Assert guard synchronously BEFORE yielding so any intervening layout-shift ticks stay guarded.
         state.beginProgrammaticScroll()
         programmaticGuardDeadline = ContinuousClock.now + settleDuration
+        currentScrollRanUnanimated = false
 
         scrollTask = Task { @MainActor [weak self] in
             // Wait one layout pass so composer height collapse and new bubble layout settle first.
@@ -795,10 +827,25 @@ public final class FeedScrollController {
 
             self.state.beginProgrammaticScroll()
             self.programmaticGuardDeadline = ContinuousClock.now + settleDuration
+            // This scroll lands on the bottom as laid out now, covering any growth so far.
+            _ = self.state.takeDeferredRepin()
             performScroll(shouldAnimate)
+            self.currentScrollRanUnanimated = !shouldAnimate
 
             try? await Task.sleep(for: settleDuration)
             guard !Task.isCancelled, self.scrollTaskGeneration == myGen else { return }
+            // Content that grew during an animated scroll is caught up once it has settled.
+            if self.state.takeDeferredRepin(),
+               isActive(),
+               self.state.isFollowingBottom,
+               !self.state.isUserScrollActive
+            {
+                self.programmaticGuardDeadline = ContinuousClock.now + self.nonAnimatedSettleDuration
+                performScroll(false)
+                self.currentScrollRanUnanimated = true
+                try? await Task.sleep(for: self.nonAnimatedSettleDuration)
+                guard !Task.isCancelled, self.scrollTaskGeneration == myGen else { return }
+            }
             self.finishProgrammaticScroll(generation: myGen)
         }
     }
