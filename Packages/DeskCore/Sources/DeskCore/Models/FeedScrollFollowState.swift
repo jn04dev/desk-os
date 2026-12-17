@@ -24,6 +24,8 @@ public enum FeedScrollPhase: Equatable, Hashable, Sendable {
 /// - `visibleMinY` is `geometry.visibleRect.minY`.
 /// - `visibleMaxY` is `geometry.visibleRect.maxY`.
 /// - `contentInsetBottom` is `geometry.contentInsets.bottom` (bottom safe area / composer inset).
+/// - `contentWidth` is `geometry.contentSize.width` (0 when unknown). A change means every bubble
+///   rewrapped (Mac split preview, window resize, rotation), never that the user scrolled.
 ///
 /// In SwiftUI `ScrollGeometry`, `visibleRect` is in content coordinate space where the bottom-most
 /// scrollable edge sits at `contentSize.height + contentInsets.bottom`.
@@ -33,19 +35,22 @@ public struct FeedScrollMetrics: Equatable, Sendable {
     public let visibleMinY: Double
     public let visibleMaxY: Double
     public let contentInsetBottom: Double
+    public let contentWidth: Double
 
     public init(
         contentHeight: Double,
         visibleHeight: Double,
         visibleMinY: Double,
         visibleMaxY: Double,
-        contentInsetBottom: Double = 0
+        contentInsetBottom: Double = 0,
+        contentWidth: Double = 0
     ) {
         self.contentHeight = contentHeight
         self.visibleHeight = visibleHeight
         self.visibleMinY = visibleMinY
         self.visibleMaxY = visibleMaxY
         self.contentInsetBottom = contentInsetBottom
+        self.contentWidth = contentWidth
     }
 
     /// Total scrollable vertical extent including the bottom content inset.
@@ -73,7 +78,8 @@ public struct FeedScrollMetrics: Equatable, Sendable {
             visibleHeight: quantize(visibleHeight),
             visibleMinY: quantize(visibleMinY),
             visibleMaxY: quantize(visibleMaxY),
-            contentInsetBottom: quantize(contentInsetBottom)
+            contentInsetBottom: quantize(contentInsetBottom),
+            contentWidth: quantize(contentWidth)
         )
     }
 }
@@ -271,6 +277,10 @@ public enum FeedScrollGeometryEffect: Equatable, Sendable {
     case none
     case cancelPendingScroll
     case repinToBottom
+    /// A scrolled-up reader's lines moved under them (width rewrap, rows above changed height):
+    /// put the viewport top back at `visibleMinY`, without animation. `FeedScrollController`
+    /// publishes it as `readingRestore`.
+    case restoreReadingPosition(visibleMinY: Double)
 }
 
 /// Side effect requested by `FeedScrollFollowState.handleTailChange` or `handleBecameActive`.
@@ -301,6 +311,11 @@ public enum FeedTailUpdateEffect: Equatable, Sendable {
 ///    all content + bottom inset fits inside the viewport without scrolling.
 /// 6. On foreground/tab activation (`handleBecameActive()`), stale scroll phases are cleared and
 ///    bottom-follow re-pins without animation if and only if `isFollowingBottom == true`.
+/// 7. Layout alone (a width rewrap, content or inset growth with no scroll movement) never
+///    disengages, even during a user scroll phase. A width change re-pins a follower and returns
+///    `.restoreReadingPosition` for a reader (JND-120).
+/// 8. While the user's finger rests on the Feed (`.tracking`) automatic follow scrolls wait
+///    (`hasDeferredRepin`) and run once the phase returns to `.idle`; explicit sends do not wait.
 public struct FeedScrollFollowState: Equatable, Sendable {
     public static let reLatchBottomThreshold: Double = 32
     public static let disengageUpwardDistanceThreshold: Double = 40
@@ -316,7 +331,8 @@ public struct FeedScrollFollowState: Equatable, Sendable {
     /// Content grew (or the viewport shrank) past the bottom while following and while a
     /// programmatic scroll was in flight, so that scroll may stop short of the new bottom.
     /// `FeedScrollController` turns it into a catch-up scroll. The streaming reply's blocks are
-    /// published off the main actor a moment after the tail-change scroll (JND-113).
+    /// published off the main actor a moment after the tail-change scroll (JND-113). Also set while
+    /// a finger rests on the Feed (`.tracking`) and for follow scrolls folded into an explicit one.
     public private(set) var hasDeferredRepin: Bool = false
     private var hasUserInteractedInCurrentGesture: Bool
 
@@ -428,6 +444,13 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             return .none
         }
 
+        if old.contentWidth > 0,
+           new.contentWidth > 0,
+           abs(new.contentWidth - old.contentWidth) > Self.viewportResizeEpsilon
+        {
+            return handleWidthReflow(from: old, to: new)
+        }
+
         let effectiveUserScrollActive = explicitUserScrollActive && scrollPhase != .animating
 
         let didViewportResize = abs(new.visibleHeight - old.visibleHeight) > Self.viewportResizeEpsilon
@@ -478,7 +501,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
                     || (new.contentInsetBottom > old.contentInsetBottom + Self.scrollDeltaEpsilon)
                 let viewportShrank = new.visibleHeight < old.visibleHeight - Self.viewportResizeEpsilon
                 if contentOrInsetGrew || viewportShrank {
-                    guard !isProgrammaticScrollInFlight, scrollPhase != .animating else {
+                    guard !isProgrammaticScrollInFlight, scrollPhase != .animating, scrollPhase != .tracking else {
                         // Not a duplicate repin now; the controller catches up once it knows the
                         // in-flight scroll already ran (see `hasDeferredRepin`).
                         hasDeferredRepin = true
@@ -505,7 +528,8 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         }
 
         // 2. Active user scroll gesture positioned clearly away from bottom without scrolling downward.
-        if !didViewportResize
+        //    Content or inset growth with no scroll movement is layout, not the user (invariant 7).
+        if !isPureLayoutShift
             && !isScrollingDownward
             && new.distanceFromBottom > Self.disengageUpwardDistanceThreshold
         {
@@ -526,6 +550,57 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         }
 
         return .none
+    }
+
+    /// A width change rewrapped every bubble (invariant 7). A follower stays pinned; a reader keeps
+    /// their place as a fraction of the content (`FeedReadingAnchor.reflowedMinY`).
+    private mutating func handleWidthReflow(
+        from old: FeedScrollMetrics,
+        to new: FeedScrollMetrics
+    ) -> FeedScrollGeometryEffect {
+        if isFollowingBottom {
+            guard new.distanceFromBottom > Self.bottomRubberBandTolerance else { return .none }
+            guard !isProgrammaticScrollInFlight,
+                  scrollPhase != .animating,
+                  scrollPhase != .tracking,
+                  scrollPhase != .interacting
+            else {
+                hasDeferredRepin = true
+                return .none
+            }
+            return .repinToBottom
+        }
+        // The reader's own drag decides where they are.
+        guard scrollPhase != .interacting else { return .none }
+        return .restoreReadingPosition(visibleMinY: FeedReadingAnchor.reflowedMinY(from: old, to: new))
+    }
+
+    /// Rows above a scrolled-up reader moved by `shift` points in content coordinates
+    /// (`FeedReadingAnchor.settle`): top rows dropped at the 150-row cap, the summary card or
+    /// decision banner resized. The scroll view kept its offset from the top, so the reader's lines
+    /// moved; returns the viewport top that puts them back. A follower, an active user scroll or a
+    /// resting finger gets `.none`.
+    public mutating func handleRowsAboveReaderShift(
+        _ shift: Double,
+        metrics: FeedScrollMetrics
+    ) -> FeedScrollGeometryEffect {
+        guard shift != 0,
+              !isFollowingBottom,
+              !isUserScrollActive,
+              scrollPhase != .tracking,
+              metrics.contentHeight > 0,
+              metrics.visibleHeight > 0
+        else { return .none }
+        return .restoreReadingPosition(
+            visibleMinY: FeedReadingAnchor.clampedMinY(metrics.visibleMinY + shift, in: metrics)
+        )
+    }
+
+    /// An automatic follow scroll folded into the explicit scroll already in flight: that scroll
+    /// catches up once it settles instead of being cancelled and restarted.
+    mutating func deferRepin() {
+        guard isFollowingBottom else { return }
+        hasDeferredRepin = true
     }
 
     /// Processes a change in the feed tail signature using the state machine's tracked `isUserScrollActive`.
@@ -564,6 +639,11 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         if isFollowingBottom {
             guard !explicitUserScrollActive else { return .none }
             hasUnreadBelow = false
+            if scrollPhase == .tracking {
+                // A finger rests on the Feed: catch up once it lifts (invariant 8).
+                hasDeferredRepin = true
+                return .none
+            }
             return .scrollToBottom(isExplicitUserAction: false)
         }
 
@@ -620,6 +700,13 @@ public struct FeedScrollFollowState: Equatable, Sendable {
     }
 }
 
+/// A scrolled-up reader's place to restore (`FeedScrollGeometryEffect.restoreReadingPosition`),
+/// published by `FeedScrollController.readingRestore`. `sequence` makes each request distinct.
+public struct FeedReadingRestore: Equatable, Sendable {
+    public let visibleMinY: Double
+    public let sequence: UInt64
+}
+
 /// Platform-agnostic `@MainActor` scroll controller shared by `MacFeedView` and iOS `FeedTabView`.
 ///
 /// Keeps `FeedScrollFollowState`, `scrollTask`, `scrollTaskGeneration`, and the programmatic scroll
@@ -632,8 +719,20 @@ public struct FeedScrollFollowState: Equatable, Sendable {
 public final class FeedScrollController {
     public private(set) var isFollowingBottom: Bool = true
     public private(set) var shouldShowJumpToLatestPill: Bool = false
+    /// The latest reader restore. Only the Feed's scroll-position modifier reads it, so a restore
+    /// re-runs that modifier and never the Feed body.
+    public private(set) var readingRestore: FeedReadingRestore?
 
     @ObservationIgnored private var state = FeedScrollFollowState()
+    @ObservationIgnored private var readingAnchor = FeedReadingAnchor()
+    @ObservationIgnored private var isReadingAnchorSettleScheduled = false
+    /// `contentWidth` at the last anchor settle: probes that moved because of a width change are
+    /// covered by the width restore, not added to it.
+    @ObservationIgnored private var readingAnchorSettleWidth: Double?
+    @ObservationIgnored private var lastMetrics: FeedScrollMetrics?
+    @ObservationIgnored private var readingRestoreSequence: UInt64 = 0
+    /// The scroll task is an explicit, animated scroll (send, Jump to latest).
+    @ObservationIgnored private var currentScrollIsAnimated = false
     @ObservationIgnored private var scrollTask: Task<Void, Never>?
     @ObservationIgnored private var scrollTaskGeneration: UInt64 = 0
     @ObservationIgnored private var programmaticGuardDeadline: ContinuousClock.Instant?
@@ -710,11 +809,19 @@ public final class FeedScrollController {
             state.beginProgrammaticScroll()
         }
 
+        var result = effect
         if effect == .cancelPendingScroll {
             cancelPendingScroll()
+        } else if newPhase == .idle,
+                  scrollTask == nil,
+                  state.isFollowingBottom,
+                  state.takeDeferredRepin()
+        {
+            // Follow scrolls that waited for a resting finger (or an earlier deferral) catch up.
+            result = .repinToBottom
         }
         syncObservedUIState()
-        return effect
+        return result
     }
 
     @discardableResult
@@ -727,19 +834,96 @@ public final class FeedScrollController {
             state.endProgrammaticScroll()
         }
         guard old != new else { return .none }
+        if new.contentHeight > 0, new.visibleHeight > 0 {
+            lastMetrics = new
+        }
         var effect = state.handleScrollMetrics(from: old, to: new)
         if effect == .cancelPendingScroll {
             cancelPendingScroll()
         }
         // Content grew while following, during a programmatic scroll's guard window. If no scroll
         // is still to run (or the one that ran was unanimated), repin now; otherwise the pending
-        // scroll lands on the new bottom, or an animated one catches up when it settles.
-        if effect == .none, state.hasDeferredRepin, scrollTask == nil || currentScrollRanUnanimated {
+        // scroll lands on the new bottom, or an animated one catches up when it settles. A resting
+        // finger or a user scroll waits for `.idle`.
+        if effect == .none,
+           state.hasDeferredRepin,
+           scrollTask == nil || currentScrollRanUnanimated,
+           !state.isUserScrollActive,
+           state.scrollPhase != .tracking
+        {
             _ = state.takeDeferredRepin()
             effect = .repinToBottom
         }
+        if case .restoreReadingPosition(let minY) = effect {
+            publishReadingRestore(visibleMinY: minY)
+        }
         syncObservedUIState()
         return effect
+    }
+
+    /// One of the oldest Feed rows (`FeedReadingAnchor.probeRowCount`) reports its top edge in
+    /// `FeedReadingAnchor.coordinateSpaceName` coordinates. Readings from one layout pass are
+    /// settled together on the next main-actor turn.
+    public func recordReadingProbe(rowID: String, minY: Double) {
+        readingAnchor.record(rowID: rowID, minY: minY)
+        scheduleReadingAnchorSettle()
+    }
+
+    /// A probed row disappeared (evicted, or no longer among the oldest rows).
+    public func removeReadingProbe(rowID: String) {
+        readingAnchor.remove(rowID: rowID)
+        scheduleReadingAnchorSettle()
+    }
+
+    private func scheduleReadingAnchorSettle() {
+        guard !isReadingAnchorSettleScheduled else { return }
+        isReadingAnchorSettleScheduled = true
+        Task { @MainActor [weak self] in
+            self?.settleReadingAnchor()
+        }
+    }
+
+    /// Settles the probe readings of the last layout pass and restores a scrolled-up reader whose
+    /// lines moved. Internal so tests can settle without waiting for the scheduled task.
+    @discardableResult
+    func settleReadingAnchor() -> FeedScrollGeometryEffect {
+        isReadingAnchorSettleScheduled = false
+        guard readingAnchor.hasPendingReadings else { return .none }
+        let width = lastMetrics?.contentWidth
+        let widthChanged = width != readingAnchorSettleWidth
+        readingAnchorSettleWidth = width
+        guard let metrics = lastMetrics else {
+            _ = readingAnchor.settle(readerMinY: 0)
+            return .none
+        }
+        let shift = readingAnchor.settle(readerMinY: metrics.visibleMinY)
+        // A rewrap moved every probe; the width restore already covers the reader.
+        guard !widthChanged else { return .none }
+        let effect = state.handleRowsAboveReaderShift(shift, metrics: metrics)
+        if case .restoreReadingPosition(let minY) = effect {
+            publishReadingRestore(visibleMinY: minY)
+        }
+        return effect
+    }
+
+    /// Publishes a reader restore and guards the jump it causes as programmatic, so it never reads
+    /// as the user scrolling (no disengage, no re-latch).
+    private func publishReadingRestore(visibleMinY: Double) {
+        state.beginProgrammaticScroll()
+        programmaticGuardDeadline = ContinuousClock.now + nonAnimatedSettleDuration
+        if let metrics = lastMetrics {
+            // The scroll view will report this offset; later restores and settles start from it.
+            lastMetrics = FeedScrollMetrics(
+                contentHeight: metrics.contentHeight,
+                visibleHeight: metrics.visibleHeight,
+                visibleMinY: visibleMinY,
+                visibleMaxY: visibleMinY + metrics.visibleHeight,
+                contentInsetBottom: metrics.contentInsetBottom,
+                contentWidth: metrics.contentWidth
+            )
+        }
+        readingRestoreSequence &+= 1
+        readingRestore = FeedReadingRestore(visibleMinY: visibleMinY, sequence: readingRestoreSequence)
     }
 
     @discardableResult
@@ -783,6 +967,9 @@ public final class FeedScrollController {
     public func resetForContextChange() {
         cancelPendingScroll()
         state.resetForContextChange()
+        readingAnchor.reset()
+        readingAnchorSettleWidth = nil
+        lastMetrics = nil
         syncObservedUIState()
     }
 
@@ -795,6 +982,7 @@ public final class FeedScrollController {
         scrollTaskGeneration &+= 1
         scrollTask?.cancel()
         scrollTask = nil
+        currentScrollIsAnimated = false
         programmaticGuardDeadline = nil
         state.endProgrammaticScroll()
         syncObservedUIState()
@@ -810,6 +998,13 @@ public final class FeedScrollController {
         isActive: @escaping @MainActor () -> Bool,
         performScroll: @escaping @MainActor (_ shouldAnimate: Bool) -> Void
     ) {
+        // A send or Jump to latest is gliding to the bottom: a follow scroll for a tail update
+        // (delivered, reconciled, live card) joins its catch-up instead of cancelling the glide
+        // and jumping (JND-120).
+        if scrollTask != nil, currentScrollIsAnimated, !isExplicitUserAction {
+            state.deferRepin()
+            return
+        }
         if scrollTask != nil {
             scrollTask?.cancel()
             scrollTask = nil
@@ -818,6 +1013,7 @@ public final class FeedScrollController {
         let myGen = scrollTaskGeneration
         let shouldAnimate = animated && isExplicitUserAction && !reduceMotion
         let settleDuration = shouldAnimate ? animatedSettleDuration : nonAnimatedSettleDuration
+        currentScrollIsAnimated = shouldAnimate
 
         // Assert guard synchronously BEFORE yielding so any intervening layout-shift ticks stay guarded.
         state.beginProgrammaticScroll()
@@ -856,6 +1052,8 @@ public final class FeedScrollController {
                 // may already have cleared the flag.
                 self.state.beginProgrammaticScroll()
                 self.programmaticGuardDeadline = ContinuousClock.now + self.nonAnimatedSettleDuration
+                // The glide is over; a follow scroll from here on may replace this catch-up.
+                self.currentScrollIsAnimated = false
                 performScroll(false)
                 self.currentScrollRanUnanimated = true
                 try? await Task.sleep(for: self.nonAnimatedSettleDuration)
@@ -868,6 +1066,7 @@ public final class FeedScrollController {
     private func finishProgrammaticScroll(generation myGen: UInt64) {
         guard scrollTaskGeneration == myGen else { return }
         scrollTask = nil
+        currentScrollIsAnimated = false
         programmaticGuardDeadline = nil
         state.endProgrammaticScroll()
         syncObservedUIState()
