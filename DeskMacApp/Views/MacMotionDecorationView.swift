@@ -214,9 +214,12 @@ final class MacMotionLayerView: NSView {
 
     /// The static frame of a pulse: its "from" scale and offset (what SwiftUI showed before the pulse).
     private static func restTransform(_ pulse: MacMotionPulse) -> CATransform3D {
-        var transform = CATransform3DMakeTranslation(0, pulse.fromOffsetY, 0)
-        transform = CATransform3DScale(transform, pulse.fromScale, pulse.fromScale, 1)
-        return transform
+        transform(offsetY: pulse.fromOffsetY, scale: pulse.fromScale)
+    }
+
+    /// Offset then scale about the layer's centre (SwiftUI `.scaleEffect` + `.offset`).
+    private static func transform(offsetY: CGFloat, scale: CGFloat) -> CATransform3D {
+        CATransform3DScale(CATransform3DMakeTranslation(0, offsetY, 0), scale, scale, 1)
     }
 
     private func applyColor() {
@@ -323,7 +326,8 @@ final class MacMotionLayerView: NSView {
         withoutActions { shimmerBand?.isHidden = true }
     }
 
-    /// Opacity (and scale / vertical offset when they move), eased in and out, autoreversing forever.
+    /// Opacity (and the transform when scale or vertical offset move), eased in and out, autoreversing
+    /// forever. Scale and offset are one composed `transform` animation, so neither overrides the other.
     private static func pulseAnimation(_ pulse: MacMotionPulse, beginTime: CFTimeInterval) -> CAAnimation {
         func part(_ keyPath: String, _ from: Any, _ to: Any) -> CABasicAnimation {
             let animation = CABasicAnimation(keyPath: keyPath)
@@ -334,11 +338,12 @@ final class MacMotionLayerView: NSView {
             return animation
         }
         var parts = [part("opacity", pulse.fromOpacity, pulse.toOpacity)]
-        if pulse.fromScale != 1 || pulse.toScale != 1 {
-            parts.append(part("transform.scale", pulse.fromScale, pulse.toScale))
-        }
-        if pulse.fromOffsetY != 0 || pulse.toOffsetY != 0 {
-            parts.append(part("transform.translation.y", pulse.fromOffsetY, pulse.toOffsetY))
+        if pulse.fromScale != pulse.toScale || pulse.fromOffsetY != pulse.toOffsetY {
+            parts.append(part(
+                "transform",
+                NSValue(caTransform3D: restTransform(pulse)),
+                NSValue(caTransform3D: transform(offsetY: pulse.toOffsetY, scale: pulse.toScale))
+            ))
         }
         let group = CAAnimationGroup()
         group.animations = parts
