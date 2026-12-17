@@ -326,6 +326,52 @@ private struct MacSpaceBookmarksSyncView: View {
     }
 }
 
+/// Applies `FeedScrollController.readingRestore` (a scrolled-up reader's place after a width
+/// rewrap or rows above changing height, JND-120) through a `ScrollPosition` owned here: SwiftUI's
+/// write-backs to the position re-run only this modifier, never `MacFeedView.body`. Applied inside
+/// the Feed `ScrollView`'s `.id(spaceKey)`, so a new Space starts from its default bottom anchor.
+private struct MacFeedReadingRestoreModifier: ViewModifier {
+    let scrollController: FeedScrollController
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onChange(of: scrollController.readingRestore) { _, restore in
+                guard let restore else { return }
+                var minY = restore.visibleMinY
+                // A position that already holds this point would not scroll again.
+                if let point = position.point, point.y == minY {
+                    minY += 0.5
+                }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    position.scrollTo(y: minY)
+                }
+            }
+    }
+}
+
+/// Reports one of the oldest Feed rows' top edge to `FeedScrollController` (`FeedReadingAnchor`),
+/// so rows dropped at the 150-row cap or a resized summary card never move a scrolled-up reader.
+private struct MacFeedReadingProbe: ViewModifier {
+    let rowID: String
+    let scrollController: FeedScrollController
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Double.self) { proxy in
+                Double(proxy.frame(in: .named(FeedReadingAnchor.coordinateSpaceName)).minY)
+            } action: { minY in
+                scrollController.recordReadingProbe(rowID: rowID, minY: minY)
+            }
+            .onDisappear {
+                scrollController.removeReadingProbe(rowID: rowID)
+            }
+    }
+}
+
 /// Isolated "Jump to latest" pill observing only `scrollController.shouldShowJumpToLatestPill`
 /// so scroll state transitions never invalidate `MacFeedView.body` or `MacFeedEntriesListView`.
 private struct MacFeedJumpToLatestPill: View {
@@ -476,7 +522,8 @@ struct MacFeedView: View, Equatable {
                                         bookmarkedEntryIDs: bookmarkedEntryIDs,
                                         referenceDate: renderNow,
                                         isDark: palette.isDark,
-                                        actions: bridge
+                                        actions: bridge,
+                                        scrollController: scrollController
                                     )
                                     .equatable()
                                     // Full width like the 1.4.4 list: an eager VStack sizes to its rows otherwise.
@@ -510,15 +557,24 @@ struct MacFeedView: View, Equatable {
                                         .id(Self.bottomAnchorID)
                                 }
                             }
+                            .coordinateSpace(.named(FeedReadingAnchor.coordinateSpaceName))
                         }
+                        .modifier(MacFeedReadingRestoreModifier(scrollController: scrollController))
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .id(renderState.spaceKey)
                         .onScrollPhaseChange { oldPhase, newPhase in
                             guard freezeCache.isActive else { return }
-                            _ = scrollController.handleScrollPhaseChange(
+                            let effect = scrollController.handleScrollPhaseChange(
                                 from: Self.feedScrollPhase(from: oldPhase),
                                 to: Self.feedScrollPhase(from: newPhase)
                             )
+                            if effect == .repinToBottom {
+                                scheduleScrollToBottom(
+                                    proxy: proxy,
+                                    animated: false,
+                                    isExplicitUserAction: false
+                                )
+                            }
                         }
                         .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
                             FeedScrollMetrics(
@@ -526,7 +582,8 @@ struct MacFeedView: View, Equatable {
                                 visibleHeight: Double(geo.visibleRect.height),
                                 visibleMinY: Double(geo.visibleRect.minY),
                                 visibleMaxY: Double(geo.visibleRect.maxY),
-                                contentInsetBottom: Double(geo.contentInsets.bottom)
+                                contentInsetBottom: Double(geo.contentInsets.bottom),
+                                contentWidth: Double(geo.contentSize.width)
                             ).quantized()
                         } action: { oldMetrics, newMetrics in
                             guard freezeCache.isActive else { return }
@@ -995,6 +1052,9 @@ private struct MacFeedEntriesListView: View, Equatable {
     let referenceDate: Date
     let isDark: Bool
     let actions: MacFeedRowActionBridge
+    /// Receives the oldest rows' positions (`MacFeedReadingProbe`). Same instance for the view's
+    /// life, so it is not part of `==`.
+    let scrollController: FeedScrollController
 
     @Environment(\.deskPalette) private var palette
 
@@ -1119,42 +1179,15 @@ private struct MacFeedEntriesListView: View, Equatable {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 64)
                 } else {
-                    ForEach(entries) { entry in
-                        switch entry {
-                        case .message(let item):
-                            MacFeedBubbleRow(
-                                spaceKey: spaceKey,
-                                spaceLabel: spaceLabel,
-                                spaceIsPrivateLocal: spaceIsPrivateLocal,
-                                entryId: entry.id,
-                                item: item,
-                                isStreaming: entry.id == streamingEntryId,
-                                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
-                                referenceDate: referenceDate,
-                                isDark: isDark,
-                                actions: actions
-                            )
-                            .equatable()
-                        case .activityGroup(let group):
-                            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
-                                ? []
-                                : Set(group.items.lazy.map { "step:\($0.id)" }.filter { bookmarkedEntryIDs.contains($0) })
-                            MacFeedActivityGroupRow(
-                                spaceKey: spaceKey,
-                                spaceLabel: spaceLabel,
-                                spaceIsPrivateLocal: spaceIsPrivateLocal,
-                                group: group,
-                                isBookmarked: bookmarkedEntryIDs.contains(group.id),
-                                bookmarkedStepIDs: stepBookmarks,
-                                referenceDate: referenceDate,
-                                isDark: isDark,
-                                actions: actions
-                            )
-                            .equatable()
-                        case .turnReceipt(let item, let receipt):
-                            MacTurnReceiptRow(item: item, receipt: receipt, isDark: isDark)
-                                .equatable()
-                        }
+                    // The oldest rows report their position so a scrolled-up reader keeps their
+                    // place when rows above change (JND-120). A row that becomes one of them is
+                    // rebuilt once, at the top of the history.
+                    ForEach(entries.prefix(FeedReadingAnchor.probeRowCount)) { entry in
+                        row(for: entry)
+                            .modifier(MacFeedReadingProbe(rowID: entry.id, scrollController: scrollController))
+                    }
+                    ForEach(entries.dropFirst(FeedReadingAnchor.probeRowCount)) { entry in
+                        row(for: entry)
                     }
                 }
             } else {
@@ -1162,6 +1195,45 @@ private struct MacFeedEntriesListView: View, Equatable {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 96)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func row(for entry: FeedDisplayEntry) -> some View {
+        switch entry {
+        case .message(let item):
+            MacFeedBubbleRow(
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
+                spaceIsPrivateLocal: spaceIsPrivateLocal,
+                entryId: entry.id,
+                item: item,
+                isStreaming: entry.id == streamingEntryId,
+                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
+                referenceDate: referenceDate,
+                isDark: isDark,
+                actions: actions
+            )
+            .equatable()
+        case .activityGroup(let group):
+            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
+                ? []
+                : Set(group.items.lazy.map { "step:\($0.id)" }.filter { bookmarkedEntryIDs.contains($0) })
+            MacFeedActivityGroupRow(
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
+                spaceIsPrivateLocal: spaceIsPrivateLocal,
+                group: group,
+                isBookmarked: bookmarkedEntryIDs.contains(group.id),
+                bookmarkedStepIDs: stepBookmarks,
+                referenceDate: referenceDate,
+                isDark: isDark,
+                actions: actions
+            )
+            .equatable()
+        case .turnReceipt(let item, let receipt):
+            MacTurnReceiptRow(item: item, receipt: receipt, isDark: isDark)
+                .equatable()
         }
     }
 

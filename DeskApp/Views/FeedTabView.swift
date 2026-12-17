@@ -8,6 +8,52 @@ private final class FeedTabRuntimeCache {
     var openURLAction: OpenURLAction?
 }
 
+/// Applies `FeedScrollController.readingRestore` (a scrolled-up reader's place after a width
+/// change or rows above changing height, JND-120) through a `ScrollPosition` owned here: SwiftUI's
+/// write-backs to the position re-run only this modifier, never `FeedTabView.body`. Applied inside
+/// the Feed `ScrollView`'s `.id(activeSpaceKey)`, so a new Space starts from its default bottom anchor.
+private struct FeedReadingRestoreModifier: ViewModifier {
+    let scrollController: FeedScrollController
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onChange(of: scrollController.readingRestore) { _, restore in
+                guard let restore else { return }
+                var minY = restore.visibleMinY
+                // A position that already holds this point would not scroll again.
+                if let point = position.point, point.y == minY {
+                    minY += 0.5
+                }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    position.scrollTo(y: minY)
+                }
+            }
+    }
+}
+
+/// Reports one of the oldest Feed rows' top edge to `FeedScrollController` (`FeedReadingAnchor`),
+/// so rows dropped at the 150-row cap or a resized summary card never move a scrolled-up reader.
+private struct FeedReadingProbe: ViewModifier {
+    let rowID: String
+    let scrollController: FeedScrollController
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Double.self) { proxy in
+                Double(proxy.frame(in: .named(FeedReadingAnchor.coordinateSpaceName)).minY)
+            } action: { minY in
+                scrollController.recordReadingProbe(rowID: rowID, minY: minY)
+            }
+            .onDisappear {
+                scrollController.removeReadingProbe(rowID: rowID)
+            }
+    }
+}
+
 /// Isolated "Jump to latest" pill observing only `scrollController.shouldShowJumpToLatestPill`
 /// so scroll state transitions never invalidate `FeedTabView.body`.
 private struct FeedJumpToLatestPill: View {
@@ -231,60 +277,27 @@ struct FeedTabView: View {
                             } else {
                                 let spaceKey = currentSlice.spaceKey
                                 let rowIsPrivate = currentSlice.isPrivateLocal
-                                ForEach(entries) { entry in
-                                    switch entry {
-                                    case .message(let item):
-                                        FeedBubbleView(
-                                            item: item,
-                                            isStreaming: entry.id == streamingEntryId,
-                                            isBookmarked: bookmarkedEntryIDs.contains(entry.id),
-                                            referenceDate: renderNow,
-                                            onContextAction: { action in
-                                                handleFeedItemContextAction(
-                                                    action,
-                                                    spaceKey: spaceKey,
-                                                    rowSpaceIsPrivateLocal: rowIsPrivate,
-                                                    item: item,
-                                                    entryId: entry.id
-                                                )
-                                            }
-                                        )
-                                        .equatable()
-                                    case .activityGroup(let group):
-                                        let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
-                                            ? []
-                                            : Set(group.items.compactMap { step in
-                                                let id = "step:\(step.id)"
-                                                return bookmarkedEntryIDs.contains(id) ? id : nil
-                                            })
-                                        FeedActivityGroupRow(
-                                            group: group,
-                                            isBookmarked: bookmarkedEntryIDs.contains(group.id),
-                                            bookmarkedStepIDs: stepBookmarks,
-                                            referenceDate: renderNow,
-                                            onGroupAction: { action in
-                                                handleActivityGroupContextAction(
-                                                    action,
-                                                    spaceKey: spaceKey,
-                                                    rowSpaceIsPrivateLocal: rowIsPrivate,
-                                                    group: group
-                                                )
-                                            },
-                                            onStepAction: { step, action in
-                                                handleFeedItemContextAction(
-                                                    action,
-                                                    spaceKey: spaceKey,
-                                                    rowSpaceIsPrivateLocal: rowIsPrivate,
-                                                    item: step,
-                                                    entryId: "step:\(step.id)"
-                                                )
-                                            }
-                                        )
-                                        .equatable()
-                                    case .turnReceipt(let item, let receipt):
-                                        TurnReceiptCardView(item: item, receipt: receipt)
-                                            .equatable()
-                                    }
+                                // The oldest rows report their position so a scrolled-up reader keeps
+                                // their place when rows above change (JND-120). A row that becomes one
+                                // of them is rebuilt once, at the top of the history.
+                                ForEach(entries.prefix(FeedReadingAnchor.probeRowCount)) { entry in
+                                    feedRow(
+                                        entry,
+                                        spaceKey: spaceKey,
+                                        rowIsPrivate: rowIsPrivate,
+                                        streamingEntryId: streamingEntryId,
+                                        renderNow: renderNow
+                                    )
+                                    .modifier(FeedReadingProbe(rowID: entry.id, scrollController: scrollController))
+                                }
+                                ForEach(entries.dropFirst(FeedReadingAnchor.probeRowCount)) { entry in
+                                    feedRow(
+                                        entry,
+                                        spaceKey: spaceKey,
+                                        rowIsPrivate: rowIsPrivate,
+                                        streamingEntryId: streamingEntryId,
+                                        renderNow: renderNow
+                                    )
                                 }
                             }
 
@@ -322,16 +335,25 @@ struct FeedTabView: View {
                                 .id(Self.bottomAnchorID)
                         }
                         }
+                        .coordinateSpace(.named(FeedReadingAnchor.coordinateSpaceName))
                     }
+                .modifier(FeedReadingRestoreModifier(scrollController: scrollController))
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .id(activeSpaceKey)
                 .onScrollPhaseChange { oldPhase, newPhase in
                     guard runtimeCache.isActive else { return }
-                    _ = scrollController.handleScrollPhaseChange(
+                    let effect = scrollController.handleScrollPhaseChange(
                         from: Self.mapScrollPhase(oldPhase),
                         to: Self.mapScrollPhase(newPhase)
                     )
+                    if effect == .repinToBottom {
+                        scheduleScrollToBottom(
+                            proxy: proxy,
+                            animated: false,
+                            isExplicitUserAction: false
+                        )
+                    }
                 }
                 .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
                     FeedScrollMetrics(
@@ -339,7 +361,8 @@ struct FeedTabView: View {
                         visibleHeight: Double(geo.visibleRect.height),
                         visibleMinY: Double(geo.visibleRect.minY),
                         visibleMaxY: Double(geo.visibleRect.maxY),
-                        contentInsetBottom: Double(geo.contentInsets.bottom)
+                        contentInsetBottom: Double(geo.contentInsets.bottom),
+                        contentWidth: Double(geo.contentSize.width)
                     ).quantized()
                 } action: { oldMetrics, newMetrics in
                     guard runtimeCache.isActive else { return }
@@ -488,6 +511,69 @@ struct FeedTabView: View {
                 .presentationDetents([.medium, .large])
         }
         .environment(\.openURL, cachedOpenURL)
+    }
+
+    @ViewBuilder
+    private func feedRow(
+        _ entry: FeedDisplayEntry,
+        spaceKey: String,
+        rowIsPrivate: Bool,
+        streamingEntryId: String?,
+        renderNow: Date
+    ) -> some View {
+        switch entry {
+        case .message(let item):
+            FeedBubbleView(
+                item: item,
+                isStreaming: entry.id == streamingEntryId,
+                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
+                referenceDate: renderNow,
+                onContextAction: { action in
+                    handleFeedItemContextAction(
+                        action,
+                        spaceKey: spaceKey,
+                        rowSpaceIsPrivateLocal: rowIsPrivate,
+                        item: item,
+                        entryId: entry.id
+                    )
+                }
+            )
+            .equatable()
+        case .activityGroup(let group):
+            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
+                ? []
+                : Set(group.items.compactMap { step in
+                    let id = "step:\(step.id)"
+                    return bookmarkedEntryIDs.contains(id) ? id : nil
+                })
+            FeedActivityGroupRow(
+                group: group,
+                isBookmarked: bookmarkedEntryIDs.contains(group.id),
+                bookmarkedStepIDs: stepBookmarks,
+                referenceDate: renderNow,
+                onGroupAction: { action in
+                    handleActivityGroupContextAction(
+                        action,
+                        spaceKey: spaceKey,
+                        rowSpaceIsPrivateLocal: rowIsPrivate,
+                        group: group
+                    )
+                },
+                onStepAction: { step, action in
+                    handleFeedItemContextAction(
+                        action,
+                        spaceKey: spaceKey,
+                        rowSpaceIsPrivateLocal: rowIsPrivate,
+                        item: step,
+                        entryId: "step:\(step.id)"
+                    )
+                }
+            )
+            .equatable()
+        case .turnReceipt(let item, let receipt):
+            TurnReceiptCardView(item: item, receipt: receipt)
+                .equatable()
+        }
     }
 
     private static func mapScrollPhase(_ phase: ScrollPhase) -> FeedScrollPhase {
