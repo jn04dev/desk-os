@@ -128,6 +128,43 @@ struct FeedScrollReadingAnchorTests {
         )
         #expect(effect == .none)
         #expect(state.isFollowingBottom)
+        // ... and it catches up once the phase returns to idle (never stranded above the bottom).
+        #expect(state.hasDeferredRepin)
+    }
+
+    @Test("A follower whose own scroll phase hid streamed growth is re-pinned on idle, not stranded")
+    @MainActor
+    func followerCatchesUpAfterUserPhase() {
+        let controller = FeedScrollController()
+        controller.handleScrollPhaseChange(from: .idle, to: .interacting)
+        controller.handleScrollPhaseChange(from: .interacting, to: .decelerating)
+        let tail = controller.handleTailChange(
+            from: Self.signature(lastTextLength: 400),
+            to: Self.signature(lastTextLength: 437, fingerprint: 2),
+            hasVisibleContent: true
+        )
+        #expect(tail == .none)
+        let geometry = controller.handleScrollMetrics(
+            from: Self.metrics(content: 4275, minY: 3675),
+            to: Self.metrics(content: 4375, minY: 3675)
+        )
+        #expect(geometry == .none)
+        #expect(controller.isFollowingBottom)
+        #expect(!controller.shouldShowJumpToLatestPill)
+        #expect(controller.handleScrollPhaseChange(from: .decelerating, to: .idle) == .repinToBottom)
+    }
+
+    @Test("A width change that rewraps nothing taller asks for no restore")
+    @MainActor
+    func widthChangeWithoutRewrapDoesNothing() {
+        let controller = Self.readingController()
+        let effect = controller.handleScrollMetrics(
+            from: Self.metrics(content: 4275, minY: 2142, width: 785),
+            to: Self.metrics(content: 4275, minY: 2142, width: 760)
+        )
+        #expect(effect == .none)
+        #expect(controller.readingRestore == nil)
+        #expect(!controller.isFollowingBottom)
     }
 
     @Test("Split preview opens and closes while reading: the reader keeps their place, follow stays off")
@@ -330,6 +367,86 @@ struct FeedScrollReadingAnchorTests {
         reader.recordReadingProbe(rowID: "r1", minY: 340)
         #expect(reader.settleReadingAnchor() == .none)
         #expect(reader.readingRestore?.sequence == sequence)
+    }
+
+    /// Rows 1-4 move up 174 pt (row 0 dropped at the cap) with content shrinking to match.
+    @MainActor
+    static func evict(_ controller: FeedScrollController, width: Double = 785, from content: Double = 4276) {
+        controller.removeReadingProbe(rowID: "r0")
+        for (id, y) in [("r1", 18.0), ("r2", 192), ("r3", 366), ("r4", 540)] {
+            controller.recordReadingProbe(rowID: id, minY: y)
+        }
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: content, minY: 2142, width: width),
+            to: Self.metrics(content: content - 144, minY: 2142, width: width)
+        )
+    }
+
+    @MainActor
+    static func seedProbes(_ controller: FeedScrollController) {
+        for (id, y) in [("r0", 18.0), ("r1", 192), ("r2", 366), ("r3", 540)] {
+            controller.recordReadingProbe(rowID: id, minY: y)
+        }
+        controller.settleReadingAnchor()
+    }
+
+    @Test("A width change that moved no probe never swallows a later eviction restore")
+    @MainActor
+    func probeSilentWidthChangeKeepsLaterRestores() {
+        let controller = Self.readingController()
+        Self.seedProbes(controller)
+        // Nothing rewraps taller (short rows): no restore, and no probe reports.
+        _ = controller.handleScrollMetrics(
+            from: Self.metrics(content: 4275, minY: 2142, width: 785),
+            to: Self.metrics(content: 4276, minY: 2142, width: 700)
+        )
+        #expect(controller.settleReadingAnchor() == .none)  // the scheduled next-turn settle
+        let sequence = controller.readingRestore?.sequence
+        Self.evict(controller, width: 700)
+        #expect(controller.settleReadingAnchor() == .restoreReadingPosition(visibleMinY: 1968))
+        #expect(controller.readingRestore?.sequence != sequence)
+    }
+
+    @Test("Probes that settle before the first metrics still anchor the first eviction")
+    @MainActor
+    func coldStartProbesAnchorFirstEviction() {
+        let controller = FeedScrollController()
+        Self.seedProbes(controller)
+        controller.handleScrollPhaseChange(from: .idle, to: .interacting)
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: 4276, minY: 3676),
+            to: Self.metrics(content: 4276, minY: 2142)
+        )
+        controller.handleScrollPhaseChange(from: .interacting, to: .idle)
+        #expect(!controller.isFollowingBottom)
+        Self.evict(controller)
+        #expect(controller.settleReadingAnchor() == .restoreReadingPosition(visibleMinY: 1968))
+    }
+
+    @Test("Probe moves while the Feed is covered only refresh the baseline")
+    @MainActor
+    func inactiveFeedProbesNeverRestore() {
+        let controller = Self.readingController()
+        Self.seedProbes(controller)
+        controller.isFeedActive = false
+        // The window is resized behind Queue: rows rewrap, geometry is not forwarded.
+        for (id, y) in [("r0", 18.0), ("r1", 260), ("r2", 502), ("r3", 744)] {
+            controller.recordReadingProbe(rowID: id, minY: y)
+        }
+        #expect(controller.settleReadingAnchor() == .none)
+        #expect(controller.readingRestore == nil)
+
+        controller.isFeedActive = true
+        // Next eviction is measured from the refreshed positions: r3 744 -> 502.
+        controller.removeReadingProbe(rowID: "r0")
+        for (id, y) in [("r1", 18.0), ("r2", 260), ("r3", 502), ("r4", 744)] {
+            controller.recordReadingProbe(rowID: id, minY: y)
+        }
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: 4275, minY: 2142),
+            to: Self.metrics(content: 4033, minY: 2142)
+        )
+        #expect(controller.settleReadingAnchor() == .restoreReadingPosition(visibleMinY: 1900))
     }
 
     // MARK: - 3. Streaming while reading

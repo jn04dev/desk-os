@@ -53,6 +53,13 @@ public struct FeedScrollMetrics: Equatable, Sendable {
         self.contentWidth = contentWidth
     }
 
+    /// True when the content width changed since `old` (both known): every bubble rewrapped.
+    public func hasRewrapped(from old: FeedScrollMetrics) -> Bool {
+        old.contentWidth > 0
+            && contentWidth > 0
+            && abs(contentWidth - old.contentWidth) > FeedScrollFollowState.viewportResizeEpsilon
+    }
+
     /// Total scrollable vertical extent including the bottom content inset.
     public var totalScrollableHeight: Double {
         contentHeight + contentInsetBottom
@@ -312,8 +319,9 @@ public enum FeedTailUpdateEffect: Equatable, Sendable {
 /// 6. On foreground/tab activation (`handleBecameActive()`), stale scroll phases are cleared and
 ///    bottom-follow re-pins without animation if and only if `isFollowingBottom == true`.
 /// 7. Layout alone (a width rewrap, content or inset growth with no scroll movement) never
-///    disengages, even during a user scroll phase. A width change re-pins a follower and returns
-///    `.restoreReadingPosition` for a reader (JND-120).
+///    disengages, even during a user scroll phase; a follower then catches up once the phase
+///    returns to `.idle`. A width change re-pins a follower and returns `.restoreReadingPosition`
+///    for a reader (JND-120).
 /// 8. While the user's finger rests on the Feed (`.tracking`) automatic follow scrolls wait
 ///    (`hasDeferredRepin`) and run once the phase returns to `.idle`; explicit sends do not wait.
 public struct FeedScrollFollowState: Equatable, Sendable {
@@ -444,10 +452,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             return .none
         }
 
-        if old.contentWidth > 0,
-           new.contentWidth > 0,
-           abs(new.contentWidth - old.contentWidth) > Self.viewportResizeEpsilon
-        {
+        if new.hasRewrapped(from: old) {
             return handleWidthReflow(from: old, to: new)
         }
 
@@ -549,6 +554,15 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             hasUnreadBelow = false
         }
 
+        // 4. Layout pushed the bottom away under a follower's own scroll phase: catch up once the
+        //    phase returns to `.idle` (invariant 7), unless the user scrolls away first.
+        if isFollowingBottom,
+           isPureLayoutShift,
+           new.distanceFromBottom > Self.bottomRubberBandTolerance
+        {
+            hasDeferredRepin = true
+        }
+
         return .none
     }
 
@@ -572,7 +586,10 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         }
         // The reader's own drag decides where they are.
         guard scrollPhase != .interacting else { return .none }
-        return .restoreReadingPosition(visibleMinY: FeedReadingAnchor.reflowedMinY(from: old, to: new))
+        let target = FeedReadingAnchor.reflowedMinY(from: old, to: new)
+        // Nothing rewrapped taller or shorter: the reader is already in place.
+        guard abs(target - new.visibleMinY) >= FeedReadingAnchor.minimumShift else { return .none }
+        return .restoreReadingPosition(visibleMinY: target)
     }
 
     /// Rows above a scrolled-up reader moved by `shift` points in content coordinates
@@ -637,7 +654,11 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         }
 
         if isFollowingBottom {
-            guard !explicitUserScrollActive else { return .none }
+            guard !explicitUserScrollActive else {
+                // The follower's own scroll phase: catch up on `.idle` (invariant 7).
+                hasDeferredRepin = true
+                return .none
+            }
             hasUnreadBelow = false
             if scrollPhase == .tracking {
                 // A finger rests on the Feed: catch up once it lifts (invariant 8).
@@ -726,10 +747,15 @@ public final class FeedScrollController {
     @ObservationIgnored private var state = FeedScrollFollowState()
     @ObservationIgnored private var readingAnchor = FeedReadingAnchor()
     @ObservationIgnored private var isReadingAnchorSettleScheduled = false
-    /// `contentWidth` at the last anchor settle: probes that moved because of a width change are
-    /// covered by the width restore, not added to it.
-    @ObservationIgnored private var readingAnchorSettleWidth: Double?
+    /// Probe moves in the current layout pass are not rows above the reader changing: a width
+    /// rewrap (the width restore covers the reader) or the Feed being inactive (its scroll geometry
+    /// is not tracked). The next settle folds them into the baseline without restoring.
+    @ObservationIgnored private var isReadingAnchorRestoreSuppressed = false
     @ObservationIgnored private var lastMetrics: FeedScrollMetrics?
+    /// False while the Feed is covered or on another tab: the views stop forwarding scroll
+    /// geometry then, so probe moves only refresh the baseline. Set by the views with their
+    /// `isActive`.
+    @ObservationIgnored public var isFeedActive = true
     @ObservationIgnored private var readingRestoreSequence: UInt64 = 0
     /// The scroll task is an explicit, animated scroll (send, Jump to latest).
     @ObservationIgnored private var currentScrollIsAnimated = false
@@ -837,6 +863,11 @@ public final class FeedScrollController {
         if new.contentHeight > 0, new.visibleHeight > 0 {
             lastMetrics = new
         }
+        if new.hasRewrapped(from: old) {
+            // The probes rewrapped too; consumed by a settle on the next turn even if none moved.
+            isReadingAnchorRestoreSuppressed = true
+            scheduleReadingAnchorSettle()
+        }
         var effect = state.handleScrollMetrics(from: old, to: new)
         if effect == .cancelPendingScroll {
             cancelPendingScroll()
@@ -866,12 +897,18 @@ public final class FeedScrollController {
     /// settled together on the next main-actor turn.
     public func recordReadingProbe(rowID: String, minY: Double) {
         readingAnchor.record(rowID: rowID, minY: minY)
+        if !isFeedActive {
+            isReadingAnchorRestoreSuppressed = true
+        }
         scheduleReadingAnchorSettle()
     }
 
     /// A probed row disappeared (evicted, or no longer among the oldest rows).
     public func removeReadingProbe(rowID: String) {
         readingAnchor.remove(rowID: rowID)
+        if !isFeedActive {
+            isReadingAnchorRestoreSuppressed = true
+        }
         scheduleReadingAnchorSettle()
     }
 
@@ -888,17 +925,15 @@ public final class FeedScrollController {
     @discardableResult
     func settleReadingAnchor() -> FeedScrollGeometryEffect {
         isReadingAnchorSettleScheduled = false
+        let suppressed = isReadingAnchorRestoreSuppressed || !isFeedActive
+        isReadingAnchorRestoreSuppressed = false
         guard readingAnchor.hasPendingReadings else { return .none }
-        let width = lastMetrics?.contentWidth
-        let widthChanged = width != readingAnchorSettleWidth
-        readingAnchorSettleWidth = width
         guard let metrics = lastMetrics else {
             _ = readingAnchor.settle(readerMinY: 0)
             return .none
         }
         let shift = readingAnchor.settle(readerMinY: metrics.visibleMinY)
-        // A rewrap moved every probe; the width restore already covers the reader.
-        guard !widthChanged else { return .none }
+        guard !suppressed else { return .none }
         let effect = state.handleRowsAboveReaderShift(shift, metrics: metrics)
         if case .restoreReadingPosition(let minY) = effect {
             publishReadingRestore(visibleMinY: minY)
@@ -968,7 +1003,7 @@ public final class FeedScrollController {
         cancelPendingScroll()
         state.resetForContextChange()
         readingAnchor.reset()
-        readingAnchorSettleWidth = nil
+        isReadingAnchorRestoreSuppressed = false
         lastMetrics = nil
         syncObservedUIState()
     }

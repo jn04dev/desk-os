@@ -362,7 +362,8 @@ private struct MacFeedReadingProbe: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: Double.self) { proxy in
-                Double(proxy.frame(in: .named(FeedReadingAnchor.coordinateSpaceName)).minY)
+                // Whole points: sub-point float drift is not a move.
+                Double(proxy.frame(in: .named(FeedReadingAnchor.coordinateSpaceName)).minY.rounded())
             } action: { minY in
                 scrollController.recordReadingProbe(rowID: rowID, minY: minY)
             }
@@ -612,6 +613,7 @@ struct MacFeedView: View, Equatable {
                     }
                     .onAppear {
                         freezeCache.isActive = isActive
+                        scrollController.isFeedActive = isActive
                         lastObservedSpaceKey = renderState.spaceKey
                         if isActive {
                             store.markSpaceFeedViewed(renderState.space)
@@ -622,6 +624,7 @@ struct MacFeedView: View, Equatable {
                     }
                     .onChange(of: isActive) { _, active in
                         freezeCache.isActive = active
+                        scrollController.isFeedActive = active
                         if !active {
                             composerFocused = false
                             scrollController.cancelPendingScroll()
