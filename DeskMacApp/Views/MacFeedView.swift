@@ -1804,12 +1804,27 @@ private struct MacFeedOptimisticBubbleView: View {
     var isAnimating: Bool = true
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var borderPulse = false
 
+    /// JND-120: the Sending pulse is a Core Animation decoration and runs only while the Feed is active,
+    /// the window can be seen, Reduce Motion and Low Power Mode are off.
     private var shouldPulse: Bool {
-        isAnimating && !reduceMotion && send.phase == .sending
+        isAnimating
+            && send.phase == .sending
+            && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
     }
+
+    private var borderPulse: MacMotionPulse {
+        MacMotionPulse(
+            restOpacity: send.phase == .sending ? 0.24 : 0.32,
+            fromOpacity: 0.24,
+            toOpacity: 0.54,
+            period: 0.9
+        )
+    }
+
+    private static let dotPulse = MacMotionPulse(restOpacity: 0.35, fromOpacity: 0.35, toOpacity: 1.0, period: 0.9)
 
     private var timestampText: String {
         FeedTimestampFormatter.format(date: send.sentAt, now: referenceDate)
@@ -1846,21 +1861,12 @@ private struct MacFeedOptimisticBubbleView: View {
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        palette.accent.opacity(
-                            send.phase == .sending
-                                ? (borderPulse ? 0.54 : 0.24)
-                                : 0.32
-                        ),
-                        lineWidth: 1
-                    )
-                    .animation(
-                        shouldPulse
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MacMotionDecorationView(
+                    decoration: .pulsingBorder(cornerRadius: 12, lineWidth: 1, pulse: borderPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .allowsHitTesting(false)
             )
             .opacity(send.phase == .sending ? 0.92 : 1.0)
             .animation(.easeOut(duration: 0.2), value: send.phase)
@@ -1878,13 +1884,7 @@ private struct MacFeedOptimisticBubbleView: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     appeared = true
                 }
-                if shouldPulse {
-                    borderPulse = true
-                }
             }
-        }
-        .onChange(of: shouldPulse) { _, active in
-            borderPulse = active
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
@@ -1898,16 +1898,13 @@ private struct MacFeedOptimisticBubbleView: View {
     private var deliveryStatusChip: some View {
         HStack(spacing: 4) {
             if send.phase == .sending {
-                Circle()
-                    .fill(palette.accent)
-                    .frame(width: 5, height: 5)
-                    .opacity(borderPulse ? 1.0 : 0.35)
-                    .animation(
-                        shouldPulse
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MacMotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 5, pulse: Self.dotPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .frame(width: 5, height: 5)
+                .allowsHitTesting(false)
                 Text("Sending")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.inkSecondary)
@@ -1933,12 +1930,12 @@ private struct MacFeedLiveStatusCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var shimmerSweep = false
     @State private var isScrolledIntoView = true
 
-    /// B-12: the dots, border pulse and shimmer run only while the Feed is active, the card is scrolled
-    /// into view, the window can be seen and Reduce Motion is off. Otherwise the animated views are
-    /// removed (which really stops them) and the static card shows.
+    /// B-12 / JND-120: the dots, border pulse and shimmer run only while the Feed is active, the card is
+    /// scrolled into view, the window can be seen, Reduce Motion and Low Power Mode are off. They are
+    /// Core Animation decorations (`MacMotionDecorationView`), never SwiftUI `repeatForever`, so they
+    /// do not re-render the window's DisplayList every frame. Otherwise the static card shows.
     private var shouldAnimate: Bool {
         isAnimating
             && isScrolledIntoView
@@ -1976,14 +1973,25 @@ private struct MacFeedLiveStatusCard: View {
         }
     }
 
-    private var showsShimmer: Bool {
+    /// The sweep belongs to Sending / Waiting; Working shows the dots instead.
+    private var hasShimmer: Bool {
         switch mode {
         case .sending, .waitingForReply:
-            return shouldAnimate
+            return true
         case .working:
             return false
         }
     }
+
+    private static let borderPulse = MacMotionPulse(restOpacity: 0.28, fromOpacity: 0.28, toOpacity: 0.54, period: 1.15)
+    private static let dotPulse = MacMotionPulse(
+        restOpacity: 0.35,
+        fromOpacity: 0.35,
+        toOpacity: 1.0,
+        fromOffsetY: 1.0,
+        toOffsetY: -2.5,
+        period: 0.6
+    )
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacFeedLiveStatusCard")
@@ -2010,46 +2018,23 @@ private struct MacFeedLiveStatusCard: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(accentColor.opacity(palette.isDark ? 0.10 : 0.08))
                 .overlay {
-                    if showsShimmer {
-                        GeometryReader { geo in
-                            let bandWidth = max(72, geo.size.width * 0.38)
-                            LinearGradient(
-                                colors: [.clear, accentColor.opacity(palette.isDark ? 0.18 : 0.14), .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: bandWidth)
-                            .offset(x: shimmerSweep ? geo.size.width : -bandWidth)
-                            .animation(
-                                .linear(duration: 1.55).repeatForever(autoreverses: false),
-                                value: shimmerSweep
-                            )
-                            .onAppear {
-                                shimmerSweep = false
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    shimmerSweep = true
-                                }
-                            }
-                            .onDisappear {
-                                shimmerSweep = false
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    if hasShimmer {
+                        MacMotionDecorationView(
+                            decoration: .shimmer(cornerRadius: 11, minimumBandWidth: 72, bandFraction: 0.38, period: 1.55),
+                            color: accentColor.opacity(palette.isDark ? 0.18 : 0.14),
+                            isAnimated: shouldAnimate
+                        )
                         .allowsHitTesting(false)
                     }
                 }
         }
         .overlay {
-            if shouldAnimate {
-                MacRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(accentColor.opacity(pulse ? 0.54 : 0.28), lineWidth: 1)
-                }
-            } else {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
-            }
+            MacMotionDecorationView(
+                decoration: .pulsingBorder(cornerRadius: 11, lineWidth: 1, pulse: Self.borderPulse),
+                color: accentColor,
+                isAnimated: shouldAnimate
+            )
+            .allowsHitTesting(false)
         }
         .animation(.easeInOut(duration: 0.22), value: mode)
         .opacity(appeared ? 1 : 0)
@@ -2061,11 +2046,6 @@ private struct MacFeedLiveStatusCard: View {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                     appeared = true
                 }
-            }
-        }
-        .onChange(of: shouldAnimate) { _, active in
-            if !active {
-                shimmerSweep = false
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
@@ -2084,21 +2064,12 @@ private struct MacFeedLiveStatusCard: View {
                 .fill(accentColor)
                 .frame(width: 8, height: 8)
         } else {
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { index in
-                    MacRepeatingPulse(
-                        animation: .easeInOut(duration: 0.6)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.16)
-                    ) { pulse in
-                        Circle()
-                            .fill(accentColor)
-                            .frame(width: 5, height: 5)
-                            .opacity(pulse ? 1.0 : 0.35)
-                            .offset(y: pulse ? -2.5 : 1.0)
-                    }
-                }
-            }
+            MacMotionDecorationView(
+                decoration: .bouncingDots(count: 3, diameter: 5, spacing: 3, stagger: 0.16, pulse: Self.dotPulse),
+                color: accentColor,
+                isAnimated: true
+            )
+            .allowsHitTesting(false)
         }
     }
 }

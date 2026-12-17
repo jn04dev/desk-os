@@ -7,6 +7,9 @@ import SwiftUI
 // container that hides a subtree without removing it (opacity 0 behind Queue / Roadmap / Fleet, under a
 // Full Width preview) adds cover with `.deskSurfaceCovered(when:)`. Leaf views read
 // `\.deskSurfaceVisibility` and the DeskCore rules (`isOnScreen`, `allowsRepeatingAnimation`).
+//
+// JND-120: repeating decorations on macOS are Core Animation (`MacMotionDecorationView`), never SwiftUI
+// `repeatForever`, which re-renders the whole window every display frame.
 
 private struct DeskSurfaceVisibilityKey: EnvironmentKey {
     static let defaultValue: DeskSurfaceVisibility = .visible
@@ -32,25 +35,5 @@ extension View {
     /// Marks this subtree as not visible while `hidden` is true (it stays mounted but cannot be seen).
     func deskSurfaceCovered(when hidden: Bool) -> some View {
         modifier(DeskSurfaceCoverModifier(isHidden: hidden))
-    }
-}
-
-/// Runs one `repeatForever` animation only while it is mounted.
-///
-/// Callers mount it only while `DeskSurfaceVisibility.allowsRepeatingAnimation(reduceMotion:)` holds and
-/// show a static view otherwise. Removing the view from the tree is what really stops the animation:
-/// flipping a flag on a view that stays mounted can leave a repeating animation running.
-struct MacRepeatingPulse<Content: View>: View {
-    let animation: Animation
-    @ViewBuilder let content: (_ phase: Bool) -> Content
-
-    @State private var phase = false
-
-    var body: some View {
-        content(phase)
-            .animation(animation, value: phase)
-            .onAppear {
-                phase = true
-            }
     }
 }
