@@ -29,6 +29,8 @@ struct DeskMacApp: App {
     private let nowPlayingController = MacNowPlayingVoiceController()
     private let notificationManager = MacNotificationManager()
     private let presentationMonitor = MacAppPresentationMonitor()
+    /// JND-120: Low Power Mode stops repeating decorations.
+    private let powerStateMonitor = DeskPowerStateMonitor()
 
     init() {
         let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
@@ -69,6 +71,7 @@ struct DeskMacApp: App {
                 store.notifier = notificationManager
                 appDelegate.attach(store: store, updater: updater)
                 presentationMonitor.start(store: store)
+                powerStateMonitor.start(store: store)
             }
         }
         .windowStyle(.titleBar)

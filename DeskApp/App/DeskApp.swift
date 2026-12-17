@@ -8,6 +8,8 @@ struct DeskIOSApp: App {
     @Environment(\.scenePhase) private var scenePhase
     private let nowPlayingController = NowPlayingVoiceController()
     private let notificationManager = DeskNotificationManager()
+    /// JND-120: Low Power Mode stops repeating decorations.
+    private let powerStateMonitor = DeskPowerStateMonitor()
 
     init() {
         let engine = IOSAudioDuplexEngine()
@@ -32,6 +34,7 @@ struct DeskIOSApp: App {
                 .onAppear {
                     store.voice.remoteControlBridge = nowPlayingController
                     store.notifier = notificationManager
+                    powerStateMonitor.start(store: store)
                 }
         }
         // JND-113 D-14: the one place iOS reports visibility. `.inactive` stays visible; see
