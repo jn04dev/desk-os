@@ -1,0 +1,307 @@
+import DeskCore
+import SwiftUI
+import UIKit
+
+/// iPhone's focused Agenda surface. It reads the same stored chrome slice as macOS, so the top-bar
+/// badge and this sheet never subscribe to the streamed feed.
+struct AgendaSheetView: View {
+    @Bindable var store: DeskStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.deskPalette) private var palette
+    @State private var newTaskTitle = ""
+    @State private var selectedDetail: AgendaDetail?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    taskEntry
+                    agendaSection(title: "NEEDS YOU", tint: palette.blocked) {
+                        ForEach(store.chrome.agenda.permissions) { prompt in
+                            AgendaRow(title: prompt.promptText, subtitle: prompt.spaceLabel, tint: palette.blocked) {
+                                selectedDetail = .permission(prompt)
+                            }
+                        }
+                        ForEach(store.chrome.agenda.decisions) { decision in
+                            AgendaRow(title: decision.question, subtitle: decision.space, tint: palette.accent) {
+                                selectedDetail = .decision(decision)
+                            }
+                        }
+                        ForEach(store.chrome.agenda.urgentReviewItems) { item in
+                            AgendaRow(title: item.title, subtitle: item.spaceLabel ?? "Urgent review", tint: palette.blocked) {
+                                selectedDetail = .review(item)
+                            }
+                        }
+                        if store.chrome.agenda.needsYouCount == 0 {
+                            emptyText("Nothing needs your attention")
+                        }
+                    }
+
+                    agendaSection(title: "TODAY'S AGENDA", tint: palette.accent) {
+                        ForEach(store.chrome.agenda.agendaReviewItems) { item in
+                            AgendaRow(title: item.title, subtitle: item.subtitle ?? item.spaceLabel ?? "Daily task", tint: palette.accent) {
+                                selectedDetail = .review(item)
+                            }
+                        }
+                        if store.chrome.agenda.agendaReviewItems.isEmpty {
+                            emptyText("Your agenda is clear")
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(palette.canvas)
+            .navigationTitle("Agenda")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(item: $selectedDetail) { detail in
+                AgendaDetailSheet(store: store, detail: detail) { link in
+                    selectedDetail = nil
+                    dismiss()
+                    DispatchQueue.main.async {
+                        if let scheme = URL(string: link)?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                            if let url = URL(string: link) { UIApplication.shared.open(url) }
+                        } else {
+                            _ = store.openReviewQueueLink(link)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var taskEntry: some View {
+        HStack(spacing: 8) {
+            TextField("Add to today's agenda", text: $newTaskTitle)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(addTask)
+            Button(action: addTask) {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 34, height: 34)
+                    .background(palette.accent, in: Circle())
+                    .foregroundStyle(.black)
+            }
+            .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private func agendaSection<Content: View>(title: String, tint: Color, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(palette.inkTertiary)
+                Spacer()
+            }
+            content()
+        }
+        .padding(12)
+        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.24), lineWidth: 1))
+    }
+
+    private func emptyText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(palette.inkTertiary)
+            .padding(.vertical, 8)
+    }
+
+    private func addTask() {
+        let title = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        newTaskTitle = ""
+        Task {
+            if !(await store.createReviewTask(title: title)) {
+                newTaskTitle = title
+            }
+        }
+    }
+}
+
+private struct AgendaRow: View {
+    let title: String
+    let subtitle: String
+    let tint: Color
+    let action: () -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Circle().fill(tint).frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(2)
+                    Text(subtitle).font(.system(size: 11, design: .monospaced)).foregroundStyle(palette.inkTertiary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.inkTertiary)
+            }
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private enum AgendaDetail: Identifiable {
+    case permission(PermissionPrompt)
+    case decision(DecisionCard)
+    case review(ReviewQueueItem)
+
+    var id: String {
+        switch self {
+        case .permission(let value): return "permission:\(value.id)"
+        case .decision(let value): return "decision:\(value.id)"
+        case .review(let value): return "review:\(value.id)"
+        }
+    }
+}
+
+private struct AgendaDetailSheet: View {
+    let store: DeskStore
+    let detail: AgendaDetail
+    let onOpenLink: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.deskPalette) private var palette
+    @State private var isSubmitting = false
+    @State private var undoQueue = DeskUndoableActionQueue()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(title).font(.system(size: 21, weight: .semibold)).foregroundStyle(palette.inkPrimary)
+                    Text(bodyText).font(.system(size: 15)).foregroundStyle(palette.inkSecondary).textSelection(.enabled)
+                    metadata
+                    actions
+                    if let pending = undoQueue.pending {
+                        HStack(spacing: 8) {
+                            Text(pending.label).font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                            Button("Send now") { undoQueue.commitNow() }
+                            Button("Undo") { cancelPending() }.buttonStyle(.borderedProminent)
+                        }
+                        .padding(10)
+                        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .padding(20)
+            }
+            .background(palette.canvas)
+            .navigationTitle("Details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+            }
+            .onDisappear { undoQueue.commitNow() }
+        }
+    }
+
+    private var title: String {
+        switch detail {
+        case .permission: return "Permission request"
+        case .decision: return "Open decision"
+        case .review(let item): return item.title
+        }
+    }
+
+    private var bodyText: String {
+        switch detail {
+        case .permission(let prompt): return prompt.promptText
+        case .decision(let card): return card.text.isEmpty ? card.question : card.text
+        case .review(let item): return item.subtitle ?? item.title
+        }
+    }
+
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            switch detail {
+            case .permission(let prompt):
+                Text("Space  \(prompt.spaceLabel)")
+                Text("Agent  \(prompt.agent.rawValue.uppercased())")
+            case .decision(let card):
+                Text("Space  \(card.space)")
+                Text("Source  \(card.groupLabel)")
+            case .review(let item):
+                Text("Priority  \(item.priority.rawValue.capitalized)")
+                Text("Source  \(item.source ?? item.kind.rawValue)")
+                if let path = item.linkPath { Text("Link  \(path)").textSelection(.enabled) }
+            }
+        }
+        .font(.system(size: 12, design: .monospaced))
+        .foregroundStyle(palette.inkTertiary)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        switch detail {
+        case .permission(let prompt):
+            HStack {
+                Button("Allow") { scheduleDecisive(id: "permission:\(prompt.id)", label: "Allow · \(prompt.spaceLabel)") { await store.respondToPermission(prompt, responseText: "allow_once") } }.buttonStyle(.borderedProminent).disabled(isSubmitting || undoQueue.isPending(targetID: "permission:\(prompt.id)"))
+                Button("Deny") { scheduleDecisive(id: "permission:\(prompt.id)", label: "Deny · \(prompt.spaceLabel)") { await store.respondToPermission(prompt, responseText: "deny") } }.buttonStyle(.bordered).disabled(isSubmitting || undoQueue.isPending(targetID: "permission:\(prompt.id)"))
+            }
+        case .decision(let card):
+            HStack {
+                Button("Approve") { scheduleDecisive(id: "decision:\(card.id)", label: "Approve · \(card.space)") { await store.answerDecision(card, yes: true) } }.buttonStyle(.borderedProminent).disabled(isSubmitting || undoQueue.isPending(targetID: "decision:\(card.id)"))
+                Button("Deny") { scheduleDecisive(id: "decision:\(card.id)", label: "Deny · \(card.space)") { await store.answerDecision(card, yes: false, customAnswer: "No") } }.buttonStyle(.bordered).disabled(isSubmitting || undoQueue.isPending(targetID: "decision:\(card.id)"))
+            }
+        case .review(let item):
+            HStack {
+                Button("Complete") { respond { await store.setReviewItemStatus(id: item.id, status: .done) } }.buttonStyle(.borderedProminent).disabled(isSubmitting)
+                Button("Dismiss") { respond { await store.setReviewItemStatus(id: item.id, status: .dismissed) } }.buttonStyle(.bordered).disabled(isSubmitting)
+                if let link = item.linkPath {
+                    Button(isExternalLink(link) ? "Open Link" : "Open Preview") {
+                        onOpenLink(link)
+                    }.buttonStyle(.bordered).disabled(isSubmitting)
+                }
+            }
+        }
+    }
+
+    private func respond(_ operation: @escaping @MainActor () async -> Bool) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        Task { @MainActor in
+            if await operation() {
+                dismiss()
+            } else {
+                isSubmitting = false
+            }
+        }
+    }
+
+    private func isExternalLink(_ value: String) -> Bool {
+        guard let scheme = URL(string: value)?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func scheduleDecisive(
+        id: String,
+        label: String,
+        operation: @escaping @MainActor () async -> Bool
+    ) {
+        guard !isSubmitting, !undoQueue.isPending(targetID: id) else { return }
+        isSubmitting = true
+        undoQueue.schedule(targetID: id, label: label) {
+            let ok = await operation()
+            isSubmitting = false
+            if ok {
+                dismiss()
+            } else {
+                store.showToast("Could not complete that agenda action.", isError: true)
+            }
+        }
+    }
+
+    private func cancelPending() {
+        isSubmitting = false
+        _ = undoQueue.cancel()
+    }
+}

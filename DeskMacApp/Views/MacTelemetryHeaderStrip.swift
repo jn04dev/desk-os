@@ -62,6 +62,7 @@ struct MacTelemetryHeaderStrip: View {
             proxy.size.width.rounded()
         } action: { newWidth in
             if availableWidth != newWidth { availableWidth = newWidth }
+            if newWidth < Self.quotaMinWidth { showQuotas = false }
         }
     }
 
@@ -77,16 +78,17 @@ struct MacTelemetryHeaderStrip: View {
                         .frame(width: 6, height: 6)
                 } else {
                     ForEach(machines) { machine in
-                        Circle()
-                            .fill(miniColor(machine))
-                            .frame(width: 6, height: 6)
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(miniColor(machine))
+                                .frame(width: 6, height: 6)
+                            if showCaption {
+                                Text(shortMachineLabel(machine.label))
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(palette.inkSecondary)
+                            }
+                        }
                     }
-                }
-                if showCaption {
-                    Text(FleetDashboardFormatter.headerMachineCountLabel(machines))
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
                 }
             }
             .fixedSize()
@@ -154,6 +156,14 @@ struct MacTelemetryHeaderStrip: View {
         case .warn: return palette.waiting
         case .idle: return palette.inkTertiary
         }
+    }
+
+    private func shortMachineLabel(_ label: String) -> String {
+        let lower = label.lowercased()
+        if lower.contains("mini-jn") { return "JN" }
+        if lower.contains("mini-cg") { return "CG" }
+        if lower.contains("mini-iv") { return "IV" }
+        return String(label.prefix(3)).uppercased()
     }
 }
 

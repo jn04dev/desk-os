@@ -4,6 +4,8 @@ import SwiftUI
 enum NavigationShelfSection: String, CaseIterable, Identifiable {
     case spaces = "Spaces"
     case queue = "Queue"
+
+    var displayTitle: String { self == .queue ? "Agenda" : rawValue }
     case roadmap = "Roadmap"
     case fleet = "Fleet"
 
@@ -256,7 +258,7 @@ struct NavigationShelfView: View {
                     }
                 } label: {
                     HStack(spacing: 3.5) {
-                        Text(section.rawValue)
+                        Text(section.displayTitle)
                             .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)

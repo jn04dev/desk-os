@@ -14,7 +14,7 @@ struct MacWorkspaceView: View {
     let notificationManager: MacNotificationManager
 
     @Environment(\.deskPalette) private var palette
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var sidebarWidth: CGFloat = 245
     @State private var filePreviewSplitFraction: CGFloat = 0.5
     @State private var isFilePreviewFullWidth = false
     @State private var actionCache = MacWorkspaceActionCache()
@@ -41,17 +41,21 @@ struct MacWorkspaceView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            MacSidebarView(store: store, router: router)
-                .navigationSplitViewColumnWidth(min: 215, ideal: 245, max: 310)
-        } detail: {
+        HStack(spacing: 0) {
+            if router.isSidebarExpanded {
+                MacSidebarView(store: store, router: router)
+                    .frame(width: sidebarWidth)
+                MacSidebarResizeDivider(width: $sidebarWidth)
+            }
+
             VStack(spacing: 0) {
                 MacOperationsTopHeaderBar(
                     store: store,
                     router: router,
                     updater: updater,
                     isViewingSpace: isViewingSpace,
-                    isAgendaRailExpanded: $router.isAgendaRailExpanded
+                    isAgendaRailExpanded: $router.isAgendaRailExpanded,
+                    isSidebarExpanded: $router.isSidebarExpanded
                 )
 
                 splitAwareDetailContainer
@@ -66,8 +70,8 @@ struct MacWorkspaceView: View {
                     isFilePreviewFullWidth = false
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .navigationSplitViewStyle(.balanced)
         .sheet(isPresented: $router.showSettings) {
             MacSettingsSheet(store: store, updater: updater, notificationManager: notificationManager)
                 .environment(\.deskPalette, palette)
@@ -238,31 +242,32 @@ struct MacWorkspaceView: View {
         ZStack {
             // Keep the feed and rail mounted across Roadmap switches so Feed scroll position and
             // unsent drafts are preserved seamlessly. Hidden chrome keeps the same width.
-            HStack(spacing: 0) {
-                spaceWorkspaceColumn
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .opacity(isViewingSpace ? 1 : 0)
-                    .allowsHitTesting(isViewingSpace)
-                    .disabled(!isViewingSpace)
-                    .accessibilityHidden(!isViewingSpace)
-                    .deskSurfaceCovered(when: !isViewingSpace)
+            // The rail lane changes in one unanimated pass. The rail itself owns the smooth motion,
+            // so markdown bubbles never reflow on every animation frame.
+            spaceWorkspaceColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.trailing, router.isAgendaRailExpanded ? 305 : 0)
+                .opacity(isViewingSpace ? 1 : 0)
+                .allowsHitTesting(isViewingSpace)
+                .disabled(!isViewingSpace)
+                .accessibilityHidden(!isViewingSpace)
+                .deskSurfaceCovered(when: !isViewingSpace)
+                .zIndex(isViewingSpace ? 1 : 0)
 
-                if router.isAgendaRailExpanded {
-                    Rectangle()
-                        .fill(palette.hairline)
-                        .frame(width: 1)
-                        .opacity(isViewingSpace ? 1 : 0)
-                    MacAgendaRail(store: store, router: router)
-                        .frame(width: 304)
-                        .opacity(isViewingSpace ? 1 : 0)
-                        .allowsHitTesting(isViewingSpace)
-                        .disabled(!isViewingSpace)
-                        .accessibilityHidden(!isViewingSpace)
-                        .deskSurfaceCovered(when: !isViewingSpace)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
+            HStack(spacing: 0) {
+                Rectangle().fill(palette.hairline).frame(width: 1)
+                MacAgendaRail(store: store, router: router)
+                    .frame(width: 304)
             }
-            .zIndex(isViewingSpace ? 1 : 0)
+            .background(palette.surface)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .offset(x: isViewingSpace && router.isAgendaRailExpanded ? 0 : 305)
+            .animation(.easeOut(duration: 0.16), value: router.isAgendaRailExpanded)
+            .allowsHitTesting(isViewingSpace && router.isAgendaRailExpanded)
+            .disabled(!isViewingSpace || !router.isAgendaRailExpanded)
+            .accessibilityHidden(!isViewingSpace || !router.isAgendaRailExpanded)
+            .deskSurfaceCovered(when: !isViewingSpace || !router.isAgendaRailExpanded)
+            .zIndex(3)
 
             switch router.destination {
             case .roadmap:
@@ -414,6 +419,7 @@ private struct MacOperationsTopHeaderBar: View {
     @Bindable var updater: MacUpdateManager
     let isViewingSpace: Bool
     @Binding var isAgendaRailExpanded: Bool
+    @Binding var isSidebarExpanded: Bool
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -423,6 +429,17 @@ private struct MacOperationsTopHeaderBar: View {
         let waitingSpaces = chrome.waitingSpaces
 
         HStack(spacing: 8) {
+            Button {
+                isSidebarExpanded.toggle()
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isSidebarExpanded ? palette.inkPrimary : palette.inkSecondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help(isSidebarExpanded ? "Hide Spaces sidebar" : "Show Spaces sidebar")
+
             HStack(spacing: 2) {
                 // 1. Active Space / Spaces
                 Button {
@@ -556,9 +573,7 @@ private struct MacOperationsTopHeaderBar: View {
 
                 if isViewingSpace {
                     Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            isAgendaRailExpanded.toggle()
-                        }
+                        isAgendaRailExpanded.toggle()
                     } label: {
                         Image(systemName: "sidebar.right")
                             .font(.system(size: 11, weight: .medium))
@@ -594,7 +609,8 @@ private struct MacOperationsTopHeaderBar: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 5)
+        .padding(.top, 24)
+        .padding(.bottom, 7)
         .background(palette.surface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(palette.hairline).frame(height: 1)
@@ -1003,7 +1019,32 @@ private struct MacSpaceTopBar: View {
     }
 }
 
-/// Pure Spaces-only left sidebar (all approvals, decisions, and review items live in top-bar `Queue`).
+private struct MacSidebarResizeDivider: View {
+    @Binding var width: CGFloat
+    @State private var dragStart: CGFloat?
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.clear)
+            .frame(width: 5)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        let start = dragStart ?? width
+                        dragStart = start
+                        width = min(320, max(215, start + value.translation.width))
+                    }
+                    .onEnded { _ in dragStart = nil }
+            )
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(Color.secondary.opacity(0.18)).frame(width: 1)
+            }
+            .accessibilityLabel("Resize Spaces sidebar")
+    }
+}
+
+/// Pure Spaces-only left sidebar (all approvals, decisions, and review items live in top-bar `Agenda`).
 private struct MacSidebarView: View {
     @Bindable var store: DeskStore
     @Bindable var router: DeskMacRouter
@@ -1055,29 +1096,9 @@ private struct MacSidebarView: View {
                         .help("Reconnecting to Desk v2")
                 }
 
-                Button {
-                    router.showQuickJump = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10.5))
-                        Text("⌘K")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    }
-                    .foregroundStyle(palette.inkTertiary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.hairline, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Quick Jump (⌘K)")
             }
             .padding(.horizontal, 14)
-            .padding(.top, 10)
+            .padding(.top, 24)
             .padding(.bottom, 10)
 
             ScrollView {

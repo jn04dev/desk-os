@@ -250,6 +250,7 @@ struct MacTerminalView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 11)
                 .background(palette.terminalBG)
 
                 if showQuickKeys {

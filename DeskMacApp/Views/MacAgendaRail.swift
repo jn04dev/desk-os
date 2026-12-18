@@ -2,7 +2,7 @@ import AppKit
 import DeskCore
 import SwiftUI
 
-// MARK: - Desk 1.5.0 Right-Hand Telemetry + Agenda Rail
+// MARK: - Desk 1.5.1 Right-Hand Agenda Rail
 //
 // Observation scope (JND-114). The rail is expanded by default and stays mounted beside the live
 // Space Feed (and behind Roadmap), so its body must not re-run on streamed feed updates:
@@ -44,38 +44,28 @@ struct MacAgendaRail: View {
     @Bindable var router: DeskMacRouter
     @Environment(\.deskPalette) private var palette
 
-    @State private var isLiveExpanded = true
     @State private var isAgendaExpanded = true
     @State private var inFlightActionIDs: Set<String> = []
     @State private var responseDrafts: [String: String] = [:]
     @State private var newTaskTitle = ""
     @State private var undoQueue = DeskUndoableActionQueue()
+    @State private var selectedRow: MacAgendaRailRow?
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacAgendaRail")
         let agenda = store.chrome.agenda
-        let query = router.agendaFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let needs: [MacAgendaRailRow] = Self.needsRows(agenda).filter { Self.matches($0.searchableText, query) }
-        let todays: [MacAgendaRailRow] = agenda.agendaReviewItems
-            .map { MacAgendaRailRow.review($0) }
-            .filter { Self.matches($0.searchableText, query) }
-        let live = store.chrome.sortedSpaces.filter { summary in
-            (summary.isActivelyWorking || summary.isBlocked || summary.attention != nil)
-                && Self.matches(summary.label, query)
-        }
-        let isFiltering = !query.isEmpty
+        let needs: [MacAgendaRailRow] = Self.needsRows(agenda)
+        let todays: [MacAgendaRailRow] = agenda.agendaReviewItems.map { MacAgendaRailRow.review($0) }
 
         VStack(spacing: 0) {
             railHeader
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    MacRailTelemetryCardHost(store: store)
-                    filterField(isFiltering: isFiltering)
                     newTaskField
 
                     railSection(
                         title: "NEEDS YOU",
-                        countText: countText(shown: needs.count, total: agenda.needsYouCount, isFiltering: isFiltering),
+                        countText: "\(agenda.needsYouCount)",
                         color: palette.blocked,
                         expanded: $router.isAgendaNeedsYouExpanded
                     ) {
@@ -85,21 +75,8 @@ struct MacAgendaRail: View {
                     }
 
                     railSection(
-                        title: "LIVE SPACES",
-                        countText: "\(live.count)",
-                        color: palette.working,
-                        expanded: $isLiveExpanded
-                    ) {
-                        ForEach(live, id: \.spaceKey) { summary in
-                            MacRailLiveSpaceRow(summary: summary) {
-                                openSpace(summary.spaceKey)
-                            }
-                        }
-                    }
-
-                    railSection(
                         title: "TODAY'S AGENDA",
-                        countText: countText(shown: todays.count, total: agenda.agendaReviewItems.count, isFiltering: isFiltering),
+                        countText: "\(agenda.agendaReviewItems.count)",
                         color: palette.accent,
                         expanded: $isAgendaExpanded
                     ) {
@@ -115,7 +92,7 @@ struct MacAgendaRail: View {
                 MacAgendaUndoToast(
                     pending: pending,
                     router: router,
-                    onUndo: { _ = undoQueue.cancel() },
+                    onUndo: cancelPendingAction,
                     onSendNow: { undoQueue.commitNow() }
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -123,20 +100,69 @@ struct MacAgendaRail: View {
         }
         .background(palette.surface)
         .onDisappear {
-            // Collapsing the rail sends what the user already chose, as the Queue view did.
             undoQueue.commitNow()
         }
+        .onChange(of: router.isAgendaRailExpanded) { _, expanded in
+            if !expanded { undoQueue.commitNow() }
+        }
         .accessibilityIdentifier("desk.telemetry-agenda-rail")
+        .sheet(item: $selectedRow) { row in
+            MacAgendaDetailSheet(
+                store: store,
+                router: router,
+                row: row,
+                onDismiss: { selectedRow = nil },
+                onAllow: {
+                    if case .permission(let prompt) = row {
+                        scheduleDecisive(id: "permission:\(prompt.id)", label: "Allow · \(prompt.spaceLabel)", failure: "Could not allow that request.") {
+                            await store.respondToPermission(prompt, responseText: "allow_once")
+                        }
+                    }
+                },
+                onDeny: {
+                    switch row {
+                    case .permission(let prompt):
+                        scheduleDecisive(id: "permission:\(prompt.id)", label: "Deny · \(prompt.spaceLabel)", failure: "Could not deny that request.") {
+                            await store.respondToPermission(prompt, responseText: "deny")
+                        }
+                    case .decision(let card):
+                        scheduleDecisive(id: "decision:\(card.id)", label: "Deny · \(card.space)", failure: "Could not send that answer.") {
+                            await store.answerDecision(card, yes: false, customAnswer: "No")
+                        }
+                    case .review(let item):
+                        runAction(id: "review:\(item.id):dismiss", failure: "Could not dismiss that task.") {
+                            await store.setReviewItemStatus(id: item.id, status: .dismissed)
+                        }
+                    }
+                },
+                onApprove: {
+                    if case .decision(let card) = row {
+                        scheduleDecisive(id: "decision:\(card.id)", label: "Approve · \(card.space)", failure: "Could not send that answer.") {
+                            await store.answerDecision(card, yes: true)
+                        }
+                    }
+                },
+                onComplete: {
+                    if case .review(let item) = row {
+                        runAction(id: "review:\(item.id):done", failure: "Could not check off that task.") {
+                            await store.setReviewItemStatus(id: item.id, status: .done)
+                        }
+                    }
+                }
+            )
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
     }
 
-    // MARK: Header, filter, new task
+    // MARK: Header and new task
 
     private var railHeader: some View {
         HStack(spacing: 7) {
-            Image(systemName: "chart.bar.xaxis")
+            Image(systemName: "checklist")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(palette.accent)
-            Text("Telemetry + Agenda")
+            Text("Agenda")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
             Spacer()
@@ -145,40 +171,6 @@ struct MacAgendaRail: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(palette.hairline).frame(height: 1) }
-    }
-
-    private func filterField(isFiltering: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(isFiltering ? palette.accent : palette.inkTertiary)
-            TextField("Filter agenda", text: $router.agendaFilter)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(palette.inkPrimary)
-            if isFiltering {
-                Button {
-                    router.agendaFilter = ""
-                } label: {
-                    Text("Clear")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 7)
-                        .frame(minHeight: 20)
-                        .background(palette.accent.opacity(0.14), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Clear the filter and show every item")
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(isFiltering ? palette.accent.opacity(0.55) : palette.hairline, lineWidth: 1)
-        )
     }
 
     private var newTaskField: some View {
@@ -219,10 +211,6 @@ struct MacAgendaRail: View {
     }
 
     // MARK: Sections and rows
-
-    private func countText(shown: Int, total: Int, isFiltering: Bool) -> String {
-        isFiltering && shown != total ? "\(shown) of \(total)" : "\(total)"
-    }
 
     private func railSection<Content: View>(
         title: String,
@@ -325,6 +313,8 @@ struct MacAgendaRail: View {
         }
         .padding(8)
         .help(prompt.promptText)
+        .contentShape(Rectangle())
+        .onTapGesture { selectedRow = .permission(prompt) }
     }
 
     private func decisionRow(_ card: DecisionCard) -> some View {
@@ -386,6 +376,8 @@ struct MacAgendaRail: View {
         }
         .padding(8)
         .help(card.text.isEmpty ? card.question : "\(card.question)\n\n\(card.text)")
+        .contentShape(Rectangle())
+        .onTapGesture { selectedRow = .decision(card) }
     }
 
     private func reviewRow(_ item: ReviewQueueItem) -> some View {
@@ -425,6 +417,8 @@ struct MacAgendaRail: View {
             .buttonStyle(.plain)
         }
         .padding(8)
+        .contentShape(Rectangle())
+        .onTapGesture { selectedRow = .review(item) }
     }
 
     private var pendingRowNote: some View {
@@ -435,7 +429,7 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.inkSecondary)
             Spacer(minLength: 4)
             railActionButton("Undo", tint: palette.accent, prominent: true) {
-                _ = undoQueue.cancel()
+                cancelPendingAction()
             }
         }
     }
@@ -520,8 +514,11 @@ struct MacAgendaRail: View {
         operation: @escaping @MainActor () async -> Bool
     ) {
         guard !inFlightActionIDs.contains(id), !undoQueue.isPending(targetID: id) else { return }
+        // Claim the row before the 2.8 second undo window starts. A second click therefore cannot
+        // queue a competing answer while the first answer is waiting to be released.
+        inFlightActionIDs.insert(id)
         undoQueue.schedule(targetID: id, label: label) {
-            await perform(id: id, failure: failure, operation: operation, onSuccess: nil)
+            await performScheduled(id: id, failure: failure, operation: operation)
         }
     }
 
@@ -553,6 +550,23 @@ struct MacAgendaRail: View {
             store.showToast(failure, isError: true)
         }
     }
+
+    private func performScheduled(
+        id: String,
+        failure: String,
+        operation: @escaping @MainActor () async -> Bool
+    ) async {
+        let succeeded = await operation()
+        inFlightActionIDs.remove(id)
+        if !succeeded { store.showToast(failure, isError: true) }
+    }
+
+    private func cancelPendingAction() {
+        if let targetID = undoQueue.pending?.targetID {
+            inFlightActionIDs.remove(targetID)
+        }
+        _ = undoQueue.cancel()
+    }
 }
 
 // MARK: - Rail pieces with their own observation scope
@@ -582,51 +596,6 @@ private struct MacRailActionButtonStyle: ButtonStyle {
     }
 }
 
-/// One live Space. Reads its own volatile fields, so a new `lastLine` re-runs this row only.
-private struct MacRailLiveSpaceRow: View {
-    let summary: SpaceChromeSummary
-    let onOpen: () -> Void
-    @Environment(\.deskPalette) private var palette
-
-    var body: some View {
-        Button(action: onOpen) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(summary.isBlocked ? palette.blocked : palette.working)
-                    .frame(width: 6, height: 6)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(summary.label)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(1)
-                    Text(summary.lastLine ?? summary.status.rawValue.capitalized)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if let ctx = summary.ctxPct {
-                    Text("\(Int(ctx.rounded()))%")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(palette.inkTertiary)
-                }
-            }
-            .padding(8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Reads `store.telemetrySnapshot` (2.5 s ticks) so the rail body does not.
-private struct MacRailTelemetryCardHost: View {
-    let store: DeskStore
-
-    var body: some View {
-        MacRailTelemetryCard(telemetry: store.telemetrySnapshot)
-    }
-}
-
 /// Reads the Live Voice state so the rail body does not.
 private struct MacRailVoiceBadge: View {
     let store: DeskStore
@@ -641,40 +610,6 @@ private struct MacRailVoiceBadge: View {
                 .padding(.vertical, 2)
                 .background(palette.voiceActive.opacity(0.14), in: Capsule())
         }
-    }
-}
-
-private struct MacRailTelemetryCard: View {
-    let telemetry: FleetTelemetry
-    @Environment(\.deskPalette) private var palette
-
-    var body: some View {
-        let metrics = FleetDashboardFormatter.tokenWindowMetrics(from: telemetry, windowDays: 7)
-        let values = MacHeaderTokenBars.dailyTotals(metrics.days)
-        let peak = max(values.max() ?? 0, 1)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("7 DAYS")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(palette.accent)
-                Spacer()
-                Text(FleetDashboardFormatter.formatCompactTokens(metrics.totalTokens) + " tokens")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(palette.inkSecondary)
-            }
-            HStack(alignment: .bottom, spacing: 3) {
-                ForEach(Array(values.enumerated()), id: \.offset) { _, value in
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(palette.accent.opacity(value > 0 ? 0.85 : 0.2))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: max(3, 24 * value / peak))
-                }
-            }
-            .frame(height: 28, alignment: .bottom)
-        }
-        .padding(9)
-        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
     }
 }
 
@@ -744,6 +679,7 @@ private struct MacAgendaUndoToast: View {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53,
+                  router.isAgendaRailExpanded,
                   router.destination != .roadmap,
                   !router.showQuickJump,
                   !router.showSettings,
@@ -764,5 +700,168 @@ private struct MacAgendaUndoToast: View {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
+    }
+}
+
+private struct MacAgendaDetailSheet: View {
+    let store: DeskStore
+    let router: DeskMacRouter
+    let row: MacAgendaRailRow
+    let onDismiss: () -> Void
+    let onAllow: () -> Void
+    let onDeny: () -> Void
+    let onApprove: () -> Void
+    let onComplete: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Spacer()
+                Button("Done") { close() }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    detailBody
+                    HStack(spacing: 8) {
+                            if let spaceKey {
+                            Button("Jump to Space") {
+                                router.selectSpace(byKey: spaceKey, store: store, tab: .feed)
+                                close()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        if let linkPath {
+                            Button(isExternalLink(linkPath) ? "Open Link" : "Open Preview") {
+                                if isExternalLink(linkPath), let url = URL(string: linkPath) {
+                                    NSWorkspace.shared.open(url)
+                                } else {
+                                    _ = store.openReviewQueueLink(linkPath)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        Spacer()
+                    }
+                    actionButtons
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 520, height: 420)
+        .background(palette.surface)
+    }
+
+    @ViewBuilder
+    private var detailBody: some View {
+        switch row {
+        case .permission(let prompt):
+            Text(prompt.promptText)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.inkPrimary)
+            metadata("Space", prompt.spaceLabel)
+            metadata("Agent", prompt.agent.rawValue.uppercased())
+            metadata("Detected", timestamp(prompt.detectedAt))
+        case .decision(let card):
+            Text(card.text.isEmpty ? card.question : card.text)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.inkPrimary)
+            metadata("Question", card.question)
+            metadata("Space", card.space)
+            metadata("Priority", "Decision")
+            metadata("Source", card.groupLabel)
+            metadata("Timestamp", card.since ?? "Unknown")
+        case .review(let item):
+            Text(item.subtitle ?? item.title)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.inkPrimary)
+            metadata("Priority", item.priority.rawValue.capitalized)
+            metadata("Source", item.source ?? item.kind.rawValue)
+            metadata("Timestamp", timestamp(item.updatedAt))
+            if let space = item.spaceLabel { metadata("Space", space) }
+            if let link = item.linkPath { metadata("Link", link) }
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        switch row {
+        case .permission:
+            HStack {
+                Button { onAllow(); close() } label: { Text("Allow") }
+                    .buttonStyle(.borderedProminent)
+                Button { onDeny(); close() } label: { Text("Deny") }
+                    .buttonStyle(.bordered)
+            }
+        case .decision:
+            HStack {
+                Button { onApprove(); close() } label: { Text("Approve") }
+                    .buttonStyle(.borderedProminent)
+                Button { onDeny(); close() } label: { Text("Deny") }
+                    .buttonStyle(.bordered)
+            }
+        case .review:
+            HStack {
+                Button { onComplete(); close() } label: { Text("Complete") }
+                    .buttonStyle(.borderedProminent)
+                Button { onDeny(); close() } label: { Text("Dismiss") }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private var title: String {
+        switch row {
+        case .permission: return "Permission details"
+        case .decision: return "Decision details"
+        case .review(let item): return item.title
+        }
+    }
+
+    private var spaceKey: String? {
+        switch row {
+        case .permission(let prompt): return prompt.spaceKey
+        case .decision(let card): return card.spaceKey
+        case .review(let item): return item.spaceId
+        }
+    }
+
+    private var linkPath: String? {
+        if case .review(let item) = row { return item.linkPath }
+        return nil
+    }
+
+    private func metadata(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(palette.inkTertiary)
+                .frame(width: 78, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.inkSecondary)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func timestamp(_ milliseconds: Double) -> String {
+        guard milliseconds > 0 else { return "Unknown" }
+        return Date(timeIntervalSince1970: milliseconds / 1000).formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func isExternalLink(_ value: String) -> Bool {
+        guard let scheme = URL(string: value)?.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func close() {
+        onDismiss()
+        dismiss()
     }
 }
