@@ -61,18 +61,30 @@ extension DeskAppPresentation {
 
 /// Whether one surface (a banner, a feed card, the terminal mirror) can be seen right now: the app is
 /// visible and nothing above the surface hides it (opacity 0 behind another destination, covered by a
-/// Full Width preview, scrolled out of view).
+/// Full Width preview, scrolled out of view). It also carries the device-wide motion budget (Low Power
+/// Mode), which stops repeating decorations without changing what counts as on screen.
 ///
-/// Views receive it through the SwiftUI environment. The root sets `presentation`; each container that
-/// hides a subtree applies `covered(when:)`, which only ever adds cover, so a surface inside two hidden
-/// containers stays covered when one of them is shown again.
+/// Views receive it through the SwiftUI environment. The root sets `presentation` and `isLowPowerMode`;
+/// each container that hides a subtree applies `covered(when:)`, which only ever adds cover, so a surface
+/// inside two hidden containers stays covered when one of them is shown again.
+///
+/// Motion policy (JND-120): a repeating decoration runs only while its surface is on screen, Reduce Motion
+/// is off and Low Power Mode is off. A visible but unfocused window (tiled beside another app) keeps its
+/// motion on purpose: that is exactly where the user glances to see an agent is still working, and on
+/// macOS the decorations run in Core Animation's render server, so they cost the app no CPU. Focus is
+/// therefore not an input here.
 public struct DeskSurfaceVisibility: Sendable, Equatable {
     public var presentation: DeskAppPresentation
     public var isCovered: Bool
+    /// The system is in Low Power Mode (`ProcessInfo.isLowPowerModeEnabled`): repeating decorations
+    /// show their static state. Does not affect `isOnScreen`, so live data (the terminal mirror) still
+    /// streams.
+    public var isLowPowerMode: Bool
 
-    public init(presentation: DeskAppPresentation, isCovered: Bool = false) {
+    public init(presentation: DeskAppPresentation, isCovered: Bool = false, isLowPowerMode: Bool = false) {
         self.presentation = presentation
         self.isCovered = isCovered
+        self.isLowPowerMode = isLowPowerMode
     }
 
     /// The default before the app reports anything: visible and uncovered.
@@ -85,13 +97,14 @@ public struct DeskSurfaceVisibility: Sendable, Equatable {
 
     /// The same visibility with extra cover applied by a container (cover is never removed here).
     public func covered(when hidden: Bool) -> DeskSurfaceVisibility {
-        DeskSurfaceVisibility(presentation: presentation, isCovered: isCovered || hidden)
+        DeskSurfaceVisibility(presentation: presentation, isCovered: isCovered || hidden, isLowPowerMode: isLowPowerMode)
     }
 
-    /// A repeating (`repeatForever`) decoration may run only while the surface is on screen and the user
-    /// has not asked for Reduce Motion. Otherwise the view shows its static state.
+    /// A repeating decoration (a pulse, bouncing dots, a shimmer) may run only while the surface is on
+    /// screen, the user has not asked for Reduce Motion and the system is not in Low Power Mode.
+    /// Otherwise the view shows its static state.
     public func allowsRepeatingAnimation(reduceMotion: Bool) -> Bool {
-        isOnScreen && !reduceMotion
+        isOnScreen && !reduceMotion && !isLowPowerMode
     }
 }
 

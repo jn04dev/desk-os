@@ -327,6 +327,53 @@ private struct MacSpaceBookmarksSyncView: View {
     }
 }
 
+/// Applies `FeedScrollController.readingRestore` (a scrolled-up reader's place after a width
+/// rewrap or rows above changing height, JND-120) through a `ScrollPosition` owned here: SwiftUI's
+/// write-backs to the position re-run only this modifier, never `MacFeedView.body`. Applied inside
+/// the Feed `ScrollView`'s `.id(spaceKey)`, so a new Space starts from its default bottom anchor.
+private struct MacFeedReadingRestoreModifier: ViewModifier {
+    let scrollController: FeedScrollController
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onChange(of: scrollController.readingRestore) { _, restore in
+                guard let restore else { return }
+                var minY = restore.visibleMinY
+                // A position that already holds this point would not scroll again.
+                if let point = position.point, point.y == minY {
+                    minY += 0.5
+                }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    position.scrollTo(y: minY)
+                }
+            }
+    }
+}
+
+/// Reports one of the oldest Feed rows' top edge to `FeedScrollController` (`FeedReadingAnchor`),
+/// so rows dropped at the 150-row cap or a resized summary card never move a scrolled-up reader.
+private struct MacFeedReadingProbe: ViewModifier {
+    let rowID: String
+    let scrollController: FeedScrollController
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Double.self) { proxy in
+                // Whole points: sub-point float drift is not a move.
+                Double(proxy.frame(in: .named(FeedReadingAnchor.coordinateSpaceName)).minY.rounded())
+            } action: { minY in
+                scrollController.recordReadingProbe(rowID: rowID, minY: minY)
+            }
+            .onDisappear {
+                scrollController.removeReadingProbe(rowID: rowID)
+            }
+    }
+}
+
 /// Isolated "Jump to latest" pill observing only `scrollController.shouldShowJumpToLatestPill`
 /// so scroll state transitions never invalidate `MacFeedView.body` or `MacFeedEntriesListView`.
 private struct MacFeedJumpToLatestPill: View {
@@ -477,7 +524,8 @@ struct MacFeedView: View, Equatable {
                                         bookmarkedEntryIDs: bookmarkedEntryIDs,
                                         referenceDate: renderNow,
                                         isDark: palette.isDark,
-                                        actions: bridge
+                                        actions: bridge,
+                                        scrollController: scrollController
                                     )
                                     .equatable()
                                     // Full width like the 1.4.4 list: an eager VStack sizes to its rows otherwise.
@@ -511,15 +559,24 @@ struct MacFeedView: View, Equatable {
                                         .id(Self.bottomAnchorID)
                                 }
                             }
+                            .coordinateSpace(.named(FeedReadingAnchor.coordinateSpaceName))
                         }
+                        .modifier(MacFeedReadingRestoreModifier(scrollController: scrollController))
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .id(renderState.spaceKey)
                         .onScrollPhaseChange { oldPhase, newPhase in
                             guard freezeCache.isActive else { return }
-                            _ = scrollController.handleScrollPhaseChange(
+                            let effect = scrollController.handleScrollPhaseChange(
                                 from: Self.feedScrollPhase(from: oldPhase),
                                 to: Self.feedScrollPhase(from: newPhase)
                             )
+                            if effect == .repinToBottom {
+                                scheduleScrollToBottom(
+                                    proxy: proxy,
+                                    animated: false,
+                                    isExplicitUserAction: false
+                                )
+                            }
                         }
                         .onScrollGeometryChange(for: FeedScrollMetrics.self) { geo in
                             FeedScrollMetrics(
@@ -527,7 +584,8 @@ struct MacFeedView: View, Equatable {
                                 visibleHeight: Double(geo.visibleRect.height),
                                 visibleMinY: Double(geo.visibleRect.minY),
                                 visibleMaxY: Double(geo.visibleRect.maxY),
-                                contentInsetBottom: Double(geo.contentInsets.bottom)
+                                contentInsetBottom: Double(geo.contentInsets.bottom),
+                                contentWidth: Double(geo.contentSize.width)
                             ).quantized()
                         } action: { oldMetrics, newMetrics in
                             guard freezeCache.isActive else { return }
@@ -556,6 +614,7 @@ struct MacFeedView: View, Equatable {
                     }
                     .onAppear {
                         freezeCache.isActive = isActive
+                        scrollController.isFeedActive = isActive
                         lastObservedSpaceKey = renderState.spaceKey
                         if isActive {
                             store.markSpaceFeedViewed(renderState.space)
@@ -566,6 +625,7 @@ struct MacFeedView: View, Equatable {
                     }
                     .onChange(of: isActive) { _, active in
                         freezeCache.isActive = active
+                        scrollController.isFeedActive = active
                         if !active {
                             composerFocused = false
                             scrollController.cancelPendingScroll()
@@ -996,6 +1056,9 @@ private struct MacFeedEntriesListView: View, Equatable {
     let referenceDate: Date
     let isDark: Bool
     let actions: MacFeedRowActionBridge
+    /// Receives the oldest rows' positions (`MacFeedReadingProbe`). Same instance for the view's
+    /// life, so it is not part of `==`.
+    let scrollController: FeedScrollController
 
     @Environment(\.deskPalette) private var palette
 
@@ -1120,42 +1183,15 @@ private struct MacFeedEntriesListView: View, Equatable {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 64)
                 } else {
-                    ForEach(entries) { entry in
-                        switch entry {
-                        case .message(let item):
-                            MacFeedBubbleRow(
-                                spaceKey: spaceKey,
-                                spaceLabel: spaceLabel,
-                                spaceIsPrivateLocal: spaceIsPrivateLocal,
-                                entryId: entry.id,
-                                item: item,
-                                isStreaming: entry.id == streamingEntryId,
-                                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
-                                referenceDate: referenceDate,
-                                isDark: isDark,
-                                actions: actions
-                            )
-                            .equatable()
-                        case .activityGroup(let group):
-                            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
-                                ? []
-                                : Set(group.items.lazy.map { "step:\($0.id)" }.filter { bookmarkedEntryIDs.contains($0) })
-                            MacFeedActivityGroupRow(
-                                spaceKey: spaceKey,
-                                spaceLabel: spaceLabel,
-                                spaceIsPrivateLocal: spaceIsPrivateLocal,
-                                group: group,
-                                isBookmarked: bookmarkedEntryIDs.contains(group.id),
-                                bookmarkedStepIDs: stepBookmarks,
-                                referenceDate: referenceDate,
-                                isDark: isDark,
-                                actions: actions
-                            )
-                            .equatable()
-                        case .turnReceipt(let item, let receipt):
-                            MacTurnReceiptRow(item: item, receipt: receipt, isDark: isDark)
-                                .equatable()
-                        }
+                    // The oldest rows report their position so a scrolled-up reader keeps their
+                    // place when rows above change (JND-120). A row that becomes one of them is
+                    // rebuilt once, at the top of the history.
+                    ForEach(entries.prefix(FeedReadingAnchor.probeRowCount)) { entry in
+                        row(for: entry)
+                            .modifier(MacFeedReadingProbe(rowID: entry.id, scrollController: scrollController))
+                    }
+                    ForEach(entries.dropFirst(FeedReadingAnchor.probeRowCount)) { entry in
+                        row(for: entry)
                     }
                 }
             } else {
@@ -1163,6 +1199,45 @@ private struct MacFeedEntriesListView: View, Equatable {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 96)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func row(for entry: FeedDisplayEntry) -> some View {
+        switch entry {
+        case .message(let item):
+            MacFeedBubbleRow(
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
+                spaceIsPrivateLocal: spaceIsPrivateLocal,
+                entryId: entry.id,
+                item: item,
+                isStreaming: entry.id == streamingEntryId,
+                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
+                referenceDate: referenceDate,
+                isDark: isDark,
+                actions: actions
+            )
+            .equatable()
+        case .activityGroup(let group):
+            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
+                ? []
+                : Set(group.items.lazy.map { "step:\($0.id)" }.filter { bookmarkedEntryIDs.contains($0) })
+            MacFeedActivityGroupRow(
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
+                spaceIsPrivateLocal: spaceIsPrivateLocal,
+                group: group,
+                isBookmarked: bookmarkedEntryIDs.contains(group.id),
+                bookmarkedStepIDs: stepBookmarks,
+                referenceDate: referenceDate,
+                isDark: isDark,
+                actions: actions
+            )
+            .equatable()
+        case .turnReceipt(let item, let receipt):
+            MacTurnReceiptRow(item: item, receipt: receipt, isDark: isDark)
+                .equatable()
         }
     }
 
@@ -1805,12 +1880,27 @@ private struct MacFeedOptimisticBubbleView: View {
     var isAnimating: Bool = true
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var borderPulse = false
 
+    /// JND-120: the Sending pulse is a Core Animation decoration and runs only while the Feed is active,
+    /// the window can be seen, Reduce Motion and Low Power Mode are off.
     private var shouldPulse: Bool {
-        isAnimating && !reduceMotion && send.phase == .sending
+        isAnimating
+            && send.phase == .sending
+            && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
     }
+
+    private var borderPulse: MacMotionPulse {
+        MacMotionPulse(
+            restOpacity: send.phase == .sending ? 0.24 : 0.32,
+            fromOpacity: 0.24,
+            toOpacity: 0.54,
+            period: 0.9
+        )
+    }
+
+    private static let dotPulse = MacMotionPulse(restOpacity: 0.35, fromOpacity: 0.35, toOpacity: 1.0, period: 0.9)
 
     private var timestampText: String {
         FeedTimestampFormatter.format(date: send.sentAt, now: referenceDate)
@@ -1847,21 +1937,12 @@ private struct MacFeedOptimisticBubbleView: View {
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        palette.accent.opacity(
-                            send.phase == .sending
-                                ? (borderPulse ? 0.54 : 0.24)
-                                : 0.32
-                        ),
-                        lineWidth: 1
-                    )
-                    .animation(
-                        shouldPulse
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MacMotionDecorationView(
+                    decoration: .pulsingBorder(cornerRadius: 12, lineWidth: 1, pulse: borderPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .allowsHitTesting(false)
             )
             .opacity(send.phase == .sending ? 0.92 : 1.0)
             .animation(.easeOut(duration: 0.2), value: send.phase)
@@ -1879,13 +1960,7 @@ private struct MacFeedOptimisticBubbleView: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     appeared = true
                 }
-                if shouldPulse {
-                    borderPulse = true
-                }
             }
-        }
-        .onChange(of: shouldPulse) { _, active in
-            borderPulse = active
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
@@ -1899,16 +1974,13 @@ private struct MacFeedOptimisticBubbleView: View {
     private var deliveryStatusChip: some View {
         HStack(spacing: 4) {
             if send.phase == .sending {
-                Circle()
-                    .fill(palette.accent)
-                    .frame(width: 5, height: 5)
-                    .opacity(borderPulse ? 1.0 : 0.35)
-                    .animation(
-                        shouldPulse
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MacMotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 5, pulse: Self.dotPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .frame(width: 5, height: 5)
+                .allowsHitTesting(false)
                 Text("Sending")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.inkSecondary)
@@ -1934,12 +2006,12 @@ private struct MacFeedLiveStatusCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var shimmerSweep = false
     @State private var isScrolledIntoView = true
 
-    /// B-12: the dots, border pulse and shimmer run only while the Feed is active, the card is scrolled
-    /// into view, the window can be seen and Reduce Motion is off. Otherwise the animated views are
-    /// removed (which really stops them) and the static card shows.
+    /// B-12 / JND-120: the dots, border pulse and shimmer run only while the Feed is active, the card is
+    /// scrolled into view, the window can be seen, Reduce Motion and Low Power Mode are off. They are
+    /// Core Animation decorations (`MacMotionDecorationView`), never SwiftUI `repeatForever`, so they
+    /// do not re-render the window's DisplayList every frame. Otherwise the static card shows.
     private var shouldAnimate: Bool {
         isAnimating
             && isScrolledIntoView
@@ -1977,14 +2049,25 @@ private struct MacFeedLiveStatusCard: View {
         }
     }
 
-    private var showsShimmer: Bool {
+    /// The sweep belongs to Sending / Waiting; Working shows the dots instead.
+    private var hasShimmer: Bool {
         switch mode {
         case .sending, .waitingForReply:
-            return shouldAnimate
+            return true
         case .working:
             return false
         }
     }
+
+    private static let borderPulse = MacMotionPulse(restOpacity: 0.28, fromOpacity: 0.28, toOpacity: 0.54, period: 1.15)
+    private static let dotPulse = MacMotionPulse(
+        restOpacity: 0.35,
+        fromOpacity: 0.35,
+        toOpacity: 1.0,
+        fromOffsetY: 1.0,
+        toOffsetY: -2.5,
+        period: 0.6
+    )
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacFeedLiveStatusCard")
@@ -2011,46 +2094,23 @@ private struct MacFeedLiveStatusCard: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(accentColor.opacity(palette.isDark ? 0.10 : 0.08))
                 .overlay {
-                    if showsShimmer {
-                        GeometryReader { geo in
-                            let bandWidth = max(72, geo.size.width * 0.38)
-                            LinearGradient(
-                                colors: [.clear, accentColor.opacity(palette.isDark ? 0.18 : 0.14), .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: bandWidth)
-                            .offset(x: shimmerSweep ? geo.size.width : -bandWidth)
-                            .animation(
-                                .linear(duration: 1.55).repeatForever(autoreverses: false),
-                                value: shimmerSweep
-                            )
-                            .onAppear {
-                                shimmerSweep = false
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    shimmerSweep = true
-                                }
-                            }
-                            .onDisappear {
-                                shimmerSweep = false
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    if hasShimmer {
+                        MacMotionDecorationView(
+                            decoration: .shimmer(cornerRadius: 11, minimumBandWidth: 72, bandFraction: 0.38, period: 1.55),
+                            color: accentColor.opacity(palette.isDark ? 0.18 : 0.14),
+                            isAnimated: shouldAnimate
+                        )
                         .allowsHitTesting(false)
                     }
                 }
         }
         .overlay {
-            if shouldAnimate {
-                MacRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(accentColor.opacity(pulse ? 0.54 : 0.28), lineWidth: 1)
-                }
-            } else {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
-            }
+            MacMotionDecorationView(
+                decoration: .pulsingBorder(cornerRadius: 11, lineWidth: 1, pulse: Self.borderPulse),
+                color: accentColor,
+                isAnimated: shouldAnimate
+            )
+            .allowsHitTesting(false)
         }
         .animation(.easeInOut(duration: 0.22), value: mode)
         .opacity(appeared ? 1 : 0)
@@ -2062,11 +2122,6 @@ private struct MacFeedLiveStatusCard: View {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                     appeared = true
                 }
-            }
-        }
-        .onChange(of: shouldAnimate) { _, active in
-            if !active {
-                shimmerSweep = false
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
@@ -2085,21 +2140,12 @@ private struct MacFeedLiveStatusCard: View {
                 .fill(accentColor)
                 .frame(width: 8, height: 8)
         } else {
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { index in
-                    MacRepeatingPulse(
-                        animation: .easeInOut(duration: 0.6)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.16)
-                    ) { pulse in
-                        Circle()
-                            .fill(accentColor)
-                            .frame(width: 5, height: 5)
-                            .opacity(pulse ? 1.0 : 0.35)
-                            .offset(y: pulse ? -2.5 : 1.0)
-                    }
-                }
-            }
+            MacMotionDecorationView(
+                decoration: .bouncingDots(count: 3, diameter: 5, spacing: 3, stagger: 0.16, pulse: Self.dotPulse),
+                color: accentColor,
+                isAnimated: true
+            )
+            .allowsHitTesting(false)
         }
     }
 }

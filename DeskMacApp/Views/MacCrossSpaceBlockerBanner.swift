@@ -84,21 +84,30 @@ struct MacCrossSpaceBlockerBanner: View {
 
     // MARK: - Header Row
 
+    private static let haloPulse = MacMotionPulse(
+        restOpacity: 0,
+        fromOpacity: 0.10,
+        toOpacity: 0.34,
+        fromScale: 0.92,
+        toScale: 1.16,
+        period: 1.15
+    )
+
     private func headerRow(for item: CrossSpaceBlockerItem) -> some View {
         HStack(spacing: 8) {
             ZStack {
-                // B-09: the halo pulses only while the banner can be seen (app visible, not behind
-                // Queue / Roadmap / Fleet or a Full Width preview) and Reduce Motion is off. Otherwise
-                // the pulsing view is removed, which stops its animation, and no halo is drawn (the
-                // Reduce Motion look).
-                if surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion) {
-                    MacRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                        Circle()
-                            .fill(palette.blocked.opacity(pulse ? 0.34 : 0.10))
-                            .frame(width: 22, height: 22)
-                            .scaleEffect(pulse ? 1.16 : 0.92)
-                    }
-                }
+                // B-09 / JND-120: the halo pulses only while the banner can be seen (app visible, not
+                // behind Queue / Roadmap / Fleet or a Full Width preview), Reduce Motion and Low Power
+                // Mode are off. It is a Core Animation decoration, so it never re-renders the window's
+                // DisplayList; static, no halo is drawn (the Reduce Motion look). The 28 pt frame leaves
+                // room for the 22 pt halo at its 1.16 peak scale.
+                MacMotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 22, pulse: Self.haloPulse),
+                    color: palette.blocked,
+                    isAnimated: surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+                )
+                .frame(width: 28, height: 28)
+                .allowsHitTesting(false)
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(palette.blocked)

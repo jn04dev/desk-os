@@ -192,6 +192,9 @@ public final class DeskStore {
     /// Whether any Desk window is visible to the user. Written only through `setAppPresentation(_:)`,
     /// and only when it changes, so readers re-run on visibility changes alone.
     public private(set) var appPresentation: DeskAppPresentation = .visible
+    /// Whether the system is in Low Power Mode. Written only through `setLowPowerMode(_:)`, and only when
+    /// it changes (JND-120).
+    public private(set) var isLowPowerMode: Bool = false
     @ObservationIgnored private var inFlightFeedHydrations: Set<String> = []
 
     // Feature settings (persisted per device in UserDefaults)
@@ -1708,6 +1711,19 @@ public final class DeskStore {
         if next == .visible {
             flushPendingHiddenSnapshot()
         }
+    }
+
+    /// Reports Low Power Mode (from `DeskPowerStateMonitor`). Repeated calls with the same value are
+    /// no-ops, so views that read it re-run only when it really changes.
+    public func setLowPowerMode(_ enabled: Bool) {
+        guard isLowPowerMode != enabled else { return }
+        isLowPowerMode = enabled
+    }
+
+    /// What the app roots put into the SwiftUI environment: presentation plus the motion budget. Reading
+    /// it observes only `appPresentation` and `isLowPowerMode`, never feed state.
+    public var surfaceVisibility: DeskSurfaceVisibility {
+        DeskSurfaceVisibility(presentation: appPresentation, isLowPowerMode: isLowPowerMode)
     }
 
     // MARK: - Selection & Preferences

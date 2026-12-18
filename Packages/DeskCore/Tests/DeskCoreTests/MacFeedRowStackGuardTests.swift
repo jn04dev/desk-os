@@ -16,50 +16,9 @@ import Testing
 /// the Mac view source. It fails if the Feed row list goes back to a lazy stack.
 @Suite("Mac Feed row list renders eagerly (blank Feed regression)")
 struct MacFeedRowStackGuardTests {
-    private static let macFeedViewURL: URL = {
-        // Tests/DeskCoreTests/<this file> -> repo root -> DeskMacApp/Views/MacFeedView.swift
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // DeskCoreTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // DeskCore
-            .deletingLastPathComponent() // Packages
-            .deletingLastPathComponent() // repo root
-            .appendingPathComponent("DeskMacApp/Views/MacFeedView.swift")
-    }()
-
-    /// Returns the source of `MacFeedEntriesListView` (declaration through its balanced closing
-    /// brace) with `//` and `/* */` comments removed, so comments never affect the assertions.
-    /// String literals in this view contain no braces or comment markers.
+    /// Comment-free source of `MacFeedEntriesListView` (declaration through its balanced closing brace).
     private static func entriesListSource() throws -> String {
-        let source = try String(contentsOf: macFeedViewURL, encoding: .utf8)
-        let declaration = try #require(
-            source.range(of: #"struct\s+MacFeedEntriesListView\b"#, options: .regularExpression),
-            "MacFeedEntriesListView not found in MacFeedView.swift"
-        )
-        let stripped = stripComments(String(source[declaration.lowerBound...]))
-        var depth = 0
-        var sawOpen = false
-        var end = stripped.endIndex
-        for index in stripped.indices {
-            let ch = stripped[index]
-            if ch == "{" {
-                depth += 1
-                sawOpen = true
-            } else if ch == "}" {
-                depth -= 1
-                if sawOpen && depth == 0 {
-                    end = stripped.index(after: index)
-                    break
-                }
-            }
-        }
-        #expect(sawOpen && depth == 0, "MacFeedEntriesListView braces did not balance")
-        return String(stripped[..<end])
-    }
-
-    private static func stripComments(_ text: String) -> String {
-        let noBlock = text.replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
-        return noBlock.replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
+        try MacSourceGuard.structSource(named: "MacFeedEntriesListView", in: "DeskMacApp/Views/MacFeedView.swift")
     }
 
     @Test("Feed rows use an eager VStack, never LazyVStack")
