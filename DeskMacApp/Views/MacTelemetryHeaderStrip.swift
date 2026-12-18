@@ -1,0 +1,233 @@
+import DeskCore
+import SwiftUI
+
+// MARK: - Desk 1.5.0 Header Telemetry Strip
+
+/// Glanceable telemetry for the controller header. It owns its observation of the volatile telemetry
+/// snapshot, so telemetry ticks re-run only this strip, never the header bar, the feed or the rail.
+///
+/// Narrow windows: `ViewThatFits` drops the token chart first, then the quota capsule, so the strip
+/// gives way before the header's action buttons are clipped.
+struct MacTelemetryHeaderStrip: View {
+    let store: DeskStore
+
+    @Environment(\.deskPalette) private var palette
+    @State private var showMinis = false
+    @State private var showQuotas = false
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacTelemetryHeaderStrip")
+        let telemetry = store.telemetrySnapshot
+        let machines = FleetDashboardFormatter.orderedHeaderMachines(telemetry.machines)
+        let cards = FleetDashboardFormatter.primaryProviderCards(
+            FleetDashboardFormatter.providerReviewCards(from: telemetry)
+        )
+        let availability = FleetDashboardFormatter.availabilitySummary(for: cards)
+        let metrics = FleetDashboardFormatter.tokenWindowMetrics(from: telemetry, windowDays: 7)
+
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                minisCapsule(machines, showCaption: true)
+                quotaCapsule(availability, showLabel: true)
+                tokenCapsule(metrics)
+            }
+            HStack(spacing: 6) {
+                minisCapsule(machines, showCaption: true)
+                quotaCapsule(availability, showLabel: false)
+            }
+            HStack(spacing: 6) {
+                minisCapsule(machines, showCaption: false)
+                quotaCapsule(availability, showLabel: false)
+            }
+            minisCapsule(machines, showCaption: false)
+        }
+        .clipped()
+        .popover(isPresented: $showMinis, arrowEdge: .bottom) {
+            MacMinisHealthPopover(machines: machines)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .popover(isPresented: $showQuotas, arrowEdge: .bottom) {
+            MacHeaderQuotaPopover(cards: cards)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+    }
+
+    private func minisCapsule(_ machines: [MachineTelemetry], showCaption: Bool) -> some View {
+        Button { showMinis.toggle() } label: {
+            HStack(spacing: 5) {
+                if machines.isEmpty {
+                    Circle()
+                        .fill(palette.inkTertiary.opacity(0.55))
+                        .frame(width: 6, height: 6)
+                } else {
+                    ForEach(machines) { machine in
+                        Circle()
+                            .fill(miniColor(machine))
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                if showCaption {
+                    Text(FleetDashboardFormatter.headerMachineCountLabel(machines))
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(palette.surfaceElevated, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help(machines.isEmpty ? "Waiting for fleet telemetry" : "Inspect " + machines.map(\.label).joined(separator: ", "))
+    }
+
+    private func quotaCapsule(_ availability: FleetAvailabilitySummary?, showLabel: Bool) -> some View {
+        Button { showQuotas.toggle() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "gauge.with.dots.needle.67percent")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                if showLabel {
+                    Text("A/C/C")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.inkSecondary)
+                }
+                Text(availability.map { "\(Int($0.averageFreePct.rounded()))% free" } ?? "--")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(MacQuotaTone.color(worstUsedPct: availability?.worstUsedPct, palette: palette))
+            }
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(palette.surfaceElevated, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help("Average free quota across Antigravity, Claude and Codex. The colour follows the most-used provider.")
+    }
+
+    private func tokenCapsule(_ metrics: TokenWindowMetrics) -> some View {
+        HStack(spacing: 5) {
+            Text("TOK")
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(palette.inkTertiary)
+            MacHeaderTokenBars(days: metrics.days, palette: palette)
+                .frame(width: 48, height: 18)
+            Text(FleetDashboardFormatter.formatCompactTokens(metrics.totalTokens))
+                .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(palette.inkSecondary)
+        }
+        .fixedSize()
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(palette.surfaceElevated, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+        .help("Daily token usage, last 7 days")
+    }
+
+    private func miniColor(_ machine: MachineTelemetry) -> Color {
+        guard machine.reachable else { return palette.blocked }
+        switch machine.health {
+        case .ok: return palette.working
+        case .busy: return palette.accent
+        case .warn: return palette.waiting
+        case .idle: return palette.inkTertiary
+        }
+    }
+}
+
+/// Quota colour from percent USED: exhausted (100) red, warning (90) amber, otherwise green.
+enum MacQuotaTone {
+    static func color(worstUsedPct: Double?, palette: DeskPalette) -> Color {
+        guard let used = worstUsedPct else { return palette.inkTertiary }
+        if used >= FleetDashboardFormatter.quotaExhaustedUsedPct { return palette.blocked }
+        if used >= FleetDashboardFormatter.quotaWarningUsedPct { return palette.waiting }
+        return palette.working
+    }
+}
+
+struct MacHeaderTokenBars: View {
+    let days: [TokenDayTelemetry]
+    let palette: DeskPalette
+
+    var body: some View {
+        let values = MacHeaderTokenBars.dailyTotals(days)
+        let peak = max(values.max() ?? 0, 1)
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(Array(values.enumerated()), id: \.offset) { _, value in
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(palette.accent.opacity(value > 0 ? 0.9 : 0.22))
+                    .frame(height: max(2, 16 * value / peak))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+
+    /// The last seven days' totals, oldest first (falls back to the per-provider sum).
+    static func dailyTotals(_ days: [TokenDayTelemetry]) -> [Double] {
+        let recent = Array(days.sorted { $0.day < $1.day }.suffix(7))
+        return recent.map { day in
+            max(0, day.totalTokens ?? ((day.claudeTokens ?? 0) + (day.codexTokens ?? 0) + (day.agyTokens ?? 0)))
+        }
+    }
+}
+
+private struct MacHeaderQuotaPopover: View {
+    let cards: [FleetProviderReviewCard]
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Available quota")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.inkPrimary)
+            ForEach(cards) { card in
+                let availability = FleetDashboardFormatter.providerAvailability(for: card)
+                HStack(spacing: 8) {
+                    Circle().fill(providerColor(card.summary.kind)).frame(width: 6, height: 6)
+                    Text(card.summary.displayName)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                    Spacer()
+                    if let availability {
+                        Text(basisLabel(availability.basis))
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.inkTertiary)
+                    }
+                    Text(availability.map { "\(Int($0.freePct.rounded()))% free" } ?? "--")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(MacQuotaTone.color(worstUsedPct: availability?.usedPct, palette: palette))
+                }
+            }
+            if cards.isEmpty {
+                Text("Waiting for provider telemetry...")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.inkTertiary)
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+        .background(palette.surface)
+    }
+
+    private func basisLabel(_ basis: FleetQuotaBasis) -> String {
+        switch basis {
+        case .weekly: return "WEEK"
+        case .model: return "MODEL"
+        case .fiveHour: return "5H"
+        }
+    }
+
+    private func providerColor(_ kind: ConsolidatedLicenseProviderKind?) -> Color {
+        switch kind {
+        case .antigravity: return palette.voiceActive
+        case .claude: return palette.accent
+        case .codex: return palette.working
+        case nil: return palette.inkSecondary
+        }
+    }
+}

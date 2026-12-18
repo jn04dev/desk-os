@@ -151,6 +151,11 @@ public final class DeskStore {
         localUnlockExpiresAt = expiresAt
         localUnlockGeneration &+= 1
     }
+    /// Test hook: flips the paired state (and so `canAccessLocalSpaces`) without the keychain or a
+    /// server claim, so privacy-dependent chrome facts can be exercised. Never called by the apps.
+    func setPairedForTesting(_ paired: Bool) {
+        isPaired = paired
+    }
     /// Ordered list of active Space keys (mutated strictly when Space membership or order changes so
     /// root/router observers never subscribe to full `snapshot` updates).
     public private(set) var spaceKeys: [String] = []
@@ -3311,22 +3316,26 @@ public final class DeskStore {
 
     /// Open queue items sorted high-priority first, then blockers/decisions/reviews/tasks, then newest first.
     public var openReviewQueueItems: [ReviewQueueItem] {
-        visibleReviewQueueItems
-            .filter { $0.status == .open }
-            .sorted { lhs, rhs in
-                if lhs.priority != rhs.priority {
-                    return lhs.priority == .high
-                }
-                let lhsRank = Self.reviewKindRank(lhs.kind)
-                let rhsRank = Self.reviewKindRank(rhs.kind)
-                if lhsRank != rhsRank {
-                    return lhsRank < rhsRank
-                }
-                if lhs.updatedAt != rhs.updatedAt {
-                    return lhs.updatedAt > rhs.updatedAt
-                }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        Self.sortedOpenReviewItems(visibleReviewQueueItems.filter { $0.status == .open })
+    }
+
+    /// The open-item order: high priority first, then blockers/decisions/reviews/tasks, then newest first.
+    /// Shared by `openReviewQueueItems` and the stored agenda rail queue (`DeskChromeState.agenda`).
+    static func sortedOpenReviewItems(_ items: [ReviewQueueItem]) -> [ReviewQueueItem] {
+        items.sorted { lhs, rhs in
+            if lhs.priority != rhs.priority {
+                return lhs.priority == .high
             }
+            let lhsRank = Self.reviewKindRank(lhs.kind)
+            let rhsRank = Self.reviewKindRank(rhs.kind)
+            if lhsRank != rhsRank {
+                return lhsRank < rhsRank
+            }
+            if lhs.updatedAt != rhs.updatedAt {
+                return lhs.updatedAt > rhs.updatedAt
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
     }
 
     /// Completed queue items sorted newest first.

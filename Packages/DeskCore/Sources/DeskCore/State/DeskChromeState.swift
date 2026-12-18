@@ -19,20 +19,42 @@ public struct DeskQueueBadgeCounts: Equatable, Sendable {
     /// Open Review Queue items after de-duplication against decisions and permissions
     /// (`DeskStore.deduplicatedOpenReviewQueueItems.count`).
     public let openReviewItemCount: Int
+    /// Open, de-duplicated Review Queue items marked high priority (the ones the agenda rail lists
+    /// under Needs You).
+    public let urgentReviewItemCount: Int
     /// Any Space reports `blocked` status or a blocked pane.
     public let hasBlockedSpace: Bool
 
-    public init(openDecisionCount: Int, visiblePermissionCount: Int, openReviewItemCount: Int, hasBlockedSpace: Bool) {
+    public init(
+        openDecisionCount: Int,
+        visiblePermissionCount: Int,
+        openReviewItemCount: Int,
+        urgentReviewItemCount: Int = 0,
+        hasBlockedSpace: Bool
+    ) {
         self.openDecisionCount = openDecisionCount
         self.visiblePermissionCount = visiblePermissionCount
         self.openReviewItemCount = openReviewItemCount
+        self.urgentReviewItemCount = urgentReviewItemCount
         self.hasBlockedSpace = hasBlockedSpace
+    }
+
+    /// Counts from the stored agenda queue, so the header badge and the rail never disagree.
+    public init(agenda: DeskAgendaQueue, hasBlockedSpace: Bool) {
+        self.init(
+            openDecisionCount: agenda.decisions.count,
+            visiblePermissionCount: agenda.permissions.count,
+            openReviewItemCount: agenda.reviewItems.count,
+            urgentReviewItemCount: agenda.urgentReviewItemCount,
+            hasBlockedSpace: hasBlockedSpace
+        )
     }
 
     public static let zero = DeskQueueBadgeCounts(
         openDecisionCount: 0,
         visiblePermissionCount: 0,
         openReviewItemCount: 0,
+        urgentReviewItemCount: 0,
         hasBlockedSpace: false
     )
 
@@ -40,6 +62,9 @@ public struct DeskQueueBadgeCounts: Equatable, Sendable {
     public var needsApprovalCount: Int { openDecisionCount + visiblePermissionCount }
     /// Unified Queue badge, as `DeskStore.unifiedQueueBadgeCount`.
     public var badgeCount: Int { needsApprovalCount + openReviewItemCount }
+    /// The Mac header "Needs N" badge: permissions, open decisions and high-priority review items.
+    /// Equals `DeskAgendaQueue.needsYouCount`, the agenda rail's Needs You section count.
+    public var needsYouCount: Int { needsApprovalCount + urgentReviewItemCount }
     /// Permissions are waiting and no decision is.
     public var isPermissionOnly: Bool { visiblePermissionCount > 0 && openDecisionCount == 0 }
 }
@@ -215,6 +240,10 @@ public final class DeskChromeState {
     /// The Space `DeskStore.currentSpace` resolves to. Reassigned only when that Space changes.
     public private(set) var currentSpace: SpaceChromeSummary?
     public private(set) var queue: DeskQueueBadgeCounts = .zero
+    /// The agenda rail's lists (visible permissions, open decisions, de-duplicated open review items).
+    /// Reassigned only when one of them, or the privacy state that filters them, changes; never by
+    /// feed text, telemetry ticks or Space status churn (JND-114).
+    public private(set) var agenda: DeskAgendaQueue = .empty
     /// Ordered waiting Spaces (`DeskStore.waitingSpaces`, without the `Space` values).
     public private(set) var waitingSpaces: [WaitingSpaceRef] = []
     public private(set) var fleetRollup = FleetRollupSummary(blockedCount: 0, doneUnreadCount: 0, workingCount: 0)
@@ -346,7 +375,7 @@ public final class DeskChromeState {
         )
         if currentSpace !== nextCurrent { currentSpace = nextCurrent }
 
-        // 4. Queue badge counts.
+        // 4. Agenda queue and the badge counts derived from it.
         let hasBlockedSpace = spaces.contains { $0.status == .blocked || $0.blockedCount > 0 }
         let queueInputs = QueueInputs(
             decisions: snapshot.decisions,
@@ -356,14 +385,16 @@ public final class DeskChromeState {
             canAccessLocalSpaces: inputs.canAccessLocalSpaces
         )
         // Locked review-item visibility also depends on Space labels, so recompute every time while locked.
+        // Both assignments are equality-guarded, so a recompute that finds nothing new notifies nobody.
         if lastQueueInputs != queueInputs || !inputs.canAccessLocalSpaces || queue.hasBlockedSpace != hasBlockedSpace {
             lastQueueInputs = queueInputs
-            let nextQueue = Self.queueCounts(
+            let nextAgenda = DeskAgendaQueue.make(
                 snapshot: snapshot,
-                privateKeys: privateKeys,
-                canAccessLocalSpaces: inputs.canAccessLocalSpaces,
-                hasBlockedSpace: hasBlockedSpace
+                privateSpaceKeys: privateKeys,
+                canAccessLocalSpaces: inputs.canAccessLocalSpaces
             )
+            if agenda != nextAgenda { agenda = nextAgenda }
+            let nextQueue = DeskQueueBadgeCounts(agenda: nextAgenda, hasBlockedSpace: hasBlockedSpace)
             if queue != nextQueue { queue = nextQueue }
         }
 
@@ -477,37 +508,6 @@ public final class DeskChromeState {
             return summariesByKey[athena.spaceKey]
         }
         return sorted.first
-    }
-
-    private static func queueCounts(
-        snapshot: DeskSnapshot,
-        privateKeys: Set<String>,
-        canAccessLocalSpaces: Bool,
-        hasBlockedSpace: Bool
-    ) -> DeskQueueBadgeCounts {
-        let openDecisions = snapshot.decisions.reduce(into: 0) { count, card in
-            if card.status == .open { count += 1 }
-        }
-        let visiblePermissions = snapshot.permissions.reduce(into: 0) { count, perm in
-            let isLocal = perm.local || privateKeys.contains(perm.spaceKey)
-            if !(isLocal && !canAccessLocalSpaces) { count += 1 }
-        }
-        var openReviewItems = 0
-        if let reviewQueue = snapshot.reviewQueue {
-            for item in reviewQueue.items where item.status == .open {
-                if !canAccessLocalSpaces && !DeskStore.isReviewItemVisibleWhileLocked(item, spaces: snapshot.spaces) {
-                    continue
-                }
-                if DeskStore.isDuplicateAutoReviewItem(item) { continue }
-                openReviewItems += 1
-            }
-        }
-        return DeskQueueBadgeCounts(
-            openDecisionCount: openDecisions,
-            visiblePermissionCount: visiblePermissions,
-            openReviewItemCount: openReviewItems,
-            hasBlockedSpace: hasBlockedSpace
-        )
     }
 
     /// Same ordering and counting rules as `SpaceAttentionEvaluator.waitingSpaces` and `.fleetRollup`.

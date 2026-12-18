@@ -131,8 +131,7 @@ private final class MacFeedRowActionBridge {
     }
 
     func openDecisions() {
-        router.isAgendaRailExpanded = true
-        router.isAgendaNeedsYouExpanded = true
+        router.revealAgendaNeedsYou()
     }
 
     func copyOutput(item: FeedItem, spaceIsPrivateLocal: Bool) {

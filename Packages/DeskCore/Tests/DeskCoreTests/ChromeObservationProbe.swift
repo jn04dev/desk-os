@@ -116,6 +116,7 @@ enum ChromeReaders {
                 _ = store.chrome.sortedSpaces.count
                 _ = store.chrome.currentSpace?.spaceKey
             }),
+            ("MacAgendaRail", { AgendaRailIsolationTests.railBodyRead(store) }),
         ]
         for summary in store.chrome.sortedSpaces {
             list.append(("SidebarRow.\(summary.spaceKey)", { touchSummary(summary) }))
@@ -140,6 +141,7 @@ enum ChromeReaders {
             ("VoiceBar", { _ = store.currentSpace }),
             ("MainWorkspaceView", { _ = store.openDecisions; _ = store.snapshot.spaces; _ = store.currentSpace }),
             ("NavigationShelfView", { _ = store.openDecisions; _ = store.sortedSpaces; _ = store.fleetRollup }),
+            ("MacAgendaRail", { AgendaRailIsolationTests.legacyRailBodyRead(store) }),
         ]
         for space in store.sortedSpaces {
             list.append(("SidebarRow.\(space.spaceKey)", { _ = store.attentionKind(for: space); _ = store.sortedSpaces }))

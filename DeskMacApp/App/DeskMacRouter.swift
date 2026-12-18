@@ -20,6 +20,8 @@ final class DeskMacRouter {
     var showCreateSpace: Bool = false
     var isAgendaRailExpanded: Bool = true
     var isAgendaNeedsYouExpanded: Bool = true
+    /// The agenda rail's text filter. Kept here (not in the rail) so opening Needs You can clear it.
+    var agendaFilter: String = ""
 
     var renamingSpace: Space?
     var rolloverConfirmSpace: Space?
@@ -33,6 +35,13 @@ final class DeskMacRouter {
     var roadmapExpandedProjectIds: Set<String> = []
     var roadmapExpandedMilestoneIds: Set<String> = []
     var roadmapExpandedParentIds: Set<String> = []
+
+    /// Opens the rail on Needs You with no text filter, so the rows shown match the "Needs N" count.
+    func revealAgendaNeedsYou() {
+        if !isAgendaRailExpanded { isAgendaRailExpanded = true }
+        if !isAgendaNeedsYouExpanded { isAgendaNeedsYouExpanded = true }
+        if !agendaFilter.isEmpty { agendaFilter = "" }
+    }
 
     /// Keeps `destination` synchronized with `store.currentSpace` on first load or when a Space closes.
     func syncSelectionFromStore(_ store: DeskStore) {
