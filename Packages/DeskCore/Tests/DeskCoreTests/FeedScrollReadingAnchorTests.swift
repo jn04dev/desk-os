@@ -262,6 +262,118 @@ struct FeedScrollReadingAnchorTests {
         #expect(!controller.hasPendingScrollTask)
     }
 
+    @Test("Live resize (10 frames, restores landing late) tracks the reader's first fraction exactly")
+    @MainActor
+    func multiFrameResizeDoesNotCompound() {
+        let controller = Self.readingController(content: 4000, minY: 2000)
+        var content = 4000.0
+        var width = 800.0
+        // Every frame reports the offset from before the last restore (it lands a frame later).
+        for _ in 1...10 {
+            let next = content + 400
+            let effect = controller.handleScrollMetrics(
+                from: Self.metrics(content: content, minY: 2000, width: width),
+                to: Self.metrics(content: next, minY: 2000, width: width - 40)
+            )
+            #expect(effect == .restoreReadingPosition(visibleMinY: next / 2))
+            content = next
+            width -= 40
+        }
+        #expect(controller.readingRestore?.visibleMinY == 4000)
+        // The last restore lands; a later unguarded change ends the run.
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: 8000, minY: 2000, width: 400),
+            to: Self.metrics(content: 8000, minY: 4000, width: 400)
+        )
+        controller.lapseProgrammaticGuardForTesting()
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: 8000, minY: 4000, width: 400),
+            to: Self.metrics(content: 8018, minY: 4000, width: 400)
+        )
+        // Widening now starts from where the reader is (4000 / 8018), not the old run's 50 %.
+        let widen = controller.handleScrollMetrics(
+            from: Self.metrics(content: 8018, minY: 4000, width: 400),
+            to: Self.metrics(content: 4000, minY: 4000, width: 800)
+        )
+        guard case .restoreReadingPosition(let minY) = widen else {
+            Issue.record("expected a restore, got \(widen)")
+            return
+        }
+        #expect(abs(minY - 4000.0 / 8018.0 * 4000.0) < 0.001)
+    }
+
+    @Test("A run's fraction is dropped by a user drag, a follow re-engage or a context change")
+    func reflowFractionClears() {
+        var state = FeedScrollFollowState(isFollowingBottom: false)
+        _ = state.handleScrollMetrics(
+            from: Self.metrics(content: 4000, minY: 2000, width: 800),
+            to: Self.metrics(content: 8000, minY: 2000, width: 400)
+        )
+        #expect(state.reflowReadingFraction == 0.5)
+        _ = state.handleScrollPhaseChange(from: .idle, to: .interacting)
+        #expect(state.reflowReadingFraction == nil)
+
+        var jumped = FeedScrollFollowState(isFollowingBottom: false)
+        _ = jumped.handleScrollMetrics(
+            from: Self.metrics(content: 4000, minY: 2000, width: 800),
+            to: Self.metrics(content: 8000, minY: 2000, width: 400)
+        )
+        jumped.jumpToLatest()
+        #expect(jumped.reflowReadingFraction == nil)
+
+        var reset = FeedScrollFollowState(isFollowingBottom: false)
+        _ = reset.handleScrollMetrics(
+            from: Self.metrics(content: 4000, minY: 2000, width: 800),
+            to: Self.metrics(content: 8000, minY: 2000, width: 400)
+        )
+        reset.resetForContextChange()
+        #expect(reset.reflowReadingFraction == nil)
+    }
+
+    @Test("An eviction settling before a width restore lands builds on that restore")
+    @MainActor
+    func evictionAfterPendingWidthRestoreBuildsOnIt() {
+        let controller = Self.readingController()
+        Self.seedProbes(controller)
+        let width = controller.handleScrollMetrics(
+            from: Self.metrics(content: 4275, minY: 2142, width: 785),
+            to: Self.metrics(content: 7923, minY: 2142, width: 385)
+        )
+        guard case .restoreReadingPosition(let restored) = width else {
+            Issue.record("expected a restore, got \(width)")
+            return
+        }
+        #expect(controller.settleReadingAnchor() == .none)  // the rewrap's own settle
+        // A streamed chunk below arrives before the restore lands: still the old offset.
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: 7923, minY: 2142, width: 385),
+            to: Self.metrics(content: 7941, minY: 2142, width: 385)
+        )
+        // Then the oldest row is dropped: r3 540 -> 366 in the rewrapped layout.
+        controller.removeReadingProbe(rowID: "r0")
+        for (id, y) in [("r1", 18.0), ("r2", 192), ("r3", 366), ("r4", 540)] {
+            controller.recordReadingProbe(rowID: id, minY: y)
+        }
+        controller.handleScrollMetrics(
+            from: Self.metrics(content: 7941, minY: 2142, width: 385),
+            to: Self.metrics(content: 7767, minY: 2142, width: 385)
+        )
+        #expect(controller.settleReadingAnchor() == .restoreReadingPosition(visibleMinY: restored - 174))
+    }
+
+    @Test("Growth deferred during a scroll animation waits for idle, then re-pins")
+    @MainActor
+    func deferralDuringAnimationWaitsForIdle() {
+        let controller = FeedScrollController()
+        controller.handleScrollPhaseChange(from: .idle, to: .animating)
+        let effect = controller.handleScrollMetrics(
+            from: Self.metrics(content: 4275, minY: 3675),
+            to: Self.metrics(content: 4335, minY: 3675)
+        )
+        #expect(effect == .none)
+        #expect(controller.handleScrollPhaseChange(from: .animating, to: .idle) == .repinToBottom)
+    }
+
     // MARK: - 2. Rows above the reader (150-row cap, summary card)
 
     @Test("Anchor: the reference is the lowest probed row at or above the reader")

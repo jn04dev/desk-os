@@ -53,6 +53,18 @@ public struct FeedScrollMetrics: Equatable, Sendable {
         self.contentWidth = contentWidth
     }
 
+    /// The same geometry with the viewport top at `minY` (a restore that has not landed yet).
+    public func withVisibleMinY(_ minY: Double) -> FeedScrollMetrics {
+        FeedScrollMetrics(
+            contentHeight: contentHeight,
+            visibleHeight: visibleHeight,
+            visibleMinY: minY,
+            visibleMaxY: minY + visibleHeight,
+            contentInsetBottom: contentInsetBottom,
+            contentWidth: contentWidth
+        )
+    }
+
     /// True when the content width changed since `old` (both known): every bubble rewrapped.
     public func hasRewrapped(from old: FeedScrollMetrics) -> Bool {
         old.contentWidth > 0
@@ -342,6 +354,11 @@ public struct FeedScrollFollowState: Equatable, Sendable {
     /// published off the main actor a moment after the tail-change scroll (JND-113). Also set while
     /// a finger rests on the Feed (`.tracking`) and for follow scrolls folded into an explicit one.
     public private(set) var hasDeferredRepin: Bool = false
+    /// The reader's place (fraction of the content) when a run of width changes began. Every frame
+    /// of a live resize or an animated split preview restores to it: a restore lands a frame later,
+    /// so a fraction taken from each frame's `old` would compound (Neon r2). Cleared by any other
+    /// unguarded geometry change, a user drag, following, or a context change.
+    public private(set) var reflowReadingFraction: Double?
     private var hasUserInteractedInCurrentGesture: Bool
 
     public init(
@@ -407,6 +424,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             hasUserInteractedInCurrentGesture = true
             pendingScrollToBottom = false
             hasDeferredRepin = false
+            reflowReadingFraction = nil
             return .cancelPendingScroll
         case .decelerating:
             if oldPhase == .interacting {
@@ -445,6 +463,12 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         guard new.contentHeight > 0, new.visibleHeight > 0 else { return .none }
         guard old.contentHeight > 0, old.visibleHeight > 0 else { return .none }
 
+        let didRewrap = new.hasRewrapped(from: old)
+        if !didRewrap, !isProgrammaticScrollInFlight {
+            // The run of width changes is over (or the reader moved): the next one starts afresh.
+            reflowReadingFraction = nil
+        }
+
         // If the entire feed + bottom inset fits inside the visible viewport, there is no scrollable history below.
         if new.totalScrollableHeight <= new.visibleHeight + Self.viewportResizeEpsilon {
             isFollowingBottom = true
@@ -452,7 +476,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             return .none
         }
 
-        if new.hasRewrapped(from: old) {
+        if didRewrap {
             return handleWidthReflow(from: old, to: new)
         }
 
@@ -573,6 +597,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         to new: FeedScrollMetrics
     ) -> FeedScrollGeometryEffect {
         if isFollowingBottom {
+            reflowReadingFraction = nil
             guard new.distanceFromBottom > Self.bottomRubberBandTolerance else { return .none }
             guard !isProgrammaticScrollInFlight,
                   scrollPhase != .animating,
@@ -585,8 +610,15 @@ public struct FeedScrollFollowState: Equatable, Sendable {
             return .repinToBottom
         }
         // The reader's own drag decides where they are.
-        guard scrollPhase != .interacting else { return .none }
-        let target = FeedReadingAnchor.reflowedMinY(from: old, to: new)
+        guard scrollPhase != .interacting else {
+            reflowReadingFraction = nil
+            return .none
+        }
+        guard let fraction = reflowReadingFraction ?? FeedReadingAnchor.readingFraction(of: old) else {
+            return .none
+        }
+        reflowReadingFraction = fraction
+        let target = FeedReadingAnchor.reflowedMinY(fraction: fraction, in: new)
         // Nothing rewrapped taller or shorter: the reader is already in place.
         guard abs(target - new.visibleMinY) >= FeedReadingAnchor.minimumShift else { return .none }
         return .restoreReadingPosition(visibleMinY: target)
@@ -681,6 +713,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         scrollPhase = .idle
         isProgrammaticScrollInFlight = false
         hasDeferredRepin = false
+        reflowReadingFraction = nil
         hasUserInteractedInCurrentGesture = false
         guard isFollowingBottom else {
             return .none
@@ -692,6 +725,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
 
     /// Called when the user explicitly taps the "Jump to latest" pill.
     public mutating func jumpToLatest() {
+        reflowReadingFraction = nil
         isFollowingBottom = true
         hasUnreadBelow = false
         pendingScrollToBottom = false
@@ -699,6 +733,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
 
     /// Called when the user explicitly submits a new message from the composer.
     public mutating func userSubmittedPrompt() {
+        reflowReadingFraction = nil
         isFollowingBottom = true
         hasUnreadBelow = false
         pendingScrollToBottom = true
@@ -717,6 +752,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
         scrollPhase = .idle
         isProgrammaticScrollInFlight = false
         hasDeferredRepin = false
+        reflowReadingFraction = nil
         hasUserInteractedInCurrentGesture = false
     }
 }
@@ -752,6 +788,10 @@ public final class FeedScrollController {
     /// is not tracked). The next settle folds them into the baseline without restoring.
     @ObservationIgnored private var isReadingAnchorRestoreSuppressed = false
     @ObservationIgnored private var lastMetrics: FeedScrollMetrics?
+    /// A published restore the scroll view has not reported yet. Geometry ticks before it lands
+    /// still carry the old offset; they are read at this offset so a second restore (an eviction
+    /// right after a rewrap) builds on the first instead of undoing it (Neon r2).
+    @ObservationIgnored private var pendingRestoreMinY: Double?
     /// False while the Feed is covered or on another tab: the views stop forwarding scroll
     /// geometry then, so probe moves only refresh the baseline. Set by the views with their
     /// `isActive`.
@@ -860,6 +900,16 @@ public final class FeedScrollController {
             state.endProgrammaticScroll()
         }
         guard old != new else { return .none }
+        var old = old
+        var new = new
+        if let pending = pendingRestoreMinY {
+            if abs(new.visibleMinY - pending) < FeedReadingAnchor.minimumShift || !isProgrammaticScrollInFlight {
+                pendingRestoreMinY = nil  // landed, or the guard ran out
+            } else {
+                old = old.withVisibleMinY(pending)
+                new = new.withVisibleMinY(FeedReadingAnchor.clampedMinY(pending, in: new))
+            }
+        }
         if new.contentHeight > 0, new.visibleHeight > 0 {
             lastMetrics = new
         }
@@ -880,7 +930,8 @@ public final class FeedScrollController {
            state.hasDeferredRepin,
            scrollTask == nil || currentScrollRanUnanimated,
            !state.isUserScrollActive,
-           state.scrollPhase != .tracking
+           state.scrollPhase != .tracking,
+           state.scrollPhase != .animating
         {
             _ = state.takeDeferredRepin()
             effect = .repinToBottom
@@ -946,17 +997,9 @@ public final class FeedScrollController {
     private func publishReadingRestore(visibleMinY: Double) {
         state.beginProgrammaticScroll()
         programmaticGuardDeadline = ContinuousClock.now + nonAnimatedSettleDuration
-        if let metrics = lastMetrics {
-            // The scroll view will report this offset; later restores and settles start from it.
-            lastMetrics = FeedScrollMetrics(
-                contentHeight: metrics.contentHeight,
-                visibleHeight: metrics.visibleHeight,
-                visibleMinY: visibleMinY,
-                visibleMaxY: visibleMinY + metrics.visibleHeight,
-                contentInsetBottom: metrics.contentInsetBottom,
-                contentWidth: metrics.contentWidth
-            )
-        }
+        // The scroll view will report this offset; later restores and settles start from it.
+        pendingRestoreMinY = visibleMinY
+        lastMetrics = lastMetrics?.withVisibleMinY(visibleMinY)
         readingRestoreSequence &+= 1
         readingRestore = FeedReadingRestore(visibleMinY: visibleMinY, sequence: readingRestoreSequence)
     }
@@ -1005,6 +1048,7 @@ public final class FeedScrollController {
         readingAnchor.reset()
         isReadingAnchorRestoreSuppressed = false
         lastMetrics = nil
+        pendingRestoreMinY = nil
         syncObservedUIState()
     }
 
@@ -1019,6 +1063,7 @@ public final class FeedScrollController {
         scrollTask = nil
         currentScrollIsAnimated = false
         programmaticGuardDeadline = nil
+        pendingRestoreMinY = nil
         state.endProgrammaticScroll()
         syncObservedUIState()
     }

@@ -85,12 +85,24 @@ public struct FeedReadingAnchor: Equatable, Sendable {
         departed.removeAll()
     }
 
-    /// The viewport top that keeps the reader's place across a width change: the same fraction of
+    /// Where the reader is as a fraction of the content (viewport top over content height), or nil
+    /// before the content has a height.
+    public static func readingFraction(of metrics: FeedScrollMetrics) -> Double? {
+        guard metrics.contentHeight > 0 else { return nil }
+        return min(max(metrics.visibleMinY / metrics.contentHeight, 0), 1)
+    }
+
+    /// The viewport top that puts the reader at `fraction` of the rewrapped content, clamped to its
+    /// scrollable range.
+    public static func reflowedMinY(fraction: Double, in metrics: FeedScrollMetrics) -> Double {
+        clampedMinY(fraction * metrics.contentHeight, in: metrics)
+    }
+
+    /// The viewport top that keeps the reader's place across one width change: the same fraction of
     /// the content as before the rewrap, clamped to the new scrollable range.
     public static func reflowedMinY(from old: FeedScrollMetrics, to new: FeedScrollMetrics) -> Double {
-        guard old.contentHeight > 0 else { return clampedMinY(new.visibleMinY, in: new) }
-        let fraction = min(max(old.visibleMinY / old.contentHeight, 0), 1)
-        return clampedMinY(fraction * new.contentHeight, in: new)
+        guard let fraction = readingFraction(of: old) else { return clampedMinY(new.visibleMinY, in: new) }
+        return reflowedMinY(fraction: fraction, in: new)
     }
 
     /// `minY` clamped to the scrollable range of `metrics` (top through the bottom edge, bottom inset
