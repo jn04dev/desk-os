@@ -51,7 +51,7 @@ struct MacMinisHealthPopover: View {
         }()
         let workCountText: String = {
             var parts: [String] = []
-            if let jobs = machine.jobs { parts.append("\(jobs) job\(jobs == 1 ? "" : "s")") }
+            if let jobs = machine.jobs, jobs > 0 { parts.append("\(jobs) job\(jobs == 1 ? "" : "s")") }
             if let suites = machine.suites, suites > 0 { parts.append("\(suites) suite\(suites == 1 ? "" : "s")") }
             if let c = machine.containers, c > 0 { parts.append("\(c) ctr") }
             return parts.isEmpty ? "Idle" : parts.joined(separator: " · ")

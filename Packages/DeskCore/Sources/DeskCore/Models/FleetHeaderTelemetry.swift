@@ -58,20 +58,23 @@ public extension FleetDashboardFormatter {
     /// Hosts the header lists first, in this order, when telemetry reports them.
     static let preferredHeaderMachineOrder = ["office-mini-jn", "office-mini-cg", "office-mini-iv"]
 
-    /// A provider's availability: the weekly window when reported, else the average per-model cap of
-    /// its ready accounts (Antigravity), else the five-hour window. `nil` when none is reported.
+    /// A provider's availability: the weekly window when reported, else the average per-model cap
+    /// (Antigravity) of its ready accounts, or of every active account when none is ready (so an
+    /// all-exhausted pool reads 100% used, never "no data"), else the five-hour window. `nil` when
+    /// none is reported.
     static func providerAvailability(for card: FleetProviderReviewCard) -> FleetProviderAvailability? {
         if let weekly = card.weeklyPct, weekly.isFinite {
             return FleetProviderAvailability(usedPct: weekly, basis: .weekly)
         }
-        let modelValues = card.summary.activeAccounts
-            .filter(\.ready)
-            .compactMap(\.modelPct)
-            .filter(\.isFinite)
-            .map { min(100, max(0, $0)) }
-        if !modelValues.isEmpty {
+        let modelValues: (([LicensePoolAccountTelemetry]) -> [Double]) = { accounts in
+            accounts.compactMap(\.modelPct).filter(\.isFinite).map { min(100, max(0, $0)) }
+        }
+        let active = card.summary.activeAccounts
+        var models = modelValues(active.filter(\.ready))
+        if models.isEmpty { models = modelValues(active) }
+        if !models.isEmpty {
             return FleetProviderAvailability(
-                usedPct: modelValues.reduce(0, +) / Double(modelValues.count),
+                usedPct: models.reduce(0, +) / Double(models.count),
                 basis: .model
             )
         }

@@ -199,6 +199,21 @@ struct HeaderTelemetryFormatterTests {
         let codex = try #require(cards.first { $0.summary.kind == .codex })
         #expect(FleetDashboardFormatter.providerAvailability(for: codex) == nil)
 
+        // Every Antigravity account capped and unready: reads exhausted (0% free), never "no data".
+        let exhaustedCards = FleetDashboardFormatter.providerReviewCards(from: Self.telemetry(providers: [
+            Self.provider("google", "Antigravity", accounts: [
+                LicensePoolAccountTelemetry(accountId: "g1", label: "AGY 1", ready: false, modelPct: 100),
+                LicensePoolAccountTelemetry(accountId: "g2", label: "AGY 2", ready: false, modelPct: 100),
+            ]),
+        ]))
+        let exhausted = try #require(exhaustedCards.first { $0.summary.kind == .antigravity })
+        let exhaustedAvailability = try #require(FleetDashboardFormatter.providerAvailability(for: exhausted))
+        #expect(exhaustedAvailability.basis == .model)
+        #expect(exhaustedAvailability.freePct == 0)
+        #expect(exhaustedAvailability.isExhausted)
+        let exhaustedSummary = try #require(FleetDashboardFormatter.availabilitySummary(for: [exhausted, claude]))
+        #expect(exhaustedSummary.isExhausted, "an exhausted provider drives the capsule colour")
+
         let primary = FleetDashboardFormatter.primaryProviderCards(cards)
         let summary = try #require(FleetDashboardFormatter.availabilitySummary(for: primary))
         #expect(summary.providerCount == 2, "Codex without data is left out, not counted as 0% or 100%")

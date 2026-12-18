@@ -12,7 +12,8 @@ import Observation
 /// Queue and attention counts the shell badges read. Same numbers as the store's computed
 /// `unifiedQueueNeedsApprovalCount` / `unifiedQueueBadgeCount`, without the per-read filtering and sorting.
 public struct DeskQueueBadgeCounts: Equatable, Sendable {
-    /// Open decision cards (`DeskStore.openDecisions.count`).
+    /// Open decision cards safe to show (`DeskStore.openDecisions.count`, less local or private-Space
+    /// cards while local Spaces are locked).
     public let openDecisionCount: Int
     /// Permission prompts visible under the current privacy state (`DeskStore.visiblePermissions.count`).
     public let visiblePermissionCount: Int

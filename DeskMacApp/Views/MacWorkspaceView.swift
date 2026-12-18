@@ -530,8 +530,13 @@ private struct MacOperationsTopHeaderBar: View {
                 if needsYouCount > 0 {
                     Button {
                         router.revealAgendaNeedsYou()
-                        if !isViewingSpace, let target = chrome.currentSpace ?? chrome.sortedSpaces.first {
-                            router.selectSpace(byKey: target.spaceKey, store: store, tab: .feed)
+                        if !isViewingSpace {
+                            if let target = chrome.currentSpace ?? chrome.sortedSpaces.first {
+                                router.selectSpace(byKey: target.spaceKey, store: store, tab: .feed)
+                            } else {
+                                // No Space to select: still leave Roadmap so the rail is visible.
+                                router.destination = nil
+                            }
                         }
                     } label: {
                         HStack(spacing: 4) {

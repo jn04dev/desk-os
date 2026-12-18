@@ -13,7 +13,8 @@ import Foundation
 public struct DeskAgendaQueue: Equatable, Sendable {
     /// Permission prompts safe to show (`DeskStore.visiblePermissions`), in snapshot order.
     public let permissions: [PermissionPrompt]
-    /// Open decision cards (`DeskStore.openDecisions`), in snapshot order.
+    /// Open decision cards (`DeskStore.openDecisions`) safe to show, in snapshot order: while local
+    /// Spaces are locked, cards marked `local` or belonging to a private-local Space are left out.
     public let decisions: [DecisionCard]
     /// Open Review Queue items de-duplicated against decisions and permissions, sorted like
     /// `DeskStore.openReviewQueueItems` (high priority first). Same as `DeskStore.deduplicatedOpenReviewQueueItems`.
@@ -61,7 +62,10 @@ public struct DeskAgendaQueue: Equatable, Sendable {
             let isLocal = perm.local || privateSpaceKeys.contains(perm.spaceKey)
             return !(isLocal && !canAccessLocalSpaces)
         }
-        let decisions = snapshot.openDecisions
+        let decisions = snapshot.openDecisions.filter { card in
+            let isLocal = card.local || privateSpaceKeys.contains(card.spaceKey)
+            return !(isLocal && !canAccessLocalSpaces)
+        }
         var reviewItems: [ReviewQueueItem] = []
         if let reviewQueue = snapshot.reviewQueue {
             reviewItems = reviewQueue.items.filter { item in

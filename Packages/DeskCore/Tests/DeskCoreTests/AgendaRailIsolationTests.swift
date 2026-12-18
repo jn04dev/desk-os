@@ -107,13 +107,52 @@ struct AgendaRailIsolationTests {
         _ = store.deduplicatedOpenReviewQueueItems
     }
 
+    /// `store.openDecisions` less local / private-Space cards while locked (the rail's fail-closed rule).
+    static func visibleOpenDecisions(_ store: DeskStore) -> [DecisionCard] {
+        let privateKeys = Set(store.snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        return store.openDecisions.filter { card in
+            store.canAccessLocalSpaces || !(card.local || privateKeys.contains(card.spaceKey))
+        }
+    }
+
     static func expectAgendaMatchesStore(_ store: DeskStore, sourceLocation: SourceLocation = #_sourceLocation) {
         let agenda = store.chrome.agenda
+        let decisions = visibleOpenDecisions(store)
         #expect(agenda.permissions == store.visiblePermissions, sourceLocation: sourceLocation)
-        #expect(agenda.decisions == store.openDecisions, sourceLocation: sourceLocation)
+        #expect(agenda.decisions == decisions, sourceLocation: sourceLocation)
         #expect(agenda.reviewItems == store.deduplicatedOpenReviewQueueItems, sourceLocation: sourceLocation)
         #expect(store.chrome.queue.needsYouCount == agenda.needsYouCount, sourceLocation: sourceLocation)
-        #expect(store.chrome.queue.badgeCount == store.unifiedQueueBadgeCount, sourceLocation: sourceLocation)
+        #expect(
+            store.chrome.queue.badgeCount
+                == store.visiblePermissions.count + decisions.count + store.deduplicatedOpenReviewQueueItems.count,
+            sourceLocation: sourceLocation
+        )
+    }
+
+    static func localDecision(_ id: String, spaceKey: String) -> DecisionCard {
+        let card = F.decision(id, spaceKey: spaceKey)
+        return DecisionCard(
+            id: card.id,
+            space: card.space,
+            spaceKey: card.spaceKey,
+            boundary: card.boundary,
+            paneId: card.paneId,
+            question: "Private question?",
+            text: "Private detail",
+            ifYes: card.ifYes,
+            ifNo: card.ifNo,
+            recommendation: card.recommendation,
+            reason: card.reason,
+            yesDefault: card.yesDefault,
+            group: card.group,
+            groupLabel: card.groupLabel,
+            status: .open,
+            local: true,
+            since: card.since,
+            answeredBy: nil,
+            answer: nil,
+            answeredAt: nil
+        )
     }
 
     // MARK: - 1. Feed deltas never touch the slice
@@ -246,13 +285,18 @@ struct AgendaRailIsolationTests {
 
     // MARK: - 3. Privacy lock fails closed
 
-    @Test("Locked: local and private-Space permissions and private review items are hidden; unlocking reveals them")
+    @Test("Locked: local and private-Space permissions, decisions and review items are hidden; unlocking reveals them")
     func privacyLockFailsClosed() {
         let fleet = Self.queuedFleet(
             permissions: [
                 F.permission("public-p", spaceKey: "beta"),
                 Self.localPermission("local-p", spaceKey: "beta"),
                 F.permission("private-space-p", spaceKey: "vault"),
+            ],
+            decisions: [
+                F.decision("public-d", spaceKey: "beta"),
+                Self.localDecision("local-d", spaceKey: "beta"),
+                F.decision("private-space-d", spaceKey: "vault"),
             ],
             reviewItems: [
                 Self.review("public-r", priority: .high),
@@ -271,6 +315,7 @@ struct AgendaRailIsolationTests {
         let store = Self.pairedStore(withVault)
         #expect(store.canAccessLocalSpaces)
         #expect(Set(store.chrome.agenda.permissions.map(\.id)) == ["public-p", "local-p", "private-space-p"])
+        #expect(Set(store.chrome.agenda.decisions.map(\.id)) == ["public-d", "local-d", "private-space-d"])
         #expect(Set(store.chrome.agenda.reviewItems.map(\.id)) == ["public-r", "local-r"])
         Self.expectAgendaMatchesStore(store)
 
@@ -281,14 +326,17 @@ struct AgendaRailIsolationTests {
         #expect(!store.canAccessLocalSpaces)
         #expect(probe.count == 1)
         #expect(store.chrome.agenda.permissions.map(\.id) == ["public-p"])
+        #expect(store.chrome.agenda.decisions.map(\.id) == ["public-d"])
         #expect(!store.chrome.agenda.reviewItems.contains { $0.local })
         #expect(store.chrome.queue.visiblePermissionCount == 1)
+        #expect(store.chrome.queue.openDecisionCount == 1)
         #expect(store.chrome.queue.needsYouCount == store.chrome.agenda.needsYouCount)
         Self.expectAgendaMatchesStore(store)
 
         // Still locked: a fresh snapshot with the same private prompts never leaks them.
         store.handleSnapshotEvent(.snapshot(withVault))
         #expect(store.chrome.agenda.permissions.map(\.id) == ["public-p"])
+        #expect(store.chrome.agenda.decisions.map(\.id) == ["public-d"])
         #expect(!store.chrome.agenda.reviewItems.contains { $0.local })
         Self.expectAgendaMatchesStore(store)
 
@@ -296,6 +344,7 @@ struct AgendaRailIsolationTests {
         store.setPairedForTesting(true)
         store.handleSnapshotEvent(.snapshot(withVault))
         #expect(store.chrome.agenda.permissions.map(\.id).contains("local-p"))
+        #expect(store.chrome.agenda.decisions.map(\.id).contains("local-d"))
         Self.expectAgendaMatchesStore(store)
     }
 
@@ -305,9 +354,12 @@ struct AgendaRailIsolationTests {
         #expect(!store.canAccessLocalSpaces)
         store.handleSnapshotEvent(.snapshot(Self.queuedFleet(
             permissions: [Self.localPermission("local-p", spaceKey: "beta"), F.permission("public-p", spaceKey: "beta")],
+            decisions: [Self.localDecision("local-d", spaceKey: "beta"), F.decision("public-d", spaceKey: "beta")],
             reviewItems: [Self.review("local-r", local: true), Self.review("public-r")]
         )))
         #expect(store.chrome.agenda.permissions.map(\.id) == ["public-p"])
+        #expect(store.chrome.agenda.decisions.map(\.id) == ["public-d"])
+        #expect(!store.chrome.agenda.decisions.contains { $0.question == "Private question?" })
         #expect(store.chrome.agenda.reviewItems.map(\.id) == ["public-r"])
         Self.expectAgendaMatchesStore(store)
     }

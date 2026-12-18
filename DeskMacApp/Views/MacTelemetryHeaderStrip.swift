@@ -6,14 +6,22 @@ import SwiftUI
 /// Glanceable telemetry for the controller header. It owns its observation of the volatile telemetry
 /// snapshot, so telemetry ticks re-run only this strip, never the header bar, the feed or the rail.
 ///
-/// Narrow windows: `ViewThatFits` drops the token chart first, then the quota capsule, so the strip
-/// gives way before the header's action buttons are clipped.
+/// Narrow windows: the header gives this strip whatever width the buttons leave (lowest layout
+/// priority). The strip measures that width and drops the token chart first, then captions, so the
+/// header's action buttons are never clipped. One copy of each capsule exists, so each popover is
+/// anchored to its own capsule.
 struct MacTelemetryHeaderStrip: View {
     let store: DeskStore
 
     @Environment(\.deskPalette) private var palette
     @State private var showMinis = false
     @State private var showQuotas = false
+    @State private var availableWidth: CGFloat = .infinity
+
+    /// Widths at which each optional piece still fits (capsules are about 95-130 pt each).
+    private static let tokenChartMinWidth: CGFloat = 390
+    private static let captionsMinWidth: CGFloat = 255
+    private static let quotaMinWidth: CGFloat = 150
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacTelemetryHeaderStrip")
@@ -25,37 +33,43 @@ struct MacTelemetryHeaderStrip: View {
         let availability = FleetDashboardFormatter.availabilitySummary(for: cards)
         let metrics = FleetDashboardFormatter.tokenWindowMetrics(from: telemetry, windowDays: 7)
 
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                minisCapsule(machines, showCaption: true)
-                quotaCapsule(availability, showLabel: true)
+        let width = availableWidth
+        let showCaptions = width >= Self.captionsMinWidth
+
+        HStack(spacing: 6) {
+            minisCapsule(machines, showCaption: showCaptions)
+                .popover(isPresented: $showMinis, arrowEdge: .bottom) {
+                    MacMinisHealthPopover(machines: machines)
+                        .environment(\.deskPalette, palette)
+                        .preferredColorScheme(palette.isDark ? .dark : .light)
+                }
+            if width >= Self.quotaMinWidth {
+                quotaCapsule(availability, showLabel: showCaptions)
+                    .popover(isPresented: $showQuotas, arrowEdge: .bottom) {
+                        MacHeaderQuotaPopover(cards: cards)
+                            .environment(\.deskPalette, palette)
+                            .preferredColorScheme(palette.isDark ? .dark : .light)
+                    }
+            }
+            if width >= Self.tokenChartMinWidth {
                 tokenCapsule(metrics)
             }
-            HStack(spacing: 6) {
-                minisCapsule(machines, showCaption: true)
-                quotaCapsule(availability, showLabel: false)
-            }
-            HStack(spacing: 6) {
-                minisCapsule(machines, showCaption: false)
-                quotaCapsule(availability, showLabel: false)
-            }
-            minisCapsule(machines, showCaption: false)
         }
+        .fixedSize()
+        .frame(minWidth: 0, maxWidth: .infinity)
         .clipped()
-        .popover(isPresented: $showMinis, arrowEdge: .bottom) {
-            MacMinisHealthPopover(machines: machines)
-                .environment(\.deskPalette, palette)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
-        .popover(isPresented: $showQuotas, arrowEdge: .bottom) {
-            MacHeaderQuotaPopover(cards: cards)
-                .environment(\.deskPalette, palette)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width.rounded()
+        } action: { newWidth in
+            if availableWidth != newWidth { availableWidth = newWidth }
         }
     }
 
     private func minisCapsule(_ machines: [MachineTelemetry], showCaption: Bool) -> some View {
-        Button { showMinis.toggle() } label: {
+        Button {
+            showQuotas = false
+            showMinis.toggle()
+        } label: {
             HStack(spacing: 5) {
                 if machines.isEmpty {
                     Circle()
@@ -86,7 +100,10 @@ struct MacTelemetryHeaderStrip: View {
     }
 
     private func quotaCapsule(_ availability: FleetAvailabilitySummary?, showLabel: Bool) -> some View {
-        Button { showQuotas.toggle() } label: {
+        Button {
+            showMinis = false
+            showQuotas.toggle()
+        } label: {
             HStack(spacing: 5) {
                 Image(systemName: "gauge.with.dots.needle.67percent")
                     .font(.system(size: 10, weight: .semibold))
