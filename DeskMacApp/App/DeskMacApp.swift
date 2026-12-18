@@ -74,8 +74,7 @@ struct DeskMacApp: App {
                 powerStateMonitor.start(store: store)
             }
         }
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 780)
         .commands {
             DeskMacCommands(store: store, router: router, updater: updater)
@@ -98,6 +97,13 @@ private struct DeskMacCommands: Commands {
                 updater.checkForUpdates(userInitiated: true)
             }
             .disabled(updater.isBusyInstalling)
+        }
+
+        CommandGroup(after: .toolbar) {
+            Button(router.isSidebarExpanded ? "Hide Spaces Sidebar" : "Show Spaces Sidebar") {
+                router.isSidebarExpanded.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
         }
 
         CommandGroup(replacing: .appSettings) {

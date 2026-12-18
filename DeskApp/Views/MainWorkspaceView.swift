@@ -18,6 +18,7 @@ struct MainWorkspaceView: View {
     // Action & document sheets
     @State private var showSettings = false
     @State private var showBookmarks = false
+    @State private var showAgenda = false
     @State private var showCreateSpace = false
     @State private var renameTargetSpace: Space?
     @State private var rolloverConfirmSpace: Space?
@@ -228,6 +229,9 @@ struct MainWorkspaceView: View {
         }
         .sheet(isPresented: $showBookmarks) {
             BookmarksSheet(store: store)
+        }
+        .sheet(isPresented: $showAgenda) {
+            AgendaSheetView(store: store)
         }
         .sheet(isPresented: $showCreateSpace) {
             CreateSpaceSheet(store: store)
@@ -573,6 +577,32 @@ struct MainWorkspaceView: View {
                     .buttonStyle(ScalePressButtonStyle())
                     .accessibilityLabel("Jump to next waiting Space: \(nextWaiting.label)")
                 }
+
+                Button {
+                    DeskHaptics.light()
+                    showAgenda = true
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "checklist")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                            .frame(width: 34, height: 34)
+                            .background(palette.surfaceElevated, in: Circle())
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+                        if store.chrome.agenda.needsYouCount > 0 {
+                            Text("\(store.chrome.agenda.needsYouCount)")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(palette.accent, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.canvas, lineWidth: 1.5))
+                                .offset(x: 5, y: -4)
+                        }
+                    }
+                }
+                .buttonStyle(ScalePressButtonStyle())
+                .accessibilityLabel("Open Agenda\(store.chrome.agenda.needsYouCount > 0 ? ", \(store.chrome.agenda.needsYouCount) need your attention" : "")")
 
                 Spacer()
 

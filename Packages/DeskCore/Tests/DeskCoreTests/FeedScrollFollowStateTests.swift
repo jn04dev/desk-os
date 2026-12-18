@@ -384,6 +384,15 @@ struct FeedScrollFollowStateTests {
         #expect(!scrolledUpFull.isFollowingBottom)
     }
 
+    @Test("Jump to latest stays available for an idle reader with or without unread content")
+    func jumpPillShowsForIdleScrollUp() {
+        let quiet = FeedScrollFollowState(isFollowingBottom: false, hasUnreadBelow: false)
+        #expect(quiet.shouldShowJumpToLatestPill)
+
+        let unread = FeedScrollFollowState(isFollowingBottom: false, hasUnreadBelow: true)
+        #expect(unread.shouldShowJumpToLatestPill)
+    }
+
     @Test("Content growth or shrinkage alone while scrolled up never silently re-latches bottom-follow")
     func contentShrinkOrGrowthDoesNotRelatch() {
         var state = FeedScrollFollowState(isFollowingBottom: false, hasUnreadBelow: true)

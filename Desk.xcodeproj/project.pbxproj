@@ -20,6 +20,7 @@
 		6DBD118D15DFA75FE4502204 /* IOSVoiceEnrollmentRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DFB5A9AF605B4CFB7C24EDD /* IOSVoiceEnrollmentRecorder.swift */; };
 		46B092BB4DB91BCC81744EF9 /* NowPlayingVoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 781619B7DD583A29614EE459 /* NowPlayingVoiceController.swift */; };
 		87D1A03AF08BF6E2CE0B2DFC /* DeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC9C8CB6B373C3A15B924555 /* DeskTheme.swift */; };
+		2E75E4BCB981813EF517E18A /* AgendaSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED4175556BD62DE1419BAB39 /* AgendaSheetView.swift */; };
 		B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */; };
 		11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */; };
 		13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */; };
@@ -100,6 +101,7 @@
 		1DFB5A9AF605B4CFB7C24EDD /* IOSVoiceEnrollmentRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSVoiceEnrollmentRecorder.swift"; path = "DeskApp/Audio/IOSVoiceEnrollmentRecorder.swift"; sourceTree = "<group>"; };
 		781619B7DD583A29614EE459 /* NowPlayingVoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NowPlayingVoiceController.swift"; path = "DeskApp/Audio/NowPlayingVoiceController.swift"; sourceTree = "<group>"; };
 		BC9C8CB6B373C3A15B924555 /* DeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskTheme.swift"; path = "DeskApp/Theme/DeskTheme.swift"; sourceTree = "<group>"; };
+		ED4175556BD62DE1419BAB39 /* AgendaSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaSheetView.swift"; path = "DeskApp/Views/AgendaSheetView.swift"; sourceTree = "<group>"; };
 		8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactViewerSheet.swift"; path = "DeskApp/Views/ArtifactViewerSheet.swift"; sourceTree = "<group>"; };
 		6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactWebView.swift"; path = "DeskApp/Views/ArtifactWebView.swift"; sourceTree = "<group>"; };
 		C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BodyRunOverlay.swift"; path = "DeskApp/Views/BodyRunOverlay.swift"; sourceTree = "<group>"; };
@@ -273,6 +275,7 @@
 		37070CF6790C5F7B6A1D8245 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				ED4175556BD62DE1419BAB39 /* AgendaSheetView.swift */,
 				8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */,
 				6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */,
 				C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */,
@@ -488,6 +491,7 @@
 				6DBD118D15DFA75FE4502204 /* IOSVoiceEnrollmentRecorder.swift in Sources */,
 				46B092BB4DB91BCC81744EF9 /* NowPlayingVoiceController.swift in Sources */,
 				87D1A03AF08BF6E2CE0B2DFC /* DeskTheme.swift in Sources */,
+				2E75E4BCB981813EF517E18A /* AgendaSheetView.swift in Sources */,
 				B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */,
 				11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */,
 				13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */,

@@ -390,11 +390,16 @@ private struct MacFeedJumpToLatestPill: View {
                         Text("Jump to latest")
                             .font(.system(size: 12, weight: .semibold))
                     }
-                    .foregroundStyle(palette.inkPrimary)
+                    .foregroundStyle(scrollController.hasUnreadBelow ? palette.accent : palette.inkSecondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6.5)
                     .background(palette.surfaceElevated, in: Capsule())
-                    .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            scrollController.hasUnreadBelow ? palette.accent.opacity(0.55) : palette.hairlineStrong,
+                            lineWidth: 1
+                        )
+                    )
                     .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
                 }
                 .buttonStyle(MacScalePressButtonStyle())

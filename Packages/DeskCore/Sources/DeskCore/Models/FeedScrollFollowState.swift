@@ -390,7 +390,7 @@ public struct FeedScrollFollowState: Equatable, Sendable {
 
     /// Whether the minimalist floating "Jump to latest" pill should be presented.
     public var shouldShowJumpToLatestPill: Bool {
-        hasUnreadBelow && !isFollowingBottom
+        !isFollowingBottom
     }
 
     /// Marks the start of a programmatic scroll (e.g., `ScrollViewProxy.scrollTo` or `ScrollPosition` pin)
@@ -769,12 +769,13 @@ public struct FeedReadingRestore: Equatable, Sendable {
 /// Keeps `FeedScrollFollowState`, `scrollTask`, `scrollTaskGeneration`, and the programmatic scroll
 /// settle deadline strictly `@ObservationIgnored` so trackpad scroll ticks, streaming geometry updates,
 /// and idle `cancelPendingScroll()` calls trigger **zero** SwiftUI view invalidations.
-/// Only `isFollowingBottom` and `shouldShowJumpToLatestPill` are observable and mutated strictly
+/// Only the compact scroll UI flags are observable and mutated strictly
 /// on real state transitions.
 @MainActor
 @Observable
 public final class FeedScrollController {
     public private(set) var isFollowingBottom: Bool = true
+    public private(set) var hasUnreadBelow: Bool = false
     public private(set) var shouldShowJumpToLatestPill: Bool = false
     /// The latest reader restore. Only the Feed's scroll-position modifier reads it, so a restore
     /// re-runs that modifier and never the Feed body.
@@ -1154,6 +1155,7 @@ public final class FeedScrollController {
 
     private func syncObservedUIState() {
         let nextFollowing = state.isFollowingBottom
+        let nextUnread = state.hasUnreadBelow
         let nextShowPill = state.shouldShowJumpToLatestPill
         var changed = false
         if isFollowingBottom != nextFollowing {
@@ -1162,6 +1164,10 @@ public final class FeedScrollController {
         }
         if shouldShowJumpToLatestPill != nextShowPill {
             shouldShowJumpToLatestPill = nextShowPill
+            changed = true
+        }
+        if hasUnreadBelow != nextUnread {
+            hasUnreadBelow = nextUnread
             changed = true
         }
         if changed {
