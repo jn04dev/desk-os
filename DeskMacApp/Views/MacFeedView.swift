@@ -131,7 +131,8 @@ private final class MacFeedRowActionBridge {
     }
 
     func openDecisions() {
-        router.destination = .queue
+        router.isAgendaRailExpanded = true
+        router.isAgendaNeedsYouExpanded = true
     }
 
     func copyOutput(item: FeedItem, spaceIsPrivateLocal: Bool) {
@@ -1037,7 +1038,7 @@ private struct MacFeedEntriesListView: View, Equatable {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(palette.inkPrimary)
                             Spacer()
-                            Text("Open Queue")
+                            Text("Open Agenda")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(palette.accent)
                             Image(systemName: "chevron.right")

@@ -126,22 +126,10 @@ private struct DeskMacCommands: Commands {
 
             Divider()
 
-            Button("Queue") {
-                router.destination = .queue
-            }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
-            .disabled(!store.isPaired)
-
             Button("Roadmap") {
                 router.destination = .roadmap
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
-            .disabled(!store.isPaired)
-
-            Button("Fleet Summary") {
-                router.destination = .fleet
-            }
-            .keyboardShortcut("t", modifiers: [.command, .shift])
             .disabled(!store.isPaired)
 
             Divider()

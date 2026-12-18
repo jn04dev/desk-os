@@ -1,4 +1,3 @@
-import AppKit
 import DeskCore
 import SwiftUI
 
@@ -74,7 +73,6 @@ struct MacDecisionsView: View {
     @State private var replyFocusToken: UInt64 = 0
     @State private var pendingHotkeyAction: PendingHotkeyAction?
     @State private var pendingHotkeyTask: Task<Void, Never>?
-    @State private var keyMonitor: Any?
 
     // Inline quick-add manual task state
     @State private var newTaskTitle = ""
@@ -161,11 +159,9 @@ struct MacDecisionsView: View {
         .background(palette.canvas)
         .onAppear {
             syncSelection()
-            installKeyMonitor()
         }
         .onDisappear {
             commitPendingHotkeyActionNow()
-            removeKeyMonitor()
         }
         .onChange(of: queueItems.map(\.id)) { _, _ in
             syncSelection()
@@ -1135,105 +1131,6 @@ struct MacDecisionsView: View {
         selectedItemId = items[nextIndex].id
     }
 
-    private func installKeyMonitor() {
-        removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard router.destination == .queue,
-                  !router.showQuickJump,
-                  !router.showSettings,
-                  !router.showBookmarks,
-                  !router.showCreateSpace,
-                  router.renamingSpace == nil,
-                  NSApp.keyWindow?.attachedSheet == nil
-            else {
-                return event
-            }
-
-            // Never hijack typing inside any NSText / NSTextField / NSTextView.
-            if let responder = NSApp.keyWindow?.firstResponder, responder is NSText {
-                return event
-            }
-
-            // Allow Esc to cancel an in-flight A/R hotkey undo window immediately.
-            if event.keyCode == 53, pendingHotkeyAction != nil {
-                cancelPendingHotkeyAction()
-                return nil
-            }
-
-            let disallowedMods: NSEvent.ModifierFlags = [.command, .control, .option]
-            guard event.modifierFlags.intersection(disallowedMods).isEmpty else {
-                return event
-            }
-
-            guard let chars = event.charactersIgnoringModifiers?.lowercased(), chars.count == 1 else {
-                return event
-            }
-
-            switch chars {
-            case "j":
-                stepSelection(delta: 1)
-                return nil
-            case "k":
-                stepSelection(delta: -1)
-                return nil
-            case "a":
-                switch selectedItem {
-                case .decision(let card)
-                    where card.status == .open
-                        && !(card.local && !store.isLocalLoopbackSession)
-                        && !(card.yesDefault?.isEmpty ?? true):
-                    scheduleHotkeyAction(.decision(card: card, yes: true, customAnswer: nil))
-                    return nil
-                case .permission(let perm) where perm.kind == .approval:
-                    scheduleHotkeyAction(.permission(prompt: perm, responseText: "allow_once"))
-                    return nil
-                default:
-                    return event
-                }
-            case "r":
-                switch selectedItem {
-                case .decision(let card)
-                    where card.status == .open
-                        && !(card.local && !store.isLocalLoopbackSession):
-                    scheduleHotkeyAction(.decision(card: card, yes: false, customAnswer: "No"))
-                    return nil
-                case .permission(let perm) where perm.kind == .approval:
-                    scheduleHotkeyAction(.permission(prompt: perm, responseText: "deny"))
-                    return nil
-                default:
-                    return event
-                }
-            case "d":
-                switch selectedItem {
-                case .decision(let card)
-                    where card.status == .open
-                        && !(card.local && !store.isLocalLoopbackSession):
-                    if pendingHotkeyAction?.target.itemId == "dec:\(card.id)" {
-                        cancelPendingHotkeyAction()
-                    }
-                    replyFocusToken &+= 1
-                    return nil
-                case .permission(let perm):
-                    if pendingHotkeyAction?.target.itemId == "perm:\(perm.id)" {
-                        cancelPendingHotkeyAction()
-                    }
-                    replyFocusToken &+= 1
-                    return nil
-                default:
-                    return event
-                }
-            default:
-                return event
-            }
-        }
-    }
-
-    private func removeKeyMonitor() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
-    }
 }
 
 // MARK: - Decision Detail Card

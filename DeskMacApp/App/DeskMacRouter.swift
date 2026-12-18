@@ -4,9 +4,7 @@ import SwiftUI
 
 enum MacSidebarDestination: Hashable, Sendable {
     case space(String)
-    case queue
     case roadmap
-    case fleet
 }
 
 @MainActor
@@ -20,6 +18,8 @@ final class DeskMacRouter {
     var showSettings: Bool = false
     var showBookmarks: Bool = false
     var showCreateSpace: Bool = false
+    var isAgendaRailExpanded: Bool = true
+    var isAgendaNeedsYouExpanded: Bool = true
 
     var renamingSpace: Space?
     var rolloverConfirmSpace: Space?
@@ -36,9 +36,7 @@ final class DeskMacRouter {
 
     /// Keeps `destination` synchronized with `store.currentSpace` on first load or when a Space closes.
     func syncSelectionFromStore(_ store: DeskStore) {
-        if case .queue = destination { return }
         if case .roadmap = destination { return }
-        if case .fleet = destination { return }
 
         if case .space(let key) = destination,
            store.snapshot.spaces.contains(where: { $0.spaceKey == key })

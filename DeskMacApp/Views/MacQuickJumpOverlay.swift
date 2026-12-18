@@ -13,25 +13,19 @@ struct MacQuickJumpOverlay: View {
 
     private enum JumpItem: Identifiable {
         case space(Space)
-        case queue(Int)
         case roadmap
-        case fleet
 
         var id: String {
             switch self {
             case .space(let s): return "space:\(s.spaceKey)"
-            case .queue: return "nav:queue"
             case .roadmap: return "nav:roadmap"
-            case .fleet: return "nav:fleet"
             }
         }
 
         var title: String {
             switch self {
             case .space(let s): return s.label
-            case .queue(let count): return count > 0 ? "Queue (\(count) open)" : "Queue"
             case .roadmap: return "Roadmap"
-            case .fleet: return "Fleet Summary"
             }
         }
 
@@ -39,21 +33,15 @@ struct MacQuickJumpOverlay: View {
             switch self {
             case .space(let s):
                 return s.summary.isEmpty ? s.status.rawValue.capitalized : s.summary
-            case .queue:
-                return "Approvals, open decisions, and daily review items"
             case .roadmap:
                 return "Linear Lanes & Nightly Goals"
-            case .fleet:
-                return "Health strip, active Spaces, and provider quotas"
             }
         }
     }
 
     private var filteredItems: [JumpItem] {
         var all: [JumpItem] = store.sortedSpaces.map { .space($0) }
-        all.append(.queue(store.unifiedQueueBadgeCount))
         all.append(.roadmap)
-        all.append(.fleet)
 
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return all }
@@ -74,7 +62,7 @@ struct MacQuickJumpOverlay: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.inkTertiary)
 
-                    TextField("Jump to Space, Queue, Roadmap, or Fleet Summary...", text: $query)
+                    TextField("Jump to Space or Roadmap...", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
                         .foregroundStyle(palette.inkPrimary)
@@ -192,20 +180,10 @@ struct MacQuickJumpOverlay: View {
                 .fill(palette.color(for: s.status))
                 .frame(width: 8, height: 8)
                 .frame(width: 16)
-        case .queue:
-            Image(systemName: "tray.full.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.accent)
-                .frame(width: 16)
         case .roadmap:
             Image(systemName: "calendar.day.timeline.left")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.accent)
-                .frame(width: 16)
-        case .fleet:
-            Image(systemName: "server.rack")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.inkSecondary)
                 .frame(width: 16)
         }
     }
@@ -220,12 +198,8 @@ struct MacQuickJumpOverlay: View {
         switch item {
         case .space(let s):
             router.selectSpace(s, store: store)
-        case .queue:
-            router.destination = .queue
         case .roadmap:
             router.destination = .roadmap
-        case .fleet:
-            router.destination = .fleet
         }
         dismiss()
     }
