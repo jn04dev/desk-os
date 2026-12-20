@@ -13,21 +13,23 @@ struct MacSelectableRichTextView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        let isLocal: Bool
-        let onCopied: (String) -> Void
+        var isLocal: Bool
+        let onCopied: () -> Void
 
-        init(isLocal: Bool, onCopied: @escaping (String) -> Void) {
+        init(isLocal: Bool, onCopied: @escaping () -> Void) {
             self.isLocal = isLocal
             self.onCopied = onCopied
+        }
+
+        func copy(_ selected: String) {
+            guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
+            DeskMacClipboard.copy(clean, isLocal: isLocal)
+            onCopied()
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isLocal: isLocal) { selected in
-            guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
-            DeskMacClipboard.copy(clean, isLocal: isLocal)
-            self.onCopied?()
-        }
+        Coordinator(isLocal: isLocal) { self.onCopied?() }
     }
 
     func makeNSView(context: Context) -> AutoCopyTextView {
@@ -42,19 +44,20 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         view.usesFontPanel = false
         view.usesFindPanel = true
         view.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
-            coordinator?.onCopied(selected)
+            coordinator?.copy(selected)
         }
         return view
     }
 
     func updateNSView(_ nsView: AutoCopyTextView, context: Context) {
+        context.coordinator.isLocal = isLocal
         let attributed = makeAttributedString()
         if !nsView.attributedString().isEqual(to: attributed) {
             nsView.textStorage?.setAttributedString(attributed)
         }
         nsView.font = NSFont.systemFont(ofSize: fontSize)
         nsView.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
-            coordinator?.onCopied(selected)
+            coordinator?.copy(selected)
         }
         nsView.invalidateIntrinsicContentSize()
     }
@@ -69,17 +72,55 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     }
 
     private func makeAttributedString() -> NSAttributedString {
-        let parsed: NSAttributedString
-        if let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full)) {
-            parsed = NSAttributedString(markdown)
-        } else {
-            parsed = NSAttributedString(string: text)
+        let output = NSMutableAttributedString()
+        let blocks = MarkdownBlockParser.parse(text)
+        for (index, block) in blocks.enumerated() {
+            append(block, to: output)
+            if index + 1 < blocks.count { output.append(NSAttributedString(string: "\n\n")) }
         }
-        let base = NSMutableAttributedString(attributedString: parsed)
-        let range = NSRange(location: 0, length: base.length)
-        base.addAttribute(.font, value: NSFont.systemFont(ofSize: fontSize), range: range)
-        base.addAttribute(.foregroundColor, value: foregroundColor, range: range)
-        return base
+        if output.length == 0 { output.append(NSAttributedString(string: text)) }
+        let range = NSRange(location: 0, length: output.length)
+        output.addAttribute(.foregroundColor, value: foregroundColor, range: range)
+        return output
+    }
+
+    private func append(_ block: MarkdownBlock, to output: NSMutableAttributedString, quoteDepth: Int = 0) {
+        switch block {
+        case .heading(let level, let value):
+            appendInline(value, to: output, font: NSFont.boldSystemFont(ofSize: max(14, fontSize + CGFloat(7 - level))))
+        case .paragraph(let value):
+            appendInline(value, to: output, font: NSFont.systemFont(ofSize: fontSize))
+        case .list(let items):
+            for (index, item) in items.enumerated() {
+                let marker: String
+                switch item.marker {
+                case .bullet: marker = "• "
+                case .ordered(let number): marker = "\(number). "
+                }
+                appendInline(String(repeating: "  ", count: item.indentLevel) + marker + item.text, to: output, font: NSFont.systemFont(ofSize: fontSize))
+                if index + 1 < items.count { output.append(NSAttributedString(string: "\n")) }
+            }
+        case .blockquote(let inner):
+            let start = output.length
+            for (index, nested) in inner.enumerated() {
+                output.append(NSAttributedString(string: "> "))
+                append(nested, to: output, quoteDepth: quoteDepth + 1)
+                if index + 1 < inner.count { output.append(NSAttributedString(string: "\n")) }
+            }
+            output.addAttribute(.foregroundColor, value: foregroundColor.withAlphaComponent(0.78), range: NSRange(location: start, length: output.length - start))
+        case .codeBlock(_, let code):
+            appendInline(code, to: output, font: NSFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular))
+        case .thematicBreak:
+            appendInline("────────", to: output, font: NSFont.systemFont(ofSize: fontSize))
+        }
+    }
+
+    private func appendInline(_ value: String, to output: NSMutableAttributedString, font: NSFont) {
+        let parsed: NSAttributedString = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            .map { NSAttributedString($0) } ?? NSAttributedString(string: value)
+        let piece = NSMutableAttributedString(attributedString: parsed)
+        piece.addAttribute(.font, value: font, range: NSRange(location: 0, length: piece.length))
+        output.append(piece)
     }
 
     final class AutoCopyTextView: NSTextView {

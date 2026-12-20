@@ -24,6 +24,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SelectableTextView, context: Context) {
+        context.coordinator.isLocal = isLocal
         let attributed = makeAttributedString()
         if !uiView.attributedText.isEqual(to: attributed) {
             let selected = uiView.selectedRange
@@ -45,21 +46,56 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     }
 
     private func makeAttributedString() -> NSAttributedString {
-        let parsed: NSAttributedString
-        if let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full)) {
-            parsed = NSAttributedString(markdown)
-        } else {
-            parsed = NSAttributedString(string: text)
+        let result = NSMutableAttributedString()
+        let blocks = MarkdownBlockParser.parse(text)
+        for (index, block) in blocks.enumerated() {
+            append(block, to: result)
+            if index + 1 < blocks.count { result.append(NSAttributedString(string: "\n\n")) }
         }
-        let result = NSMutableAttributedString(attributedString: parsed)
-        let range = NSRange(location: 0, length: result.length)
-        result.addAttribute(.font, value: UIFont.systemFont(ofSize: fontSize), range: range)
-        result.addAttribute(.foregroundColor, value: foregroundColor, range: range)
+        if result.length == 0 { result.append(NSAttributedString(string: text)) }
+        result.addAttribute(.foregroundColor, value: foregroundColor, range: NSRange(location: 0, length: result.length))
         return result
     }
 
+    private func append(_ block: MarkdownBlock, to result: NSMutableAttributedString) {
+        switch block {
+        case .heading(let level, let value):
+            appendInline(value, to: result, font: UIFont.boldSystemFont(ofSize: max(15, fontSize + CGFloat(7 - level))))
+        case .paragraph(let value):
+            appendInline(value, to: result, font: UIFont.systemFont(ofSize: fontSize))
+        case .list(let items):
+            for (index, item) in items.enumerated() {
+                let marker: String
+                switch item.marker {
+                case .bullet: marker = "• "
+                case .ordered(let number): marker = "\(number). "
+                }
+                appendInline(String(repeating: "  ", count: item.indentLevel) + marker + item.text, to: result, font: UIFont.systemFont(ofSize: fontSize))
+                if index + 1 < items.count { result.append(NSAttributedString(string: "\n")) }
+            }
+        case .blockquote(let inner):
+            for (index, nested) in inner.enumerated() {
+                result.append(NSAttributedString(string: "> "))
+                append(nested, to: result)
+                if index + 1 < inner.count { result.append(NSAttributedString(string: "\n")) }
+            }
+        case .codeBlock(_, let code):
+            appendInline(code, to: result, font: UIFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular))
+        case .thematicBreak:
+            appendInline("────────", to: result, font: UIFont.systemFont(ofSize: fontSize))
+        }
+    }
+
+    private func appendInline(_ value: String, to result: NSMutableAttributedString, font: UIFont) {
+        let parsed: NSAttributedString = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            .map { NSAttributedString($0) } ?? NSAttributedString(string: value)
+        let piece = NSMutableAttributedString(attributedString: parsed)
+        piece.addAttribute(.font, value: font, range: NSRange(location: 0, length: piece.length))
+        result.append(piece)
+    }
+
     final class Coordinator: NSObject, UITextViewDelegate {
-        let isLocal: Bool
+        var isLocal: Bool
 
         init(isLocal: Bool) { self.isLocal = isLocal }
 

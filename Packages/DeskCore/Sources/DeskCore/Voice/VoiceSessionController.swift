@@ -348,14 +348,8 @@ public final class VoiceSessionController {
         }
 
         if let space, !space.voiceEligibility.isSupported {
-            let presentation = friendlyVoiceError(
-                from: nil,
-                foundAgent: {
-                    if case .unsupportedAgent(let agent, _) = space.voiceEligibility { return agent }
-                    return nil
-                }(),
-                spaceLabel: space.label
-            )
+            let eligibility = space.voiceEligibility
+            let presentation = VoiceErrorPresentation(title: eligibility.headline, message: eligibility.explanation)
             errorMessage = "\(presentation.title): \(presentation.message)"
             status = .error
             isOpen = false
