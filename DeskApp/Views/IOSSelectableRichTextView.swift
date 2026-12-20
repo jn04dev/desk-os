@@ -87,11 +87,30 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     }
 
     private func appendInline(_ value: String, to result: NSMutableAttributedString, font: UIFont) {
-        let parsed: NSAttributedString = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            .map { NSAttributedString($0) } ?? NSAttributedString(string: value)
-        let piece = NSMutableAttributedString(attributedString: parsed)
-        piece.addAttribute(.font, value: font, range: NSRange(location: 0, length: piece.length))
-        result.append(piece)
+        guard let parsed = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            result.append(NSAttributedString(string: value, attributes: [.font: font]))
+            return
+        }
+        for run in parsed.runs {
+            let runText = String(parsed[run.range])
+            guard !runText.isEmpty else { continue }
+            let intent = run.inlinePresentationIntent
+            let runFont: UIFont
+            if intent?.contains(.code) == true {
+                runFont = UIFont.monospacedSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
+            } else if intent?.contains(.stronglyEmphasized) == true {
+                runFont = UIFont.boldSystemFont(ofSize: font.pointSize)
+            } else if intent?.contains(.emphasized) == true {
+                runFont = UIFont.italicSystemFont(ofSize: font.pointSize)
+            } else {
+                runFont = font
+            }
+            let piece = NSMutableAttributedString(string: runText, attributes: [.font: runFont])
+            if let link = run.link {
+                piece.addAttribute(.link, value: link, range: NSRange(location: 0, length: piece.length))
+            }
+            result.append(piece)
+        }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

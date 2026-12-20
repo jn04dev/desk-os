@@ -55,7 +55,6 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         if !nsView.attributedString().isEqual(to: attributed) {
             nsView.textStorage?.setAttributedString(attributed)
         }
-        nsView.font = NSFont.systemFont(ofSize: fontSize)
         nsView.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
             coordinator?.copy(selected)
         }
@@ -116,11 +115,34 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     }
 
     private func appendInline(_ value: String, to output: NSMutableAttributedString, font: NSFont) {
-        let parsed: NSAttributedString = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            .map { NSAttributedString($0) } ?? NSAttributedString(string: value)
-        let piece = NSMutableAttributedString(attributedString: parsed)
-        piece.addAttribute(.font, value: font, range: NSRange(location: 0, length: piece.length))
-        output.append(piece)
+        guard let parsed = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            let piece = NSMutableAttributedString(string: value, attributes: [.font: font])
+            output.append(piece)
+            return
+        }
+        for run in parsed.runs {
+            let runText = String(parsed[run.range])
+            guard !runText.isEmpty else { continue }
+            let intent = run.inlinePresentationIntent
+            let runFont: NSFont
+            if intent?.contains(.code) == true {
+                runFont = NSFont.monospacedSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
+            } else if intent?.contains(.stronglyEmphasized) == true {
+                runFont = NSFont.boldSystemFont(ofSize: font.pointSize)
+            } else if intent?.contains(.emphasized) == true {
+                runFont = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            } else {
+                runFont = font
+            }
+            let piece = NSMutableAttributedString(string: runText, attributes: [.font: runFont])
+            if intent?.contains(.code) == true {
+                piece.addAttribute(.backgroundColor, value: NSColor.controlBackgroundColor, range: NSRange(location: 0, length: piece.length))
+            }
+            if let link = run.link {
+                piece.addAttribute(.link, value: link, range: NSRange(location: 0, length: piece.length))
+            }
+            output.append(piece)
+        }
     }
 
     final class AutoCopyTextView: NSTextView {
