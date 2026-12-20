@@ -1109,8 +1109,7 @@ public final class VoiceSessionController {
 
         case .decisionResult(let ok, let cancelled, _, _, let error):
             if let error, !ok {
-                let presentation = friendlyVoiceError(from: error, spaceLabel: targetLabel)
-                self.errorMessage = "\(presentation.title): \(presentation.message)"
+                self.errorMessage = "Voice confirmation failed: The request could not be completed. Try again."
             } else if cancelled == true {
                 appendTranscriptLine(role: .desk, text: "Decision cancelled.")
             } else if ok {
@@ -1119,8 +1118,7 @@ public final class VoiceSessionController {
 
         case .actionResult(let action, let delivered, let cancelled, let label, let error):
             if let error, delivered != true {
-                let presentation = friendlyVoiceError(from: error, spaceLabel: targetLabel)
-                self.errorMessage = "\(presentation.title): \(presentation.message)"
+                self.errorMessage = "Voice action failed: The request could not be completed. Try again."
             } else if cancelled == true {
                 appendTranscriptLine(role: .desk, text: "\(action) cancelled.")
             } else if delivered == true {
@@ -1171,8 +1169,7 @@ public final class VoiceSessionController {
     private func handleSocketClosed(message: String) {
         guard isOpen else { return }
         hangUp()
-        let presentation = friendlyVoiceError(from: message, spaceLabel: targetLabel)
-        errorMessage = "\(presentation.title): \(presentation.message)"
+        errorMessage = "Live Voice disconnected: The connection ended. Start Live Voice again to continue."
     }
 
     private func sendCommand(_ command: VoiceCommand) {

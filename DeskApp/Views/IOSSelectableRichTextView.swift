@@ -80,7 +80,10 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
                 if index + 1 < inner.count { result.append(NSAttributedString(string: "\n")) }
             }
         case .codeBlock(_, let code):
-            appendInline(code, to: result, font: UIFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular))
+            result.append(NSAttributedString(
+                string: code,
+                attributes: [.font: UIFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)]
+            ))
         case .thematicBreak:
             appendInline("────────", to: result, font: UIFont.systemFont(ofSize: fontSize))
         }

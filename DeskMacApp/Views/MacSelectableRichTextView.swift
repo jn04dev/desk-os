@@ -108,7 +108,10 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             }
             output.addAttribute(.foregroundColor, value: foregroundColor.withAlphaComponent(0.78), range: NSRange(location: start, length: output.length - start))
         case .codeBlock(_, let code):
-            appendInline(code, to: output, font: NSFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular))
+            output.append(NSAttributedString(
+                string: code,
+                attributes: [.font: NSFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)]
+            ))
         case .thematicBreak:
             appendInline("────────", to: output, font: NSFont.systemFont(ofSize: fontSize))
         }

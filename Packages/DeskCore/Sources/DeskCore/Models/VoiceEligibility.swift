@@ -125,7 +125,7 @@ public enum VoiceErrorPresenter {
             let label = spaceLabel.map { " in \($0)" } ?? ""
             return VoiceErrorPresentation(title: "Live Voice requires a Gemini session", message: "This Space\(label) is using \(agent). Switch to a Space with a live Gemini session and try again.")
         }
-        if text.contains("local") || text.contains("private") || text.contains("sealed") {
+        if text.contains("local_space") || text.contains("private_space") || text.contains("sealed_space") {
             return VoiceErrorPresentation(title: "Live Voice is unavailable here", message: "Private local Spaces stay sealed, so Live Voice cannot be enabled here.")
         }
         return VoiceErrorPresentation(title: "Live Voice could not start", message: "Check that a public Gemini session is active, then try again.")
