@@ -33,6 +33,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build macOS app without signing
-        run: xcodebuild -project Desk.xcodeproj -scheme DeskMac -sdk macosx CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+        run: xcodebuild -skipPackagePluginValidation -project Desk.xcodeproj -scheme DeskMac -sdk macosx CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Build iOS app without signing
-        run: xcodebuild -project Desk.xcodeproj -scheme Desk -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+        run: xcodebuild -skipPackagePluginValidation -project Desk.xcodeproj -scheme Desk -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

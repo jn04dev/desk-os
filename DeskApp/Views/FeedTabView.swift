@@ -441,6 +441,7 @@ struct FeedTabView: View {
             }
             .onChange(of: activeSpaceKey) { _, newKey in
                 guard newKey != lastObservedSpaceKey else { return }
+                voiceEligibilityWarning = nil
                 lastObservedSpaceKey = newKey
                 scrollController.resetForContextChange()
                 if isActive {
@@ -495,8 +496,7 @@ struct FeedTabView: View {
 
             // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
             // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
-            if isActive {
-                if let warning = voiceEligibilityWarning {
+            if let warning = voiceEligibilityWarning {
                     VoiceEligibilityWarningCard(
                         eligibility: warning,
                         fallback: VoiceEligibilityResolver.bestFallbackSpace(
@@ -510,7 +510,8 @@ struct FeedTabView: View {
                         },
                         onDismiss: { voiceEligibilityWarning = nil }
                     )
-                }
+            }
+            if isActive {
                 VoiceDockView(
                     store: store,
                     presentation: .compactAboveComposer,
@@ -2257,7 +2258,12 @@ struct RichMarkdownView: View, Equatable {
     var body: some View {
         let _ = DeskBodyRunCounter.tick("RichMarkdownView")
         if !isStreaming {
-            IOSSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 14)
+            IOSSelectableRichTextView(
+                text: text,
+                isLocal: isLocal,
+                fontSize: 14,
+                foregroundColor: UIColor(palette.inkPrimary)
+            )
                 .fixedSize(horizontal: false, vertical: true)
         } else {
         let frame = isStreaming

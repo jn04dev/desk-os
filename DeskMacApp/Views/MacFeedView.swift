@@ -702,6 +702,7 @@ struct MacFeedView: View, Equatable {
                     }
                     .onChange(of: renderState.spaceKey) { _, newKey in
                         guard newKey != lastObservedSpaceKey else { return }
+                        voiceEligibilityWarning = nil
                         lastObservedSpaceKey = newKey
                         scrollController.resetForContextChange()
                         if isActive {
@@ -2564,7 +2565,12 @@ struct MacRichMarkdownView: View {
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacRichMarkdownView")
         if !isStreaming {
-            MacSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 13.5)
+            MacSelectableRichTextView(
+                text: text,
+                isLocal: isLocal,
+                fontSize: 13.5,
+                foregroundColor: NSColor(palette.inkPrimary)
+            )
                 .fixedSize(horizontal: false, vertical: true)
         } else {
         let frame = isStreaming

@@ -335,6 +335,11 @@ public final class VoiceSessionController {
         errorMessage = nil
         busyTakeoverPending = false
 
+        // Rejecting a new target must never leave an older call running behind a closed UI.
+        if isOpen, let space, !space.voiceEligibility.isSupported {
+            hangUp()
+        }
+
         // HARD PRIVACY BOUNDARY: Never start Live Voice on a `local: true` Space.
         if let space, space.isPrivateLocal {
             errorMessage = VoiceControllerError.localSpaceBlocked.localizedDescription

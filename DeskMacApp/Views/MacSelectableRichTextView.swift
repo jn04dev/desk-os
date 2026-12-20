@@ -8,6 +8,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     let text: String
     let isLocal: Bool
     let fontSize: CGFloat
+    let foregroundColor: NSColor
     var onCopied: (() -> Void)? = nil
 
     @MainActor
@@ -58,16 +59,40 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         nsView.invalidateIntrinsicContentSize()
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AutoCopyTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        guard let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
+        container.containerSize = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        let height = layout.usedRect(for: container).height
+        return NSSize(width: width, height: ceil(height))
+    }
+
     private func makeAttributedString() -> NSAttributedString {
-        let base = NSMutableAttributedString(string: text)
+        let parsed: NSAttributedString
+        if let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full)) {
+            parsed = NSAttributedString(markdown)
+        } else {
+            parsed = NSAttributedString(string: text)
+        }
+        let base = NSMutableAttributedString(attributedString: parsed)
         let range = NSRange(location: 0, length: base.length)
         base.addAttribute(.font, value: NSFont.systemFont(ofSize: fontSize), range: range)
-        base.addAttribute(.foregroundColor, value: NSColor.labelColor, range: range)
+        base.addAttribute(.foregroundColor, value: foregroundColor, range: range)
         return base
     }
 
     final class AutoCopyTextView: NSTextView {
         var onSelectionReleased: ((String) -> Void)?
+
+        override func copy(_ sender: Any?) {
+            let range = selectedRange()
+            guard range.length > 0,
+                  let value = textStorage?.attributedSubstring(from: range).string,
+                  VoiceSelectionSanitizer.text(value) != nil
+            else { return }
+            onSelectionReleased?(value)
+        }
 
         override func mouseUp(with event: NSEvent) {
             super.mouseUp(with: event)
@@ -82,7 +107,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             guard let container = textContainer, let layout = layoutManager else {
                 return NSSize(width: NSView.noIntrinsicMetric, height: 22)
             }
-            let width = max(1, bounds.width > 0 ? bounds.width : 600)
+            let width = max(1, bounds.width)
             container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
             layout.ensureLayout(for: container)
             let used = layout.usedRect(for: container)

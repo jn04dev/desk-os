@@ -27,8 +27,7 @@ struct MacMotionPulse: Equatable {
     /// Vertical offset in points, SwiftUI direction (negative is up).
     var fromOffsetY: CGFloat = 0
     var toOffsetY: CGFloat = 0
-    /// One way, in seconds; the pulse autoreverses (SwiftUI `.easeInOut(duration:)` +
-    /// The pulse runs in the render server and autoreverses.
+    /// One-way duration in seconds. The pulse runs in the render server and autoreverses.
     var period: CFTimeInterval
 }
 

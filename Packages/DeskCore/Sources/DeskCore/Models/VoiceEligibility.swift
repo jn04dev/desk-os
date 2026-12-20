@@ -51,17 +51,7 @@ public extension AgentKind {
 
 public extension Space {
     var voiceEligibility: VoiceEligibility {
-        if isPrivateLocal { return .privateLocal }
-        if panes.contains(where: { $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local }) {
-            return .supported
-        }
-        if let primary = primaryPane, primary.agent != .agy {
-            return .unsupportedAgent(agent: primary.agent, spaceLabel: label)
-        }
-        if let agent = panes.first(where: { $0.agent != .agy && $0.role != .retired && $0.status != .stopped })?.agent {
-            return .unsupportedAgent(agent: agent, spaceLabel: label)
-        }
-        return .noLiveAgyPane(spaceLabel: label)
+        VoiceEligibilityResolver.classify(label: label, isPrivateLocal: isPrivateLocal, panes: panes, primaryPane: primaryPane)
     }
 
     var supportsVoiceTarget: Bool { voiceEligibility.isSupported }
@@ -69,18 +59,25 @@ public extension Space {
 
 public extension SpaceChromeSummary {
     var voiceEligibility: VoiceEligibility {
-        if isPrivateLocal { return .privateLocal }
-        if panes.contains(where: { $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local }) {
-            return .supported
-        }
-        if let primary = resolvedPane(id: primaryPaneId), primary.agent != .agy {
-            return .unsupportedAgent(agent: primary.agent, spaceLabel: label)
-        }
-        return .noLiveAgyPane(spaceLabel: label)
+        VoiceEligibilityResolver.classify(label: label, isPrivateLocal: isPrivateLocal, panes: panes, primaryPane: resolvedPane(id: primaryPaneId))
     }
 }
 
 public enum VoiceEligibilityResolver {
+    static func classify(label: String, isPrivateLocal: Bool, panes: [Pane], primaryPane: Pane?) -> VoiceEligibility {
+        if isPrivateLocal { return .privateLocal }
+        if panes.contains(where: { $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local }) {
+            return .supported
+        }
+        if let primaryPane, primaryPane.agent != .agy {
+            return .unsupportedAgent(agent: primaryPane.agent, spaceLabel: label)
+        }
+        if let agent = panes.first(where: { $0.agent != .agy && $0.role != .retired && $0.status != .stopped })?.agent {
+            return .unsupportedAgent(agent: agent, spaceLabel: label)
+        }
+        return .noLiveAgyPane(spaceLabel: label)
+    }
+
     /// Chooses a public live Gemini Space, with ATHENA and the focused Space first.
     public static func bestFallbackSpace(
         from spaces: [Space],

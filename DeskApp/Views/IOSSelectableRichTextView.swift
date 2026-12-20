@@ -8,6 +8,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     let text: String
     let isLocal: Bool
     let fontSize: CGFloat
+    let foregroundColor: UIColor
 
     func makeUIView(context: Context) -> SelectableTextView {
         let view = SelectableTextView()
@@ -44,10 +45,16 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     }
 
     private func makeAttributedString() -> NSAttributedString {
-        let result = NSMutableAttributedString(string: text)
+        let parsed: NSAttributedString
+        if let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .full)) {
+            parsed = NSAttributedString(markdown)
+        } else {
+            parsed = NSAttributedString(string: text)
+        }
+        let result = NSMutableAttributedString(attributedString: parsed)
         let range = NSRange(location: 0, length: result.length)
         result.addAttribute(.font, value: UIFont.systemFont(ofSize: fontSize), range: range)
-        result.addAttribute(.foregroundColor, value: UIColor.label, range: range)
+        result.addAttribute(.foregroundColor, value: foregroundColor, range: range)
         return result
     }
 
