@@ -309,7 +309,7 @@ public final class VoiceSessionController {
         guard isOpen, let viewedSpace else { return false }
         // No target yet (still connecting): there is nothing to move voice away from.
         guard let targetKey = targetSpaceKey, viewedSpace.spaceKey != targetKey else { return false }
-        return !viewedSpace.isPrivateLocal
+        return viewedSpace.voiceEligibility.isSupported
     }
 
     public func handleViewedSpaceChanged(_ space: Space?) async {
@@ -339,6 +339,21 @@ public final class VoiceSessionController {
         if let space, space.isPrivateLocal {
             errorMessage = VoiceControllerError.localSpaceBlocked.localizedDescription
             status = .error
+            return
+        }
+
+        if let space, !space.voiceEligibility.isSupported {
+            let presentation = friendlyVoiceError(
+                from: nil,
+                foundAgent: {
+                    if case .unsupportedAgent(let agent, _) = space.voiceEligibility { return agent }
+                    return nil
+                }(),
+                spaceLabel: space.label
+            )
+            errorMessage = "\(presentation.title): \(presentation.message)"
+            status = .error
+            isOpen = false
             return
         }
 
@@ -390,7 +405,8 @@ public final class VoiceSessionController {
             if !resp.ok {
                 if resp.busy == true {
                     busyTakeoverPending = true
-                    errorMessage = resp.error ?? "Live Voice is already active on another device."
+                    let presentation = friendlyVoiceError(from: resp.error ?? "busy", spaceLabel: space?.label)
+                    errorMessage = "\(presentation.title): \(presentation.message)"
                     status = .off
                     isOpen = false
                     syncNowPlaying()
@@ -508,7 +524,8 @@ public final class VoiceSessionController {
             openedWS?.close(code: 1000, reason: "start failed")
             if sessionGeneration == myGen {
                 hangUp()
-                errorMessage = error.localizedDescription
+                let presentation = friendlyVoiceError(from: error.localizedDescription, spaceLabel: space?.label)
+                errorMessage = "\(presentation.title): \(presentation.message)"
                 status = .error
             } else if !isOpen {
                 audioEngine.stop()
@@ -1093,7 +1110,8 @@ public final class VoiceSessionController {
 
         case .decisionResult(let ok, let cancelled, _, _, let error):
             if let error, !ok {
-                self.errorMessage = error
+                let presentation = friendlyVoiceError(from: error, spaceLabel: targetLabel)
+                self.errorMessage = "\(presentation.title): \(presentation.message)"
             } else if cancelled == true {
                 appendTranscriptLine(role: .desk, text: "Decision cancelled.")
             } else if ok {
@@ -1102,7 +1120,8 @@ public final class VoiceSessionController {
 
         case .actionResult(let action, let delivered, let cancelled, let label, let error):
             if let error, delivered != true {
-                self.errorMessage = error
+                let presentation = friendlyVoiceError(from: error, spaceLabel: targetLabel)
+                self.errorMessage = "\(presentation.title): \(presentation.message)"
             } else if cancelled == true {
                 appendTranscriptLine(role: .desk, text: "\(action) cancelled.")
             } else if delivered == true {
@@ -1141,10 +1160,11 @@ public final class VoiceSessionController {
             break
 
         case .error(let code, let message):
-            self.errorMessage = message
+            let presentation = friendlyVoiceError(from: message, errorCode: code, spaceLabel: targetLabel)
+            self.errorMessage = "\(presentation.title): \(presentation.message)"
             if code == "local_space_blocked" {
                 hangUp()
-                self.errorMessage = message
+                self.errorMessage = presentation.message
             }
         }
     }
@@ -1152,7 +1172,8 @@ public final class VoiceSessionController {
     private func handleSocketClosed(message: String) {
         guard isOpen else { return }
         hangUp()
-        errorMessage = "Voice disconnected: \(message)"
+        let presentation = friendlyVoiceError(from: message, spaceLabel: targetLabel)
+        errorMessage = "\(presentation.title): \(presentation.message)"
     }
 
     private func sendCommand(_ command: VoiceCommand) {

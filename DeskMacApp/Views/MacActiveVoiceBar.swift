@@ -20,7 +20,7 @@ struct MacActiveVoiceBar: View {
         guard voice.isOpen, let viewed = store.chrome.currentSpace else { return nil }
         guard let targetKey = voice.targetSpaceKey,
               viewed.spaceKey != targetKey,
-              !viewed.isPrivateLocal
+              viewed.voiceEligibility.isSupported
         else { return nil }
         return viewed
     }
@@ -171,7 +171,7 @@ struct MacActiveVoiceBar: View {
 
             // Controls: Resume / Barge-In / Mute / Volume / Hang Up
             let needsResume = voice.status == .idleReset || voice.isAudioPaused || voice.micSilenceWarning != nil
-            HStack(spacing: isCompactWidth ? 6 : 8) {
+            HStack(spacing: isCompactWidth ? 8 : 10) {
                 if needsResume {
                     Button("Resume") {
                         voice.resumeIfPaused()
@@ -187,11 +187,12 @@ struct MacActiveVoiceBar: View {
                         Button {
                             voice.triggerBargeIn()
                         } label: {
-                            Image(systemName: "hand.raised.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
+                            Label("Interrupt", systemImage: "hand.raised.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(palette.accent)
-                                .frame(width: 30, height: 30)
-                                .background(palette.accent.opacity(0.16), in: Circle())
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 36)
+                                .background(palette.accent.opacity(0.16), in: Capsule())
                         }
                         .buttonStyle(MacScalePressButtonStyle())
                         .help("Interrupt speaking (barge-in)")
@@ -208,12 +209,13 @@ struct MacActiveVoiceBar: View {
                         Button {
                             voice.toggleMute()
                         } label: {
-                            Image(systemName: voice.isMuted ? "mic.slash.fill" : "mic.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
+                            Label(voice.isMuted ? "Muted" : "Mute", systemImage: voice.isMuted ? "mic.slash.fill" : "mic.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(voice.isMuted ? .black : palette.inkPrimary)
-                                .frame(width: 30, height: 30)
-                                .background(voice.isMuted ? palette.accent : palette.surface, in: Circle())
-                                .overlay(Circle().strokeBorder(palette.hairlineStrong, lineWidth: 1))
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 36)
+                                .background(voice.isMuted ? palette.accent : palette.surface, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.hairlineStrong, lineWidth: 1))
                         }
                         .buttonStyle(MacScalePressButtonStyle())
                         .help(voice.isMuted ? "Unmute (⌘⇧M)" : "Mute (⌘⇧M)")
@@ -226,40 +228,12 @@ struct MacActiveVoiceBar: View {
                     let boosted = AudioPlaybackGainLimiter.isBoosted(store.liveVoiceVolume)
                     let modified = !AudioPlaybackGainLimiter.isDefault(store.liveVoiceVolume)
                     Group {
-                        if isCompactWidth {
-                            Image(systemName: AudioPlaybackGainLimiter.symbolName(for: store.liveVoiceVolume))
-                                .font(.system(size: 12, weight: .semibold))
-                                .frame(width: 30, height: 30)
-                                .background(
-                                    boosted ? palette.accent.opacity(0.16) : palette.surface,
-                                    in: Circle()
-                                )
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        boosted ? palette.accent.opacity(0.5) : palette.hairlineStrong,
-                                        lineWidth: 1
-                                    )
-                                )
-                        } else {
-                            HStack(spacing: 4) {
-                                Image(systemName: AudioPlaybackGainLimiter.symbolName(for: store.liveVoiceVolume))
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text(AudioPlaybackGainLimiter.formattedPercent(store.liveVoiceVolume))
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            }
-                            .padding(.horizontal, 9)
-                            .frame(height: 30)
-                            .background(
-                                boosted ? palette.accent.opacity(0.16) : palette.surface,
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    boosted ? palette.accent.opacity(0.5) : palette.hairlineStrong,
-                                    lineWidth: 1
-                                )
-                            )
-                        }
+                        Label(isCompactWidth ? "Vol" : "Speaker \(AudioPlaybackGainLimiter.formattedPercent(store.liveVoiceVolume))", systemImage: AudioPlaybackGainLimiter.symbolName(for: store.liveVoiceVolume))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 36)
+                            .background(boosted ? palette.accent.opacity(0.16) : palette.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(boosted ? palette.accent.opacity(0.5) : palette.hairlineStrong, lineWidth: 1))
                     }
                     .foregroundStyle(boosted ? palette.accent : (modified ? palette.voiceActive : palette.inkPrimary))
                 }
@@ -273,14 +247,20 @@ struct MacActiveVoiceBar: View {
                 }
                 .help("Live Voice playback volume & boost (\(AudioPlaybackGainLimiter.formattedPercent(store.liveVoiceVolume)))")
 
+                Rectangle()
+                    .fill(palette.hairlineStrong)
+                    .frame(width: 1, height: 24)
+                    .padding(.horizontal, 2)
+
                 Button {
                     voice.hangUp()
                 } label: {
-                    Image(systemName: "phone.down.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                    Label("End Voice", systemImage: "phone.down.fill")
+                        .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(palette.blocked, in: Circle())
+                        .padding(.horizontal, isCompactWidth ? 9 : 12)
+                        .frame(minHeight: 36)
+                        .background(palette.blocked, in: Capsule())
                 }
                 .buttonStyle(MacScalePressButtonStyle())
                 .help("Hang Up Live Voice (⌘⇧V)")

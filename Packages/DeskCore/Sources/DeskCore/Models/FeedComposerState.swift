@@ -9,13 +9,14 @@ public enum FeedComposerAction: Equatable, Sendable {
     case send
     case startVoice
     case voiceBlockedLocal
+    case voiceBlockedUnsupported
     case sendDisabledWhileVoiceActive
 
     public var isDisabled: Bool {
         switch self {
         case .sending, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
             return true
-        case .queueOrSteer, .send, .startVoice:
+        case .queueOrSteer, .send, .startVoice, .voiceBlockedUnsupported:
             return false
         }
     }
@@ -24,7 +25,7 @@ public enum FeedComposerAction: Equatable, Sendable {
         switch self {
         case .queueOrSteer, .send:
             return true
-        case .sending, .startVoice, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
+        case .sending, .startVoice, .voiceBlockedLocal, .voiceBlockedUnsupported, .sendDisabledWhileVoiceActive:
             return false
         }
     }
@@ -61,7 +62,8 @@ public enum FeedComposerPolicy: Sendable {
         isSending: Bool,
         isBusyTarget: Bool,
         isVoiceOpen: Bool,
-        isTargetPrivateLocal: Bool
+        isTargetPrivateLocal: Bool,
+        voiceEligibility: VoiceEligibility? = nil
     ) -> FeedComposerAction {
         if isSending {
             return .sending
@@ -73,7 +75,9 @@ public enum FeedComposerPolicy: Sendable {
         if isVoiceOpen {
             return .sendDisabledWhileVoiceActive
         }
-        return isTargetPrivateLocal ? .voiceBlockedLocal : .startVoice
+        if isTargetPrivateLocal { return .voiceBlockedLocal }
+        if let voiceEligibility, !voiceEligibility.isSupported { return .voiceBlockedUnsupported }
+        return .startVoice
     }
 
     public static func submitRoute(isBusyTarget: Bool, steerRequested: Bool) -> FeedComposerSubmitRoute {
@@ -144,6 +148,8 @@ public enum FeedComposerPolicy: Sendable {
             return "Start Live Voice on \(label)"
         case .voiceBlockedLocal:
             return "Live Voice disabled on private local Space"
+        case .voiceBlockedUnsupported:
+            return "Live Voice requires a Gemini session"
         case .sendDisabledWhileVoiceActive:
             return "Type or paste a message to send while Live Voice stays active"
         }

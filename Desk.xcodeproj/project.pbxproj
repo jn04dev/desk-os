@@ -30,6 +30,7 @@
 		70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */; };
 		783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */; };
 		9404CE32C19102FCE17D728B /* FilesTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 391FEDD28247F505E216AFA1 /* FilesTabView.swift */; };
+		12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */; };
 		F46501A4A2D1117FCC9BBF8A /* MainWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */; };
 		F363235F23755433EB47D320 /* NavigationShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71175FD21F7D510E4C02DFF9 /* NavigationShelfView.swift */; };
 		3A5E52F678C89373EAEA5DF1 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B634DA48D50D69BEBE79DFD5 /* PairingView.swift */; };
@@ -72,6 +73,7 @@
 		D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */; };
 		330A8C98CBE4E4F6ECDAEE8C /* MacRoadmapLanesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */; };
 		12ADAF691B8D33B8FF6DC563 /* MacRoadmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 226846E52B5FDF1839338357 /* MacRoadmapView.swift */; };
+		B9EEF921A3F7AEDD6B1EED11 /* MacSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A28515E4881BF91D91595BE /* MacSelectableRichTextView.swift */; };
 		4102586E806CB776588609D8 /* MacSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176F01A9F108BF12B31674FB /* MacSettingsSheet.swift */; };
 		2A53D56E15BFF09288A11B61 /* MacSpaceLifecycleSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B3694468A14F362E068899 /* MacSpaceLifecycleSheets.swift */; };
 		064FB1F80D9B50F962078E49 /* MacSpeakerGateSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D580C958CDD43A22151D8B9B /* MacSpeakerGateSection.swift */; };
@@ -111,6 +113,7 @@
 		CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedWave1Views.swift"; path = "DeskApp/Views/FeedWave1Views.swift"; sourceTree = "<group>"; };
 		0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilePreviewSheet.swift"; path = "DeskApp/Views/FilePreviewSheet.swift"; sourceTree = "<group>"; };
 		391FEDD28247F505E216AFA1 /* FilesTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilesTabView.swift"; path = "DeskApp/Views/FilesTabView.swift"; sourceTree = "<group>"; };
+		61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSSelectableRichTextView.swift"; path = "DeskApp/Views/IOSSelectableRichTextView.swift"; sourceTree = "<group>"; };
 		B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainWorkspaceView.swift"; path = "DeskApp/Views/MainWorkspaceView.swift"; sourceTree = "<group>"; };
 		71175FD21F7D510E4C02DFF9 /* NavigationShelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NavigationShelfView.swift"; path = "DeskApp/Views/NavigationShelfView.swift"; sourceTree = "<group>"; };
 		B634DA48D50D69BEBE79DFD5 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PairingView.swift"; path = "DeskApp/Views/PairingView.swift"; sourceTree = "<group>"; };
@@ -153,6 +156,7 @@
 		1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapInspectorSheet.swift"; path = "DeskMacApp/Views/MacRoadmapInspectorSheet.swift"; sourceTree = "<group>"; };
 		1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapLanesView.swift"; path = "DeskMacApp/Views/MacRoadmapLanesView.swift"; sourceTree = "<group>"; };
 		226846E52B5FDF1839338357 /* MacRoadmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapView.swift"; path = "DeskMacApp/Views/MacRoadmapView.swift"; sourceTree = "<group>"; };
+		6A28515E4881BF91D91595BE /* MacSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSelectableRichTextView.swift"; path = "DeskMacApp/Views/MacSelectableRichTextView.swift"; sourceTree = "<group>"; };
 		176F01A9F108BF12B31674FB /* MacSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSettingsSheet.swift"; path = "DeskMacApp/Views/MacSettingsSheet.swift"; sourceTree = "<group>"; };
 		F0B3694468A14F362E068899 /* MacSpaceLifecycleSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSpaceLifecycleSheets.swift"; path = "DeskMacApp/Views/MacSpaceLifecycleSheets.swift"; sourceTree = "<group>"; };
 		D580C958CDD43A22151D8B9B /* MacSpeakerGateSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSpeakerGateSection.swift"; path = "DeskMacApp/Views/MacSpeakerGateSection.swift"; sourceTree = "<group>"; };
@@ -285,6 +289,7 @@
 				CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */,
 				0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */,
 				391FEDD28247F505E216AFA1 /* FilesTabView.swift */,
+				61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */,
 				B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */,
 				71175FD21F7D510E4C02DFF9 /* NavigationShelfView.swift */,
 				B634DA48D50D69BEBE79DFD5 /* PairingView.swift */,
@@ -369,6 +374,7 @@
 				1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */,
 				1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */,
 				226846E52B5FDF1839338357 /* MacRoadmapView.swift */,
+				6A28515E4881BF91D91595BE /* MacSelectableRichTextView.swift */,
 				176F01A9F108BF12B31674FB /* MacSettingsSheet.swift */,
 				F0B3694468A14F362E068899 /* MacSpaceLifecycleSheets.swift */,
 				D580C958CDD43A22151D8B9B /* MacSpeakerGateSection.swift */,
@@ -501,6 +507,7 @@
 				70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */,
 				783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */,
 				9404CE32C19102FCE17D728B /* FilesTabView.swift in Sources */,
+				12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */,
 				F46501A4A2D1117FCC9BBF8A /* MainWorkspaceView.swift in Sources */,
 				F363235F23755433EB47D320 /* NavigationShelfView.swift in Sources */,
 				3A5E52F678C89373EAEA5DF1 /* PairingView.swift in Sources */,
@@ -550,6 +557,7 @@
 				D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */,
 				330A8C98CBE4E4F6ECDAEE8C /* MacRoadmapLanesView.swift in Sources */,
 				12ADAF691B8D33B8FF6DC563 /* MacRoadmapView.swift in Sources */,
+				B9EEF921A3F7AEDD6B1EED11 /* MacSelectableRichTextView.swift in Sources */,
 				4102586E806CB776588609D8 /* MacSettingsSheet.swift in Sources */,
 				2A53D56E15BFF09288A11B61 /* MacSpaceLifecycleSheets.swift in Sources */,
 				064FB1F80D9B50F962078E49 /* MacSpeakerGateSection.swift in Sources */,

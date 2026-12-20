@@ -25,3 +25,14 @@ jobs:
       - name: Run DeskCore test suite
         working-directory: Packages/DeskCore
         run: swift test --parallel
+
+  app-compilation:
+    name: App compilation (macOS + iOS Simulator)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build macOS app without signing
+        run: xcodebuild -project Desk.xcodeproj -scheme DeskMac -sdk macosx CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Build iOS app without signing
+        run: xcodebuild -project Desk.xcodeproj -scheme Desk -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

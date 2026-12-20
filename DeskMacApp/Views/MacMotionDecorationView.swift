@@ -4,7 +4,7 @@ import SwiftUI
 
 // JND-120: repeating decorations drawn by Core Animation, never by SwiftUI.
 //
-// On macOS a running SwiftUI `repeatForever` animation makes the window's `NSHostingView` lay out and
+// On macOS a running repeating SwiftUI animation makes the window's `NSHostingView` lay out and
 // re-render its whole DisplayList on every display frame (up to 120 Hz on ProMotion). With the eager
 // 150-row Feed in the same window, a working Space's pulsing card cost 80-90 % of a core in 1.4.9.
 //
@@ -28,7 +28,7 @@ struct MacMotionPulse: Equatable {
     var fromOffsetY: CGFloat = 0
     var toOffsetY: CGFloat = 0
     /// One way, in seconds; the pulse autoreverses (SwiftUI `.easeInOut(duration:)` +
-    /// `.repeatForever(autoreverses: true)`).
+    /// The pulse runs in the render server and autoreverses.
     var period: CFTimeInterval
 }
 

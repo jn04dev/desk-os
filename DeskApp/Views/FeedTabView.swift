@@ -110,6 +110,7 @@ struct FeedTabView: View {
     @State private var sendToSpacePayload: SendToSpacePayload?
     @State private var editQueuedPayload: EditQueuedPromptPayload?
     @State private var shareMarkdownItem: FeedMarkdownShareItem?
+    @State private var voiceEligibilityWarning: VoiceEligibility?
     @FocusState private var composerFocused: Bool
 
     private static let bottomAnchorID = "feed-bottom-anchor"
@@ -495,6 +496,21 @@ struct FeedTabView: View {
             // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
             // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
             if isActive {
+                if let warning = voiceEligibilityWarning {
+                    VoiceEligibilityWarningCard(
+                        eligibility: warning,
+                        fallback: VoiceEligibilityResolver.bestFallbackSpace(
+                            from: store.snapshot.spaces,
+                            focusedSpaceKey: store.selectedSpaceKey,
+                            excluding: currentSlice?.spaceKey
+                        ),
+                        onSwitch: { space in
+                            voiceEligibilityWarning = nil
+                            store.selectSpace(space)
+                        },
+                        onDismiss: { voiceEligibilityWarning = nil }
+                    )
+                }
                 VoiceDockView(
                     store: store,
                     presentation: .compactAboveComposer,
@@ -631,7 +647,8 @@ struct FeedTabView: View {
             isSending: isSending,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
-            isTargetPrivateLocal: isPrivateLocal
+            isTargetPrivateLocal: isPrivateLocal,
+            voiceEligibility: slice?.space?.voiceEligibility
         )
         let placeholder = FeedComposerPolicy.placeholder(
             spaceLabel: spaceLabel,
@@ -722,6 +739,8 @@ struct FeedTabView: View {
                         )
                         DeskHaptics.medium()
                         Task { await store.voice.start(space: slice?.space ?? store.currentSpace) }
+                    case .voiceBlockedUnsupported:
+                        voiceEligibilityWarning = slice?.space?.voiceEligibility
                     case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
                         break
                     }
@@ -748,6 +767,10 @@ struct FeedTabView: View {
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(palette.inkTertiary)
                                     .contentTransition(.symbolEffect(.replace))
+                            case .voiceBlockedUnsupported:
+                                Image(systemName: "mic.slash.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.inkSecondary)
                             case .startVoice:
                                 Image(systemName: "mic.fill")
                                     .font(.system(size: 14.5, weight: .semibold))
@@ -762,7 +785,7 @@ struct FeedTabView: View {
                         )
                         .overlay(
                             Circle().strokeBorder(
-                                (action == .voiceBlockedLocal || action == .sendDisabledWhileVoiceActive)
+                                (action == .voiceBlockedLocal || action == .voiceBlockedUnsupported || action == .sendDisabledWhileVoiceActive)
                                     ? palette.hairlineStrong
                                     : Color.clear,
                                 lineWidth: 1
@@ -982,7 +1005,7 @@ struct FeedTabView: View {
             return palette.accent
         case .startVoice:
             return palette.voiceActive
-        case .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
+        case .voiceBlockedLocal, .voiceBlockedUnsupported, .sendDisabledWhileVoiceActive:
             return palette.surfaceMuted
         }
     }
@@ -1013,6 +1036,58 @@ struct FeedTabView: View {
         case .image: return "photo"
         case .html: return "globe"
         }
+    }
+}
+
+private struct VoiceEligibilityWarningCard: View {
+    let eligibility: VoiceEligibility
+    let fallback: Space?
+    let onSwitch: (Space) -> Void
+    let onDismiss: () -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "mic.slash.fill")
+                .foregroundStyle(palette.blocked)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(eligibility.headline)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(palette.inkPrimary)
+                Text(eligibility.explanation)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let fallback {
+                    Button {
+                        onSwitch(fallback)
+                    } label: {
+                        Label("Switch to \(fallback.label)", systemImage: "arrow.right.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.voiceActive, in: Capsule())
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                }
+            }
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(palette.inkSecondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Live Voice warning")
+        }
+        .padding(12)
+        .background(palette.blocked.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.blocked.opacity(0.35), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
     }
 }
 
@@ -2037,11 +2112,31 @@ private struct FeedBubbleView: View, Equatable {
                         .foregroundStyle(palette.inkTertiary)
                         .lineLimit(1)
                 }
+                Button {
+                    onContextAction(.copyOutput)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy message")
+                Menu {
+                    feedBlockContextMenuButtons(isBookmarked: isBookmarked, onAction: onContextAction)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 28, height: 28)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("More message actions")
                 if item.role != .user { Spacer() }
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                RichMarkdownView(text: item.text, isStreaming: isStreaming)
+                RichMarkdownView(text: item.text, isStreaming: isStreaming, isLocal: item.local)
                     .equatable()
             }
             .padding(.horizontal, 13)
@@ -2052,9 +2147,6 @@ private struct FeedBubbleView: View, Equatable {
                     .strokeBorder(bubbleBorder, lineWidth: 1)
             )
             .frame(maxWidth: .infinity, alignment: item.role == .user ? .trailing : .leading)
-        }
-        .contextMenu {
-            feedBlockContextMenuButtons(isBookmarked: isBookmarked, onAction: onContextAction)
         }
     }
 
@@ -2154,6 +2246,7 @@ enum IOSInlineMarkdownCache {
 struct RichMarkdownView: View, Equatable {
     let text: String
     var isStreaming: Bool = false
+    var isLocal: Bool = false
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
@@ -2163,6 +2256,10 @@ struct RichMarkdownView: View, Equatable {
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("RichMarkdownView")
+        if !isStreaming {
+            IOSSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 14)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
         let frame = isStreaming
             ? renderer.liveFrame(for: text)
             : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
@@ -2179,6 +2276,7 @@ struct RichMarkdownView: View, Equatable {
         } else {
             RichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
                 .equatable()
+        }
         }
     }
 }
