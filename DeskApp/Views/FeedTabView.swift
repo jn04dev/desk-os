@@ -2262,7 +2262,8 @@ struct RichMarkdownView: View, Equatable {
                 text: text,
                 isLocal: isLocal,
                 fontSize: 14,
-                foregroundColor: UIColor(palette.inkPrimary)
+                foregroundColor: UIColor(palette.inkPrimary),
+                linkColor: UIColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
         } else {

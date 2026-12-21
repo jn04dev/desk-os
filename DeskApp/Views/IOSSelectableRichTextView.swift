@@ -4,11 +4,17 @@ import UIKit
 
 /// Native iOS text selection for Feed messages. A single UITextView gives users word and sentence
 /// handles, the loupe, and the standard Copy action without a bubble-wide long-press menu.
+///
+/// Desk 1.5.3 (JND-132): links are built with `FeedSelectableLinkRules` (Desk's `file://` and
+/// bare-path preparation, as the pre-1.5.2 `Text` path did), and a tapped link goes to the SwiftUI
+/// `openURL` action in the environment, which routes it through `DeskStore.openFileLink` into Desk's
+/// document viewer. UIKit's own link handling cannot open `file://` URLs, so it never runs.
 struct IOSSelectableRichTextView: UIViewRepresentable {
     let text: String
     let isLocal: Bool
     let fontSize: CGFloat
     let foregroundColor: UIColor
+    var linkColor: UIColor = .link
 
     func makeUIView(context: Context) -> SelectableTextView {
         let view = SelectableTextView()
@@ -24,15 +30,33 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SelectableTextView, context: Context) {
-        context.coordinator.isLocal = isLocal
-        let attributed = makeAttributedString()
-        if !uiView.attributedText.isEqual(to: attributed) {
+        let coordinator = context.coordinator
+        coordinator.isLocal = isLocal
+        coordinator.openURL = context.environment.openURL
+        if coordinator.appliedLinkColor != linkColor {
+            coordinator.appliedLinkColor = linkColor
+            uiView.linkTextAttributes = [
+                .foregroundColor: linkColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ]
+        }
+        let key = ContentKey(text: text, fontSize: fontSize, foregroundColor: foregroundColor)
+        if key != coordinator.contentKey {
+            coordinator.contentKey = key
+            let attributed = makeAttributedString()
             let selected = uiView.selectedRange
             uiView.attributedText = attributed
             uiView.selectedRange = NSRange(location: min(selected.location, attributed.length), length: 0)
+            uiView.invalidateIntrinsicContentSize()
         }
-        uiView.onCopied = context.coordinator.onCopied
-        uiView.invalidateIntrinsicContentSize()
+        uiView.onCopied = coordinator.onCopied
+    }
+
+    /// Every input the attributed string depends on; the text is rebuilt only when one changes.
+    struct ContentKey: Equatable {
+        let text: String
+        let fontSize: CGFloat
+        let foregroundColor: UIColor
     }
 
     func makeCoordinator() -> Coordinator {
@@ -70,7 +94,11 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
                 case .bullet: marker = "• "
                 case .ordered(let number): marker = "\(number). "
                 }
-                appendInline(String(repeating: "  ", count: item.indentLevel) + marker + item.text, to: result, font: UIFont.systemFont(ofSize: fontSize))
+                result.append(NSAttributedString(
+                    string: String(repeating: "  ", count: item.indentLevel) + marker,
+                    attributes: [.font: UIFont.systemFont(ofSize: fontSize)]
+                ))
+                appendInline(item.text, to: result, font: UIFont.systemFont(ofSize: fontSize))
                 if index + 1 < items.count { result.append(NSAttributedString(string: "\n")) }
             }
         case .blockquote(let inner):
@@ -90,7 +118,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     }
 
     private func appendInline(_ value: String, to result: NSMutableAttributedString, font: UIFont) {
-        guard let parsed = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+        guard let parsed = FeedSelectableLinkRules.inlineAttributedString(value) else {
             result.append(NSAttributedString(string: value, attributes: [.font: font]))
             return
         }
@@ -116,8 +144,12 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var isLocal: Bool
+        var openURL: OpenURLAction?
+        var appliedLinkColor: UIColor?
+        var contentKey: ContentKey?
 
         init(isLocal: Bool) { self.isLocal = isLocal }
 
@@ -126,6 +158,34 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
                 guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
                 DeskIOSClipboard.copy(clean, isLocal: self.isLocal)
             }
+        }
+
+        /// A tap on a link opens it in Desk; taps on anything else keep UIKit's default.
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+            guard case .link(let url) = textItem.content else { return defaultAction }
+            return UIAction { [weak self] _ in
+                self?.open(url)
+            }
+        }
+
+        /// A long press on a link offers Open (in Desk) and Copy Link instead of the system menu,
+        /// whose Open Link cannot open `file://` links. Other text keeps the default menu.
+        func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+            guard case .link(let url) = textItem.content else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
+            }
+            let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.forward.square")) { [weak self] _ in
+                self?.open(url)
+            }
+            let copyLink = UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in
+                guard let self else { return }
+                DeskIOSClipboard.copy(url.absoluteString, isLocal: self.isLocal)
+            }
+            return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: [open, copyLink]))
+        }
+
+        private func open(_ url: URL) {
+            openURL?(url)
         }
     }
 
