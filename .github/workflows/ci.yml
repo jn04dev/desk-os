@@ -81,6 +81,8 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
+      # xcodebuild generates one scheme for this package, named after the package (`xcodebuild -list`
+      # in Packages/IOSNativeViewHarness prints only `IOSNativeViewHarness`), and it includes the tests.
       - name: Run iOS native-view harness
         working-directory: Packages/IOSNativeViewHarness
         run: xcodebuild test -scheme IOSNativeViewHarness -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" -skipPackagePluginValidation

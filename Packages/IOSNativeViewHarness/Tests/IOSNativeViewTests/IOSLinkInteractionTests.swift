@@ -17,12 +17,17 @@ final class IOSLinkInteractionTests: XCTestCase {
         isLocal: Bool = false
     ) throws -> (HostedController<SingleMessageView>, UITextView, IOSSelectableRichTextView.Coordinator) {
         let hosted = HostedController(SingleMessageView(text: LinkFixtures.message, isLocal: isLocal, openURL: recorder.action))
-        let textView = try XCTUnwrap(hosted.textViews.first, "expected one text view")
-        let coordinator = try XCTUnwrap(
-            textView.delegate as? IOSSelectableRichTextView.Coordinator,
-            "the Feed text view's delegate must be the view's coordinator"
-        )
-        return (hosted, textView, coordinator)
+        do {
+            let textView = try XCTUnwrap(hosted.textViews.first, "expected one text view")
+            let coordinator = try XCTUnwrap(
+                textView.delegate as? IOSSelectableRichTextView.Coordinator,
+                "the Feed text view's delegate must be the view's coordinator"
+            )
+            return (hosted, textView, coordinator)
+        } catch {
+            hosted.close()
+            throw error
+        }
     }
 
     func testDelegateInterceptsLinkTapsAndLongPresses() throws {
@@ -140,12 +145,15 @@ enum TextItemFactory {
             throw XCTSkip("UIKit changed UITextItem's private initializer or ivars; delegate entry points not exercised")
         }
         typealias Alloc = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>
-        typealias Initialize = @convention(c) (AnyObject, Selector, Int, NSRange) -> Unmanaged<UITextItem>
+        typealias Initialize = @convention(c) (AnyObject, Selector, Int, NSRange) -> Unmanaged<UITextItem>?
         let allocated = unsafeBitCast(allocIMP, to: Alloc.self)(itemClass, allocSelector)
         // `init` consumes the +1 reference `alloc` returned and returns its own +1 reference.
-        let item = unsafeBitCast(initIMP, to: Initialize.self)(
+        guard let initialized = unsafeBitCast(initIMP, to: Initialize.self)(
             allocated.takeUnretainedValue(), initSelector, type.rawValue, NSRange(location: 0, length: 1)
-        ).takeRetainedValue()
+        ) else {
+            throw XCTSkip("UIKit's private UITextItem initializer returned nil; delegate entry points not exercised")
+        }
+        let item = initialized.takeRetainedValue()
         if let link { object_setIvarWithStrongDefault(item, linkIvar, link as NSURL) }
         if let tag { object_setIvarWithStrongDefault(item, tagIvar, tag as NSString) }
         return item

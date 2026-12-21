@@ -9,10 +9,10 @@ import XCTest
 /// hosted `MacSelectableRichTextView` and check they reach Desk's `openURL` action and nothing else.
 @MainActor
 final class LinkRoutingTests: XCTestCase {
-    func testEveryLinkFormIsAClickableLinkAttribute() {
+    func testEveryLinkFormIsAClickableLinkAttribute() throws {
         let hosted = Self.host(recorder: LinkRecorder())
         defer { hosted.close() }
-        let textView = Self.onlyTextView(in: hosted)
+        let textView = try Self.onlyTextView(in: hosted)
         let links = FeedFixtures.links(in: textView.attributedString())
 
         for expected in FeedFixtures.expectedLinks {
@@ -25,12 +25,12 @@ final class LinkRoutingTests: XCTestCase {
         XCTAssertEqual(links.count, FeedFixtures.expectedLinks.count, "unexpected links: \(links.keys.sorted())")
     }
 
-    func testClickingLinksRoutesOnlyToDesksOpenURLActionAndNeverAutoCopies() {
+    func testClickingLinksRoutesOnlyToDesksOpenURLActionAndNeverAutoCopies() throws {
         DeskMacClipboard.reset()
         let recorder = LinkRecorder()
         let hosted = Self.host(recorder: recorder)
         defer { hosted.close() }
-        let textView = Self.onlyTextView(in: hosted)
+        let textView = try Self.onlyTextView(in: hosted)
         let links = FeedFixtures.links(in: textView.attributedString())
 
         for expected in FeedFixtures.expectedLinks {
@@ -57,11 +57,11 @@ final class LinkRoutingTests: XCTestCase {
 
     /// AppKit hands a link to `NSWorkspace` (another app) whenever the delegate returns false, so the
     /// view must claim every link, routable or not.
-    func testDelegateClaimsEveryLinkSoAppKitNeverOpensOne() {
+    func testDelegateClaimsEveryLinkSoAppKitNeverOpensOne() throws {
         let recorder = LinkRecorder()
         let hosted = Self.host(recorder: recorder)
         defer { hosted.close() }
-        let textView = Self.onlyTextView(in: hosted)
+        let textView = try Self.onlyTextView(in: hosted)
         let links = FeedFixtures.links(in: textView.attributedString())
         guard let delegate = textView.delegate else {
             return XCTFail("the Feed text view has no delegate, so AppKit opens links itself")
@@ -85,9 +85,9 @@ final class LinkRoutingTests: XCTestCase {
         )
     }
 
-    static func onlyTextView(in hosted: HostedWindow<SingleMessageView>, line: UInt = #line) -> NSTextView {
+    static func onlyTextView(in hosted: HostedWindow<SingleMessageView>, line: UInt = #line) throws -> NSTextView {
         let views = hosted.textViews
         XCTAssertEqual(views.count, 1, "expected one text view", line: line)
-        return views[0]
+        return try XCTUnwrap(views.first, "the hosted message has no text view", line: line)
     }
 }

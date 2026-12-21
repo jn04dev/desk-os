@@ -13,7 +13,7 @@ final class AutoCopyTests: XCTestCase {
         let recorder = LinkRecorder()
         let hosted = LinkRoutingTests.host(recorder: recorder, isLocal: true)
         defer { hosted.close() }
-        let textView = LinkRoutingTests.onlyTextView(in: hosted)
+        let textView = try LinkRoutingTests.onlyTextView(in: hosted)
         let target = (textView.string as NSString).range(of: "drag selection")
         XCTAssertNotEqual(target.location, NSNotFound)
 
@@ -39,11 +39,11 @@ final class AutoCopyTests: XCTestCase {
         XCTAssertEqual(DeskMacClipboard.copies.count, 1, "a plain click never copies")
     }
 
-    func testCommandCCopiesTheSelectionThroughTheDeskClipboard() {
+    func testCommandCCopiesTheSelectionThroughTheDeskClipboard() throws {
         DeskMacClipboard.reset()
         let hosted = LinkRoutingTests.host(recorder: LinkRecorder(), isLocal: true)
         defer { hosted.close() }
-        let textView = LinkRoutingTests.onlyTextView(in: hosted)
+        let textView = try LinkRoutingTests.onlyTextView(in: hosted)
         let target = (textView.string as NSString).range(of: "Plain words")
         textView.setSelectedRange(target)
         textView.copy(nil)
