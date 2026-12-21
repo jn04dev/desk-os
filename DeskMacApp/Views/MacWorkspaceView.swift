@@ -361,7 +361,9 @@ struct MacWorkspaceView: View {
                 }
 
                 if isViewingSpace && store.selectedTab == .files {
+                    // Markdown links in the Files tab open in Desk's viewer, like Feed links (JND-132).
                     MacFilesView(store: store, selectedArtifactId: $router.selectedArtifactId)
+                        .environment(\.openURL, resolvedFeedOpenURLAction())
                         .zIndex(2)
                 }
             }

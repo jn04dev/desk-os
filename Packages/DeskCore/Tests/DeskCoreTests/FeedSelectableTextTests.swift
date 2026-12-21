@@ -111,6 +111,18 @@ struct FeedSelectableTextTests {
         #expect(FeedSelectableLinkRules.url(fromLinkAttribute: "not a link") == nil)
     }
 
+    @Test("Only previewable files and web, mail or phone links are routed; other schemes are dropped")
+    func routableURLsGateSchemes() throws {
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "file:///Users/demo/a.md") != nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "https://example.com") != nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "mailto:someone@example.com") != nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "javascript:alert(1)") == nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "x-custom-app://run?cmd=1") == nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "file://evil.example.com/etc/passwd") == nil)
+        let remoteFile = try #require(URL(string: "file://evil.example.com/etc/passwd"))
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: remoteFile) == nil)
+    }
+
     // MARK: - Link click versus auto-copy on release
 
     private static func sel(_ location: Int, _ length: Int) -> FeedTextSelection {
@@ -276,6 +288,7 @@ struct FeedSelectableTextSourceGuardTests {
         #expect(source.contains("NSTextViewDelegate"))
         #expect(source.contains("clickedOnLink"))
         #expect(source.contains("environment.openURL"))
+        #expect(source.contains("FeedSelectableLinkRules.routableURL("))
         #expect(source.contains(".delegate = "))
         #expect(!source.contains("NSWorkspace"))
         #expect(source.contains("noteLinkActivated"))
@@ -286,6 +299,7 @@ struct FeedSelectableTextSourceGuardTests {
         let source = try MacSourceGuard.strippedSource(Self.iosPath)
         #expect(source.contains("primaryActionFor"))
         #expect(source.contains("environment.openURL"))
+        #expect(source.contains("FeedSelectableLinkRules.routableURL("))
         #expect(!source.contains("UIApplication.shared.open"))
     }
 

@@ -184,8 +184,11 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: [open, copyLink]))
         }
 
+        /// Opens only links Desk routes (previewable files, web, mail, phone); other schemes
+        /// (`javascript:`, custom apps) are dropped.
         private func open(_ url: URL) {
-            openURL?(url)
+            guard let routable = FeedSelectableLinkRules.routableURL(fromLinkAttribute: url) else { return }
+            openURL?(routable)
         }
     }
 

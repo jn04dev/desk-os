@@ -40,6 +40,20 @@ public enum FeedSelectableLinkRules {
         }
     }
 
+    /// The URL to hand to the SwiftUI `openURL` action for a clicked or tapped native link: only a
+    /// local file Desk can preview or a web, mail or phone link (`FileLinkRouter`). Anything else
+    /// (`javascript:`, custom app schemes, `file://` on another host) is dropped here, so a view whose
+    /// environment still has the system's default action can never launch it.
+    public static func routableURL(fromLinkAttribute value: Any?) -> URL? {
+        guard let url = url(fromLinkAttribute: value) else { return nil }
+        switch FileLinkRouter.classify(url) {
+        case .openFilePreview, .openExternalInBrowser:
+            return url
+        case .unsupported:
+            return nil
+        }
+    }
+
     static func url(fromLinkString raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

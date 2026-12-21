@@ -67,10 +67,11 @@ struct MacSelectableRichTextView: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             (textView as? AutoCopyTextView)?.noteLinkActivated()
-            if let url = FeedSelectableLinkRules.url(fromLinkAttribute: link) {
+            if let url = FeedSelectableLinkRules.routableURL(fromLinkAttribute: link) {
                 openURL?(url)
             }
-            // Handled here in every case, so AppKit never hands the link to another app.
+            // Handled here in every case, so AppKit never hands the link to another app; schemes
+            // Desk does not route (`javascript:`, custom apps) are dropped.
             return true
         }
     }
