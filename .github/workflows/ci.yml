@@ -81,13 +81,9 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
-      - name: List harness schemes
-        working-directory: Packages/IOSNativeViewHarness
-        run: xcodebuild -list
-
       - name: Run iOS native-view harness
         working-directory: Packages/IOSNativeViewHarness
-        run: xcodebuild test -scheme IOSNativeViewHarness-Package -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" -skipPackagePluginValidation
+        run: xcodebuild test -scheme IOSNativeViewHarness -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" -skipPackagePluginValidation
 
   app-compilation:
     name: App compilation (macOS + iOS Simulator)
