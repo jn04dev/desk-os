@@ -124,7 +124,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             return
         }
         for run in parsed.runs {
-            let runText = String(parsed[run.range])
+            let runText = String(parsed[run.range].characters)
             guard !runText.isEmpty else { continue }
             let intent = run.inlinePresentationIntent
             let runFont: NSFont
