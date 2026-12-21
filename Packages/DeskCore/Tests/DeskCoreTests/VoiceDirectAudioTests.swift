@@ -70,6 +70,8 @@ struct VoiceDirectAudioTests {
         #expect(!audio.started)
 
         ws.pushIncoming(.text(Self.readyEvent))
+        #expect(await pollUntil { voice.status == .listening })
+        // Dwell well past the 40ms dead-mic watchdog so the "never fired" checks below mean something.
         try await Task.sleep(for: .milliseconds(200))
         #expect(voice.status == .listening)
         #expect(voice.micSilenceWarning == nil)
@@ -81,9 +83,10 @@ struct VoiceDirectAudioTests {
         #expect(!voice.isMuted)
 
         await voice.switchTarget(to: space("desk", "DESK"))
-        try await Task.sleep(for: .milliseconds(30))
+        #expect(await pollUntil {
+            ws.sentTextsSnapshot().contains { $0.contains("set_target") && $0.contains("desk") }
+        })
         let sent = ws.sentTextsSnapshot()
-        #expect(sent.contains { $0.contains("set_target") && $0.contains("desk") })
         #expect(!sent.contains { $0.contains("set_mute") })
         #expect(ws.sentDataSnapshot().isEmpty)
 

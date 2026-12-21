@@ -425,8 +425,10 @@ struct DeskV145PerformanceTests {
             wsFactory: MockWebSocketFactory(task: wsTask),
             audioEngine: MockAudioDuplexEngine(),
             defaults: UserDefaults(suiteName: "V145LRUWSFirst-\(UUID().uuidString)")!,
-            startupSnapshotFallbackDelay: 0.5,
-            lazyFeedRestFallbackDelay: 0.35
+            // Generous grace windows: the WS snapshot and select_space delta are already queued,
+            // so these only bound how long a loaded CI runner may take before REST would fire.
+            startupSnapshotFallbackDelay: 5,
+            lazyFeedRestFallbackDelay: 5
         )
 
         await store.bootstrap()
@@ -437,9 +439,10 @@ struct DeskV145PerformanceTests {
         // Select beta while WS is live -> sends WS select_space immediately and does NOT fire immediate HTTP fetch!
         let betaSpace = try #require(store.snapshot.spaces.first { $0.spaceKey == "beta" })
         store.selectSpace(betaSpace)
-        try await Task.sleep(for: .milliseconds(40))
 
-        #expect(wsTask.sentTextsSnapshot().contains { $0.contains(#""select_space""#) && $0.contains(#""beta""#) })
+        #expect(await pollUntil {
+            wsTask.sentTextsSnapshot().contains { $0.contains(#""select_space""#) && $0.contains(#""beta""#) }
+        })
         let immediateBetaReqs = transport.recordedRequests.filter { $0.url?.path == "/api/spaces/beta/feed" }
         #expect(immediateBetaReqs.isEmpty)
 
@@ -454,7 +457,10 @@ struct DeskV145PerformanceTests {
             generatedAt: 2_000
         )
         wsTask.pushIncoming(try Self.encodeWsSnapshot(snap2, seq: 2))
-        try await Task.sleep(for: .milliseconds(60))
+        #expect(await pollUntil {
+            store.snapshot.spaces.first { $0.spaceKey == "beta" }?.feed.count == 150
+                && store.snapshot.spaces.first { $0.spaceKey == "alpha" }?.feed.last?.id == "alpha-m-151"
+        })
 
         // Beta hydrated purely via WS with ZERO HTTP calls!
         let liveBeta = try #require(store.snapshot.spaces.first { $0.spaceKey == "beta" })
@@ -495,7 +501,10 @@ struct DeskV145PerformanceTests {
             generatedAt: 3_000
         )
         wsTask.pushIncoming(try Self.encodeWsSnapshot(snap3, seq: 3))
-        try await Task.sleep(for: .milliseconds(50))
+        // Wait until snap3 has actually landed, so the no-invalidation checks below are meaningful.
+        #expect(await pollUntil {
+            store.snapshot.spaces.first { $0.spaceKey == "beta" }?.feed.last?.id == "beta-m-151"
+        })
 
         #expect(!spaceKeysInvalidated.withLock { $0 })
         #expect(!bookmarksInvalidated.withLock { $0 })
@@ -542,21 +551,23 @@ struct DeskV145PerformanceTests {
             wsFactory: MockWebSocketFactory(task: wsTask),
             audioEngine: MockAudioDuplexEngine(),
             defaults: UserDefaults(suiteName: "V145Fallback-\(UUID().uuidString)")!,
-            startupSnapshotFallbackDelay: 0.5,
-            lazyFeedRestFallbackDelay: 0.08
+            startupSnapshotFallbackDelay: 5,
+            lazyFeedRestFallbackDelay: 1
         )
 
         await store.bootstrap()
         let betaSpace = try #require(store.snapshot.spaces.first { $0.spaceKey == "beta" })
         store.selectSpace(betaSpace)
 
-        // Immediately after selection, WS-first holds off HTTP fetch
+        // Immediately after selection, WS-first holds off HTTP fetch for the 1s grace window
         try await Task.sleep(for: .milliseconds(20))
         let earlyReqs = transport.recordedRequests.filter { $0.url?.path == "/api/spaces/beta/feed" }
         #expect(earlyReqs.isEmpty)
 
-        // After the 80ms grace delay with silent WS, HTTP fallback hydrates beta cleanly
-        try await Task.sleep(for: .milliseconds(140))
+        // After the grace delay with silent WS, HTTP fallback hydrates beta cleanly
+        #expect(await pollUntil {
+            store.snapshot.spaces.first { $0.spaceKey == "beta" }?.feed.count == 80
+        })
         let fallbackReqs = transport.recordedRequests.filter { $0.url?.path == "/api/spaces/beta/feed" }
         #expect(fallbackReqs.count == 1)
         let hydratedBeta = try #require(store.snapshot.spaces.first { $0.spaceKey == "beta" })

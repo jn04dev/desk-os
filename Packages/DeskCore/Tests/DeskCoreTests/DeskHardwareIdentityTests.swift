@@ -226,12 +226,16 @@ struct DeskHardwareIdentityTests {
         let auth = DeskAuthManager(secretStore: secretStore, hardwareKeyStore: keyStore)
         let transport = MockHTTPTransport()
         let defaults = UserDefaults(suiteName: "desk.test.hw.claim.\(UUID().uuidString)")!
+        // The mock WebSocket never delivers a snapshot, so `pair()` waits out the startup
+        // fallback before returning. Keep that wait short so the 2.8s "Paired as" toast is
+        // still showing when the test reads it, even on a slow CI runner.
         let store = DeskStore(
             auth: auth,
             transport: transport,
             wsFactory: MockWebSocketFactory(),
             audioEngine: MockAudioDuplexEngine(),
-            defaults: defaults
+            defaults: defaults,
+            startupSnapshotFallbackDelay: 0.05
         )
 
         // 1) Failed claim throws cleanly without persisting pairing

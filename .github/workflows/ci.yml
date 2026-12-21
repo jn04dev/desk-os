@@ -5,10 +5,16 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   deskcore-tests:
     name: DeskCore swift test (macOS 15)
     runs-on: macos-15
+    env:
+      # Newest Xcode on the macos-15 image; the image default (16.4) lags the release toolchain.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,3 +31,26 @@ jobs:
       - name: Run DeskCore test suite
         working-directory: Packages/DeskCore
         run: swift test --parallel
+
+  app-compilation:
+    name: App compilation (macOS + iOS Simulator)
+    # The pinned SwiftTerm 1.99.4 declares swift-tools-version 6.2 and only compiles with Xcode 27.
+    # Older Xcodes either fall back to SwiftTerm 1.21.0 (16.4) or fail inside SwiftTerm (26.3).
+    # Build with Xcode 27.2, the same Xcode that builds the signed releases.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode toolchain
+        run: xcodebuild -version
+
+      # -onlyUsePackageVersionsFromResolvedFile makes a toolchain that cannot use the pinned
+      # SwiftTerm fail at resolution instead of silently building against an older release.
+      - name: Build macOS app without signing
+        run: xcodebuild -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation -skipMacroValidation -project Desk.xcodeproj -scheme DeskMac -sdk macosx CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Build iOS app without signing
+        run: xcodebuild -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation -skipMacroValidation -project Desk.xcodeproj -scheme Desk -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

@@ -15,6 +15,57 @@ private final class MacFeedFreezeCache {
     var actionBridge: MacFeedRowActionBridge?
 }
 
+private struct MacVoiceEligibilityWarningCard: View {
+    let eligibility: VoiceEligibility
+    let fallback: Space?
+    let onSwitch: (Space) -> Void
+    let onDismiss: () -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "mic.slash.fill")
+                .foregroundStyle(palette.blocked)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(eligibility.headline)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(palette.inkPrimary)
+                Text(eligibility.explanation)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let fallback {
+                    Button {
+                        onSwitch(fallback)
+                    } label: {
+                        Label("Switch to \(fallback.label)", systemImage: "arrow.right.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.voiceActive, in: Capsule())
+                    }
+                    .buttonStyle(MacScalePressButtonStyle())
+                }
+            }
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(palette.inkSecondary)
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Live Voice warning")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(palette.blocked.opacity(0.10))
+        .overlay(alignment: .top) { Rectangle().fill(palette.blocked.opacity(0.35)).frame(height: 1) }
+    }
+}
+
 /// Value-type snapshot of the active Space's feed slice passed down to `Equatable` feed subviews.
 private struct MacFeedRenderState {
     let spaceKey: String
@@ -428,6 +479,7 @@ struct MacFeedView: View, Equatable {
     @State private var composerHeight: CGFloat = 36
     @State private var bookmarkedEntryIDs: Set<String> = []
     @State private var freezeCache = MacFeedFreezeCache()
+    @State private var voiceEligibilityWarning: VoiceEligibility?
 
     private static let bottomAnchorID = "mac-feed-bottom-anchor"
     private static let liveStatusCardID = "mac-feed-live-status-card"
@@ -650,6 +702,7 @@ struct MacFeedView: View, Equatable {
                     }
                     .onChange(of: renderState.spaceKey) { _, newKey in
                         guard newKey != lastObservedSpaceKey else { return }
+                        voiceEligibilityWarning = nil
                         lastObservedSpaceKey = newKey
                         scrollController.resetForContextChange()
                         if isActive {
@@ -703,6 +756,21 @@ struct MacFeedView: View, Equatable {
 
                 // Unified Minimalist Composer: auto-growing AppKit text view + Queue/Steer or Send/Voice.
                 // Remains active and unobstructed during Live Voice for seamless Cmd+V paste and Cmd+Return send.
+                if let warning = voiceEligibilityWarning {
+                    MacVoiceEligibilityWarningCard(
+                        eligibility: warning,
+                        fallback: VoiceEligibilityResolver.bestFallbackSpace(
+                            from: store.snapshot.spaces,
+                            focusedSpaceKey: store.selectedSpaceKey,
+                            excluding: renderState.spaceKey
+                        ),
+                        onSwitch: { space in
+                            voiceEligibilityWarning = nil
+                            store.selectSpace(space)
+                        },
+                        onDismiss: { voiceEligibilityWarning = nil }
+                    )
+                }
                 unifiedComposerBar(
                     renderState: renderState,
                     draftText: composerContext.draft,
@@ -802,7 +870,8 @@ struct MacFeedView: View, Equatable {
             isSending: isSending,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
-            isTargetPrivateLocal: isPrivate
+            isTargetPrivateLocal: isPrivate,
+            voiceEligibility: renderState.space?.voiceEligibility
         )
         let placeholder = FeedComposerPolicy.placeholder(
             spaceLabel: renderState.space != nil ? renderState.label : nil,
@@ -976,16 +1045,18 @@ struct MacFeedView: View, Equatable {
                     .help("Type or paste a prompt to send (↩ or ⌘↩) — Live Voice stays active")
                 } else {
                     Button {
-                        if action == .startVoice, !isPrivate, !store.voice.isOpen {
+                        if action == .voiceBlockedUnsupported {
+                            voiceEligibilityWarning = renderState.space?.voiceEligibility
+                        } else if action == .startVoice, !isPrivate, !store.voice.isOpen {
                             Task { await store.voice.start(space: renderState.space) }
                         }
                     } label: {
-                        Image(systemName: action == .voiceBlockedLocal ? "mic.slash.fill" : "mic.fill")
+                        Image(systemName: action == .voiceBlockedLocal || action == .voiceBlockedUnsupported ? "mic.slash.fill" : "mic.fill")
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(action == .voiceBlockedLocal ? palette.inkTertiary : .white)
+                            .foregroundStyle(action == .voiceBlockedLocal || action == .voiceBlockedUnsupported ? palette.inkTertiary : .white)
                             .frame(width: 34, height: 34)
                             .background(
-                                action == .voiceBlockedLocal ? palette.surfaceMuted : palette.voiceActive,
+                                action == .voiceBlockedLocal || action == .voiceBlockedUnsupported ? palette.surfaceMuted : palette.voiceActive,
                                 in: Circle()
                             )
                     }
@@ -994,6 +1065,8 @@ struct MacFeedView: View, Equatable {
                     .help(
                         action == .voiceBlockedLocal
                             ? "Live Voice is disabled on private local Spaces"
+                            : action == .voiceBlockedUnsupported
+                                ? "Live Voice requires a Gemini session"
                             : "Start Live Voice (⌘⇧V)"
                     )
                 }
@@ -2361,7 +2434,7 @@ private struct MacFeedBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                MacRichMarkdownView(text: item.text, isStreaming: isStreaming)
+                MacRichMarkdownView(text: item.text, isStreaming: isStreaming, isLocal: item.local)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -2485,11 +2558,21 @@ enum MacInlineMarkdownCache {
 struct MacRichMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
+    var isLocal: Bool = false
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacRichMarkdownView")
+        if !isStreaming {
+            MacSelectableRichTextView(
+                text: text,
+                isLocal: isLocal,
+                fontSize: 13.5,
+                foregroundColor: NSColor(palette.inkPrimary)
+            )
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
         let frame = isStreaming
             ? renderer.liveFrame(for: text)
             : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
@@ -2506,6 +2589,7 @@ struct MacRichMarkdownView: View {
         } else {
             MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
                 .equatable()
+        }
         }
     }
 }

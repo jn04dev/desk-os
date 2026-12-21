@@ -571,7 +571,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\trepositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
 \t\t\trequirement = {{
 \t\t\t\tkind = upToNextMajorVersion;
-\t\t\t\tminimumVersion = 1.2.0;
+\t\t\t\tminimumVersion = 1.99.4;
 \t\t\t}};
 \t\t}};
 /* End XCRemoteSwiftPackageReference section */

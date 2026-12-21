@@ -94,7 +94,7 @@ struct VoiceDockView: View {
         let needsResume = voice.status == .idleReset || voice.isAudioPaused || voice.micSilenceWarning != nil
         let showInterrupt = !needsResume && (voice.status == .speaking || voice.isEchoGuardActive)
         let ultraCompact = isCompactDock && isComposerFocused
-        let buttonSize: CGFloat = isCompactDock ? (ultraCompact ? 30 : 32) : 34
+        let buttonSize: CGFloat = ultraCompact ? 44 : 50
         let cornerRadius: CGFloat = isCompactDock ? 16 : 22
         // Same rule as `voice.shouldShowMoveVoiceBanner`, read from the stored chrome summary so
         // Space feed updates do not re-run the dock.
@@ -104,7 +104,7 @@ struct VoiceDockView: View {
                   let viewed = store.chrome.currentSpace,
                   let targetKey = voice.targetSpaceKey,
                   viewed.spaceKey != targetKey,
-                  !viewed.isPrivateLocal
+                  viewed.voiceEligibility.isSupported
             else { return nil }
             return viewed
         }()
@@ -247,8 +247,8 @@ struct VoiceDockView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Live Voice \(liveStatusLabel) on \(voice.targetLabel). Tap for transcript and mic diagnostics.")
 
-                // Compact tactile controls
-                HStack(spacing: 5) {
+                // Spacious primary controls. Mute, Speaker, and End keep fixed positions.
+                HStack(spacing: ultraCompact ? 8 : 10) {
                     if needsResume {
                         Button {
                             DeskHaptics.medium()
@@ -273,24 +273,12 @@ struct VoiceDockView: View {
                                 DeskHaptics.light()
                                 voice.triggerBargeIn()
                             } label: {
-                                if isCompactDock {
-                                    Image(systemName: "hand.raised.fill")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(.black)
-                                        .frame(width: buttonSize, height: buttonSize)
-                                        .background(palette.accent, in: Circle())
-                                } else {
-                                    HStack(spacing: 3.5) {
-                                        Image(systemName: "hand.raised.fill")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                        Text("Interrupt")
-                                            .font(.system(size: 11, weight: .semibold))
-                                    }
+                                Label("Interrupt", systemImage: "hand.raised.fill")
+                                    .font(.system(size: ultraCompact ? 11 : 12, weight: .semibold))
                                     .foregroundStyle(.black)
-                                    .padding(.horizontal, 8)
-                                    .frame(height: buttonSize)
+                                    .padding(.horizontal, ultraCompact ? 9 : 12)
+                                    .frame(minHeight: buttonSize)
                                     .background(palette.accent, in: Capsule())
-                                }
                             }
                             .buttonStyle(ScalePressButtonStyle())
                             .accessibilityLabel("Interrupt speaking")
@@ -300,13 +288,14 @@ struct VoiceDockView: View {
                             DeskHaptics.light()
                             voice.toggleMute()
                         } label: {
-                            Image(systemName: voice.isMuted ? "mic.slash.fill" : "mic.fill")
-                                .font(.system(size: isCompactDock ? 12.5 : 13.5, weight: .semibold))
+                            Label(voice.isMuted ? "Muted" : "Mute", systemImage: voice.isMuted ? "mic.slash.fill" : "mic.fill")
+                                .font(.system(size: ultraCompact ? 11 : 12, weight: .semibold))
                                 .foregroundStyle(voice.isMuted ? .black : palette.inkPrimary)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .background(voice.isMuted ? palette.accent : palette.surface, in: Circle())
+                                .padding(.horizontal, ultraCompact ? 9 : 12)
+                                .frame(minHeight: buttonSize)
+                                .background(voice.isMuted ? palette.accent : palette.surface, in: Capsule())
                                 .overlay(
-                                    Circle().strokeBorder(
+                                    Capsule().strokeBorder(
                                         voice.isMuted ? Color.clear : palette.hairlineStrong,
                                         lineWidth: 1
                                     )
@@ -322,18 +311,19 @@ struct VoiceDockView: View {
                     } label: {
                         let boosted = AudioPlaybackGainLimiter.isBoosted(store.liveVoiceVolume)
                         let modified = !AudioPlaybackGainLimiter.isDefault(store.liveVoiceVolume)
-                        Image(systemName: AudioPlaybackGainLimiter.symbolName(for: store.liveVoiceVolume))
-                            .font(.system(size: isCompactDock ? 12 : 13, weight: .semibold))
+                        Label("Speaker · \(AudioPlaybackGainLimiter.formattedPercent(store.liveVoiceVolume))", systemImage: AudioPlaybackGainLimiter.symbolName(for: store.liveVoiceVolume))
+                            .font(.system(size: ultraCompact ? 11 : 12, weight: .semibold))
                             .foregroundStyle(boosted ? palette.accent : (modified ? palette.voiceActive : palette.inkSecondary))
-                            .frame(width: buttonSize, height: buttonSize)
+                            .padding(.horizontal, ultraCompact ? 9 : 12)
+                            .frame(minHeight: buttonSize)
                             .background(
                                 boosted
                                     ? palette.accent.opacity(0.16)
                                     : palette.surface,
-                                in: Circle()
+                                in: Capsule()
                             )
                             .overlay(
-                                Circle().strokeBorder(
+                                Capsule().strokeBorder(
                                     boosted ? palette.accent.opacity(0.5) : palette.hairline,
                                     lineWidth: 1
                                 )
@@ -347,31 +337,16 @@ struct VoiceDockView: View {
                             .presentationCompactAdaptation(.popover)
                     }
 
-                    if !isCompactDock || !showInterrupt {
-                        Button {
-                            DeskHaptics.light()
-                            showTranscriptSheet = true
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: isCompactDock ? 12 : 13, weight: .semibold))
-                                .foregroundStyle(palette.inkSecondary)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .background(palette.surface, in: Circle())
-                                .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
-                        .accessibilityLabel("Live Voice controls, Echo Guard, and mic diagnostics")
-                    }
-
                     Button {
                         DeskHaptics.medium()
                         voice.hangUp()
                     } label: {
-                        Image(systemName: "phone.down.fill")
-                            .font(.system(size: isCompactDock ? 12 : 13, weight: .semibold))
+                        Label("End", systemImage: "phone.down.fill")
+                            .font(.system(size: ultraCompact ? 11 : 12, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: buttonSize, height: buttonSize)
-                            .background(palette.blocked, in: Circle())
+                            .padding(.horizontal, ultraCompact ? 10 : 14)
+                            .frame(minHeight: buttonSize)
+                            .background(palette.blocked, in: Capsule())
                     }
                     .buttonStyle(ScalePressButtonStyle())
                     .accessibilityLabel("Hang up Live Voice")
