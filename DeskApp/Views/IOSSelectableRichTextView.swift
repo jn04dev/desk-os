@@ -174,14 +174,18 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             guard case .link(let url) = textItem.content else {
                 return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
-            let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.forward.square")) { [weak self] _ in
-                self?.open(url)
-            }
             let copyLink = UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in
                 guard let self else { return }
                 DeskIOSClipboard.copy(url.absoluteString, isLocal: self.isLocal)
             }
-            return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: [open, copyLink]))
+            var actions: [UIMenuElement] = [copyLink]
+            if FeedSelectableLinkRules.routableURL(fromLinkAttribute: url) != nil {
+                let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.forward.square")) { [weak self] _ in
+                    self?.open(url)
+                }
+                actions.insert(open, at: 0)
+            }
+            return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: actions))
         }
 
         /// Opens only links Desk routes (previewable files, web, mail, phone); other schemes

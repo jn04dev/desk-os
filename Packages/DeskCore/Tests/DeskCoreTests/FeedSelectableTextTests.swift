@@ -134,9 +134,11 @@ struct FeedSelectableTextTests {
         var gesture = FeedSelectionGesture()
         gesture.begin(selection: Self.sel(0, 0))
         #expect(gesture.isActive)
-        #expect(gesture.end(selection: Self.sel(4, 12)))
+        let copied1 = gesture.end(selection: Self.sel(4, 12))
+        #expect(copied1)
         #expect(!gesture.isActive)
-        #expect(!gesture.end(selection: Self.sel(4, 12)), "a second release report must not copy again")
+        let copied2 = gesture.end(selection: Self.sel(4, 12))
+        #expect(!copied2, "a second release report must not copy again")
     }
 
     @Test("Clicking a link never copies, even with text selected")
@@ -144,23 +146,27 @@ struct FeedSelectableTextTests {
         var gesture = FeedSelectionGesture()
         gesture.begin(selection: Self.sel(0, 0))
         gesture.noteLinkActivated()
-        #expect(!gesture.end(selection: Self.sel(8, 5)))
+        let copied3 = gesture.end(selection: Self.sel(8, 5))
+        #expect(!copied3)
 
         var withEarlierSelection = FeedSelectionGesture()
         withEarlierSelection.begin(selection: Self.sel(2, 9))
         withEarlierSelection.noteLinkActivated()
-        #expect(!withEarlierSelection.end(selection: Self.sel(2, 9)))
+        let copied4 = withEarlierSelection.end(selection: Self.sel(2, 9))
+        #expect(!copied4)
     }
 
     @Test("A plain click or an unchanged selection does not copy")
     func clickWithoutNewSelectionDoesNotCopy() {
         var click = FeedSelectionGesture()
         click.begin(selection: Self.sel(3, 6))
-        #expect(!click.end(selection: Self.sel(10, 0)))
+        let copied5 = click.end(selection: Self.sel(10, 0))
+        #expect(!copied5)
 
         var unchanged = FeedSelectionGesture()
         unchanged.begin(selection: Self.sel(3, 6))
-        #expect(!unchanged.end(selection: Self.sel(3, 6)))
+        let copied6 = unchanged.end(selection: Self.sel(3, 6))
+        #expect(!copied6)
     }
 
     @Test("A link activation outside a gesture does not leak into the next gesture")
@@ -168,7 +174,8 @@ struct FeedSelectableTextTests {
         var gesture = FeedSelectionGesture()
         gesture.noteLinkActivated()
         gesture.begin(selection: Self.sel(0, 0))
-        #expect(gesture.end(selection: Self.sel(0, 5)))
+        let copied7 = gesture.end(selection: Self.sel(0, 5))
+        #expect(copied7)
     }
 
     // MARK: - Width changes always reflow
