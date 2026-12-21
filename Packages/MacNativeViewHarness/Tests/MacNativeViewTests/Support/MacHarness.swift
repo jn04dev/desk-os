@@ -74,14 +74,15 @@ enum MacHarness {
 
     enum CharacterEdge { case leading, middle, trailing }
 
-    /// A single click: queues the release, then lets `NSTextView.mouseDown` run its own tracking loop,
-    /// which takes the release off the queue (the way AppKit delivers a real click).
+    /// A single click: queues the release, then calls `NSTextView.mouseDown`. A text selection click
+    /// takes the release off the queue in its own tracking loop; a link click returns from `mouseDown`
+    /// first and AppKit delivers the release to `mouseUp` afterwards, as `deliverQueuedEvents` does.
     static func click(_ textView: NSTextView, at point: NSPoint) {
         guard let window = textView.window else { return XCTFail("text view is not in a window") }
         drainMouseEvents()
         NSApp.postEvent(mouseEvent(.leftMouseUp, at: point, in: window), atStart: false)
         textView.mouseDown(with: mouseEvent(.leftMouseDown, at: point, in: window))
-        assertMouseQueueConsumed()
+        deliverQueuedEvents(to: textView)
     }
 
     /// A press at `start`, a drag through the middle to `end`, and a release at `end`.
@@ -93,7 +94,7 @@ enum MacHarness {
         NSApp.postEvent(mouseEvent(.leftMouseDragged, at: end, in: window), atStart: false)
         NSApp.postEvent(mouseEvent(.leftMouseUp, at: end, in: window), atStart: false)
         textView.mouseDown(with: mouseEvent(.leftMouseDown, at: start, in: window))
-        assertMouseQueueConsumed()
+        deliverQueuedEvents(to: textView)
     }
 
     static func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) -> NSEvent {
@@ -119,14 +120,16 @@ enum MacHarness {
         while NSApp.nextEvent(matching: mouseMask, until: Date(), inMode: .default, dequeue: true) != nil {}
     }
 
-    /// A gesture whose release is still queued never reached `NSTextView`'s tracking loop; fail loudly
-    /// instead of letting it leak into the next gesture.
-    private static func assertMouseQueueConsumed(file: StaticString = #filePath, line: UInt = #line) {
-        var leftover = 0
-        while NSApp.nextEvent(matching: mouseMask, until: Date(), inMode: .default, dequeue: true) != nil {
-            leftover += 1
+    /// Hands any drag or release `mouseDown`'s tracking loop left queued to the text view's own
+    /// handlers, the way the window dispatches them once `mouseDown` has returned.
+    private static func deliverQueuedEvents(to textView: NSTextView) {
+        while let event = NSApp.nextEvent(matching: mouseMask, until: Date(), inMode: .default, dequeue: true) {
+            switch event.type {
+            case .leftMouseDragged: textView.mouseDragged(with: event)
+            case .leftMouseUp: textView.mouseUp(with: event)
+            default: break
+            }
         }
-        XCTAssertEqual(leftover, 0, "NSTextView's tracking loop left \(leftover) mouse event(s) unconsumed", file: file, line: line)
     }
 }
 

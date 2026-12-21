@@ -6,9 +6,10 @@ import XCTest
 
 /// Link taps and the long-press link menu. UIKit's own Open Link cannot open `file://` URLs, so the
 /// view's `UITextViewDelegate` must route every link tap and the menu's Open to Desk's `openURL`
-/// action. UIKit has no public way to build a `UITextItem`, so these tests run the coordinator
-/// methods the delegate methods hand each link to (`linkPrimaryAction(for:)`, `linkMenu(for:)`); a
-/// DeskCore source guard pins that hand-off.
+/// action. UIKit has no public way to build a `UITextItem`, so most tests run the coordinator methods
+/// the delegate methods hand each link to (`linkPrimaryAction(for:)`, `linkMenu(for:)`; a DeskCore
+/// source guard pins that hand-off), and one builds items through UIKit's private initializer to run
+/// the delegate entry points themselves.
 @MainActor
 final class IOSLinkInteractionTests: XCTestCase {
     private func hostedCoordinator(
@@ -82,20 +83,71 @@ final class IOSLinkInteractionTests: XCTestCase {
         }
     }
 
-    /// Temporary (JND-135 bring-up): lists `UITextItem`'s Objective-C surface on this runtime.
-    func testDumpTextItemRuntime() {
-        var count: UInt32 = 0
-        if let ivars = class_copyIvarList(UITextItem.self, &count) {
-            for index in 0..<Int(count) {
-                print("[UITextItem ivar] \(String(cString: ivar_getName(ivars[index])!))")
+    /// The real `UITextViewDelegate` entry points UIKit calls on a tap: a link gets Desk's action
+    /// (never UIKit's default, which hands the link to `UIApplication.open`); a non-link item keeps
+    /// UIKit's default.
+    func testPrimaryActionDelegateEntryPointInterceptsLinksAndKeepsDefaultsForOtherItems() throws {
+        let recorder = LinkRecorder()
+        let (hosted, textView, _) = try hostedCoordinator(recorder: recorder)
+        defer { hosted.close() }
+        let delegate = try XCTUnwrap(textView.delegate)
+        let links = LinkFixtures.links(in: textView.attributedText)
+        let defaultActionRuns = RunCounter()
+        let defaultAction = UIAction { _ in defaultActionRuns.count += 1 }
+
+        for expected in LinkFixtures.expected {
+            let url = try XCTUnwrap(links[expected.label], "\(expected.label) is not a link")
+            let item = try TextItemFactory.make(type: .link, link: url)
+            guard case .link(let carried) = item.content, carried == url else {
+                return XCTFail("the built UITextItem does not carry \(url)")
             }
-            free(ivars)
+            let before = recorder.urls.count
+            let action = try XCTUnwrap(delegate.textView?(textView, primaryActionFor: item, defaultAction: defaultAction))
+            XCTAssertFalse(action === defaultAction, "\(expected.label): a link tap must not fall through to UIKit's default action")
+            action.performWithSender(nil, target: nil)
+            XCTAssertEqual(recorder.urls.count, before + (expected.routable ? 1 : 0), "\(expected.label) tap")
+            let menu = delegate.textView?(textView, menuConfigurationFor: item, defaultMenu: UIMenu(children: []))
+            XCTAssertNotNil(menu, "\(expected.label): a long press gets Desk's link menu")
         }
-        if let methods = class_copyMethodList(UITextItem.self, &count) {
-            for index in 0..<Int(count) {
-                print("[UITextItem method] \(NSStringFromSelector(method_getName(methods[index])))")
-            }
-            free(methods)
+        XCTAssertEqual(defaultActionRuns.count, 0, "UIKit's default link action never runs")
+
+        let tag = try TextItemFactory.make(type: .tag, tag: "not-a-link")
+        let tagAction = delegate.textView?(textView, primaryActionFor: tag, defaultAction: defaultAction)
+        XCTAssertTrue(tagAction === defaultAction, "items that are not links keep UIKit's default action")
+    }
+}
+
+@MainActor
+final class RunCounter {
+    var count = 0
+}
+
+/// Builds a `UITextItem`, which UIKit gives no public initializer, through UIKit's private
+/// `_initWithType:range:`. Test-only: the app never does this. If a future UIKit drops it, the test
+/// skips with this message, and `linkPrimaryAction(for:)` / `linkMenu(for:)` still cover the logic.
+enum TextItemFactory {
+    static func make(type: UITextItem.ContentType, link: URL? = nil, tag: String? = nil) throws -> UITextItem {
+        let itemClass: AnyClass = UITextItem.self
+        let allocSelector = NSSelectorFromString("alloc")
+        let initSelector = NSSelectorFromString("_initWithType:range:")
+        guard class_getInstanceMethod(itemClass, initSelector) != nil,
+              let metaclass = object_getClass(itemClass),
+              let allocIMP = class_getMethodImplementation(metaclass, allocSelector),
+              let initIMP = class_getMethodImplementation(itemClass, initSelector),
+              let linkIvar = class_getInstanceVariable(itemClass, "_link"),
+              let tagIvar = class_getInstanceVariable(itemClass, "_tagIdentifier")
+        else {
+            throw XCTSkip("UIKit changed UITextItem's private initializer or ivars; delegate entry points not exercised")
         }
+        typealias Alloc = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>
+        typealias Initialize = @convention(c) (AnyObject, Selector, Int, NSRange) -> Unmanaged<UITextItem>
+        let allocated = unsafeBitCast(allocIMP, to: Alloc.self)(itemClass, allocSelector)
+        // `init` consumes the +1 reference `alloc` returned and returns its own +1 reference.
+        let item = unsafeBitCast(initIMP, to: Initialize.self)(
+            allocated.takeUnretainedValue(), initSelector, type.rawValue, NSRange(location: 0, length: 1)
+        ).takeRetainedValue()
+        if let link { object_setIvarWithStrongDefault(item, linkIvar, link as NSURL) }
+        if let tag { object_setIvarWithStrongDefault(item, tagIvar, tag as NSString) }
+        return item
     }
 }
