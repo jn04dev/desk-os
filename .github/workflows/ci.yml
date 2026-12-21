@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+# SwiftTerm 1.99.x (pinned in Package.resolved) declares swift-tools-version 6.2, which needs
+# Xcode 26 or later. The macos-15 image defaults to Xcode 16.4 (Swift 6.1), which silently
+# falls back to SwiftTerm 1.21.0 and then fails to compile MacTerminalView. Select Xcode 26.3,
+# the newest Xcode on the macos-15 image, for every job so tests and app builds share one toolchain.
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+
 jobs:
   deskcore-tests:
     name: DeskCore swift test (macOS 15)
@@ -32,7 +39,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check Xcode toolchain
+        run: xcodebuild -version
+
+      # -onlyUsePackageVersionsFromResolvedFile makes a toolchain that cannot use the pinned
+      # SwiftTerm fail at resolution instead of silently building against an older release.
       - name: Build macOS app without signing
-        run: xcodebuild -skipPackagePluginValidation -skipMacroValidation -project Desk.xcodeproj -scheme DeskMac -sdk macosx CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+        run: xcodebuild -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation -skipMacroValidation -project Desk.xcodeproj -scheme DeskMac -sdk macosx CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
       - name: Build iOS app without signing
-        run: xcodebuild -skipPackagePluginValidation -skipMacroValidation -project Desk.xcodeproj -scheme Desk -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+        run: xcodebuild -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation -skipMacroValidation -project Desk.xcodeproj -scheme Desk -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

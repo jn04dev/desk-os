@@ -742,7 +742,7 @@
 			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.2.0;
+				minimumVersion = 1.99.4;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
