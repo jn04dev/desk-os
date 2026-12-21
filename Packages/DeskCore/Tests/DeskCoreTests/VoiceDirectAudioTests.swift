@@ -71,6 +71,8 @@ struct VoiceDirectAudioTests {
 
         ws.pushIncoming(.text(Self.readyEvent))
         #expect(await pollUntil { voice.status == .listening })
+        // Dwell well past the 40ms dead-mic watchdog so the "never fired" checks below mean something.
+        try await Task.sleep(for: .milliseconds(200))
         #expect(voice.micSilenceWarning == nil)
         #expect(!voice.isAutoRecoveringMic)
         #expect(audio.forcedResumeCountSnapshot() == 0)
