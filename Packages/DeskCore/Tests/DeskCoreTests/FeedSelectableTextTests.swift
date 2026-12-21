@@ -273,8 +273,9 @@ struct FeedSelectableTextTests {
     }
 }
 
-/// Source guards for the native selectable views and the Mac rail lane. AppKit and UIKit cannot run
-/// inside `swift test`, so these pin the wiring that makes links open in Desk and text reflow.
+/// Source guards for the native selectable views and the Mac rail lane. They pin the wiring that makes
+/// links open in Desk and text reflow; the views themselves run in the native-view harness packages
+/// (`Packages/MacNativeViewHarness`, `Packages/IOSNativeViewHarness`, JND-135).
 @Suite("Selectable Feed text source guards (JND-132)")
 struct FeedSelectableTextSourceGuardTests {
     private static let macPath = "DeskMacApp/Views/MacSelectableRichTextView.swift"
@@ -308,6 +309,23 @@ struct FeedSelectableTextSourceGuardTests {
         #expect(source.contains("environment.openURL"))
         #expect(source.contains("FeedSelectableLinkRules.routableURL("))
         #expect(!source.contains("UIApplication.shared.open"))
+        // The delegate methods hand links to the methods the iOS harness runs (JND-135).
+        #expect(source.contains("return linkPrimaryAction(for: url)"))
+        #expect(source.contains("menu: linkMenu(for: url)"))
+    }
+
+    @Test("The native-view harnesses compile the real app views (symlinks, never stale copies)")
+    func harnessesCompileTheRealViews() throws {
+        let links = [
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSelectableRichTextView.swift": Self.macPath,
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSSelectableRichTextView.swift": Self.iosPath,
+        ]
+        for (link, target) in links {
+            let destination = try FileManager.default.destinationOfSymbolicLink(
+                atPath: MacSourceGuard.repoRoot.appendingPathComponent(link).path
+            )
+            #expect(destination == "../../../../" + target, "\(link) must stay a symlink to \(target)")
+        }
     }
 
     @Test("The macOS view measures off-screen and keeps the visible text inside its frame")
