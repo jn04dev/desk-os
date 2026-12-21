@@ -4,70 +4,150 @@ import SwiftUI
 
 /// A single native text surface for settled Feed messages. NSTextView keeps selection continuous
 /// across lines and lets AppKit provide its normal copy menu and keyboard shortcuts.
+///
+/// Desk 1.5.3 (JND-132):
+/// - Links are built with `FeedSelectableLinkRules` (Desk's `file://` and bare-path preparation, as
+///   the pre-1.5.2 `Text` path did), and a clicked link goes to the SwiftUI `openURL` action in the
+///   environment: the Feed's and the preview pane's actions route it through
+///   `DeskStore.openFileLink` into Desk's split-screen viewer. AppKit never opens it itself.
+/// - Sizing measures on a private layout copy at the width SwiftUI proposes and never touches the
+///   visible layout; the visible text is laid out at the frame width SwiftUI sets and clipped to
+///   it, so a Feed column that widens or narrows (Agenda rail closed or opened) reflows cleanly.
 struct MacSelectableRichTextView: NSViewRepresentable {
     let text: String
     let isLocal: Bool
     let fontSize: CGFloat
     let foregroundColor: NSColor
+    var linkColor: NSColor = .linkColor
     var onCopied: (() -> Void)? = nil
 
-    @MainActor
-    final class Coordinator {
-        var isLocal: Bool
-        let onCopied: () -> Void
+    /// Every input the attributed string depends on; the text is rebuilt only when one changes.
+    struct ContentKey: Equatable {
+        let text: String
+        let fontSize: CGFloat
+        let foregroundColor: NSColor
+    }
 
-        init(isLocal: Bool, onCopied: @escaping () -> Void) {
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var isLocal: Bool
+        var onCopied: (() -> Void)?
+        var openURL: OpenURLAction?
+        var appliedLinkColor: NSColor?
+        private var contentKey: ContentKey?
+        private var contentVersion = 0
+        private let measurer = MeasuringTextLayout()
+        private var sizeCache = FeedTextHeightCache()
+
+        init(isLocal: Bool) {
             self.isLocal = isLocal
-            self.onCopied = onCopied
         }
 
         func copy(_ selected: String) {
             guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
             DeskMacClipboard.copy(clean, isLocal: isLocal)
-            onCopied()
+            onCopied?()
+        }
+
+        /// The new attributed string when `key` differs from the one shown, else nil.
+        func content(for key: ContentKey, build: () -> NSAttributedString) -> NSAttributedString? {
+            guard key != contentKey else { return nil }
+            contentKey = key
+            contentVersion &+= 1
+            let attributed = build()
+            measurer.setText(attributed)
+            return attributed
+        }
+
+        func size(atLayoutWidth width: Double?) -> FeedTextSize {
+            sizeCache.size(contentVersion: contentVersion, width: width) { width in
+                measurer.measure(width: width)
+            }
+        }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            (textView as? AutoCopyTextView)?.noteLinkActivated()
+            if let url = FeedSelectableLinkRules.routableURL(fromLinkAttribute: link) {
+                openURL?(url)
+            }
+            // Handled here in every case, so AppKit never hands the link to another app; schemes
+            // Desk does not route (`javascript:`, custom apps) are dropped.
+            return true
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isLocal: isLocal) { self.onCopied?() }
+        Coordinator(isLocal: isLocal)
     }
 
     func makeNSView(context: Context) -> AutoCopyTextView {
-        let view = AutoCopyTextView()
+        // TextKit 1, the same engine `MeasuringTextLayout` measures with, so both agree on line breaks.
+        let view = AutoCopyTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.isRichText = true
         view.drawsBackground = false
         view.backgroundColor = .clear
         view.textContainerInset = .zero
-        view.textContainer?.lineFragmentPadding = 0
         view.usesFontPanel = false
         view.usesFindPanel = true
+        // SwiftUI owns the frame: the text view never resizes itself, and never draws outside it.
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = []
+        view.minSize = .zero
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.clipsToBounds = true
+        if let container = view.textContainer {
+            container.lineFragmentPadding = 0
+            container.widthTracksTextView = false
+            container.heightTracksTextView = false
+            container.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
+        }
+        view.delegate = context.coordinator
         view.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
             coordinator?.copy(selected)
+        }
+        // Text is in place (and measurable) before SwiftUI first asks for a size.
+        let key = ContentKey(text: text, fontSize: fontSize, foregroundColor: foregroundColor)
+        if let attributed = context.coordinator.content(for: key, build: makeAttributedString) {
+            view.textStorage?.setAttributedString(attributed)
         }
         return view
     }
 
     func updateNSView(_ nsView: AutoCopyTextView, context: Context) {
-        context.coordinator.isLocal = isLocal
-        let attributed = makeAttributedString()
-        if !nsView.attributedString().isEqual(to: attributed) {
+        let coordinator = context.coordinator
+        coordinator.isLocal = isLocal
+        coordinator.onCopied = onCopied
+        coordinator.openURL = context.environment.openURL
+        if coordinator.appliedLinkColor != linkColor {
+            coordinator.appliedLinkColor = linkColor
+            nsView.linkTextAttributes = Self.linkAttributes(color: linkColor)
+        }
+        let key = ContentKey(text: text, fontSize: fontSize, foregroundColor: foregroundColor)
+        if let attributed = coordinator.content(for: key, build: makeAttributedString) {
+            nsView.setSelectedRange(NSRange(location: 0, length: 0))
             nsView.textStorage?.setAttributedString(attributed)
+            nsView.invalidateIntrinsicContentSize()
         }
-        nsView.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
-            coordinator?.copy(selected)
-        }
-        nsView.invalidateIntrinsicContentSize()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AutoCopyTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width else { return nil }
-        guard let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
-        container.containerSize = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        let height = layout.usedRect(for: container).height
-        return NSSize(width: width, height: ceil(height))
+        let proposed = proposal.width.map { Double($0) }
+        let used = context.coordinator.size(
+            atLayoutWidth: FeedSelectableTextSizing.measurementWidth(forProposedWidth: proposed)
+        )
+        let size = FeedSelectableTextSizing.reportedSize(proposedWidth: proposed, used: used)
+        return CGSize(width: size.width, height: size.height)
+    }
+
+    private static func linkAttributes(color: NSColor) -> [NSAttributedString.Key: Any] {
+        [
+            .foregroundColor: color,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
     }
 
     private func makeAttributedString() -> NSAttributedString {
@@ -96,7 +176,11 @@ struct MacSelectableRichTextView: NSViewRepresentable {
                 case .bullet: marker = "• "
                 case .ordered(let number): marker = "\(number). "
                 }
-                appendInline(String(repeating: "  ", count: item.indentLevel) + marker + item.text, to: output, font: NSFont.systemFont(ofSize: fontSize))
+                output.append(NSAttributedString(
+                    string: String(repeating: "  ", count: item.indentLevel) + marker,
+                    attributes: [.font: NSFont.systemFont(ofSize: fontSize)]
+                ))
+                appendInline(item.text, to: output, font: NSFont.systemFont(ofSize: fontSize))
                 if index + 1 < items.count { output.append(NSAttributedString(string: "\n")) }
             }
         case .blockquote(let inner):
@@ -118,7 +202,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     }
 
     private func appendInline(_ value: String, to output: NSMutableAttributedString, font: NSFont) {
-        guard let parsed = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+        guard let parsed = FeedSelectableLinkRules.inlineAttributedString(value) else {
             let piece = NSMutableAttributedString(string: value, attributes: [.font: font])
             output.append(piece)
             return
@@ -148,8 +232,46 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         }
     }
 
+    /// A private TextKit 1 layout of the same text, used only to answer `sizeThatFits`, so measuring
+    /// at a width SwiftUI is only probing never changes what the visible text view draws.
+    @MainActor
+    final class MeasuringTextLayout {
+        private let storage = NSTextStorage()
+        private let layoutManager = NSLayoutManager()
+        private let container = NSTextContainer(size: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
+
+        init() {
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            storage.addLayoutManager(layoutManager)
+        }
+
+        func setText(_ attributed: NSAttributedString) {
+            storage.setAttributedString(attributed)
+        }
+
+        func measure(width: Double?) -> FeedTextSize {
+            let layoutWidth = width.map { CGFloat($0) } ?? CGFloat.greatestFiniteMagnitude
+            container.containerSize = NSSize(width: layoutWidth, height: CGFloat.greatestFiniteMagnitude)
+            layoutManager.ensureLayout(for: container)
+            let used = layoutManager.usedRect(for: container)
+            return FeedTextSize(width: Double(used.width), height: Double(used.height))
+        }
+    }
+
     final class AutoCopyTextView: NSTextView {
         var onSelectionReleased: ((String) -> Void)?
+        private var gesture = FeedSelectionGesture()
+
+        /// Called by the coordinator when this gesture clicked a link, so its release never copies.
+        func noteLinkActivated() {
+            gesture.noteLinkActivated()
+        }
+
+        private var currentSelection: FeedTextSelection {
+            let range = selectedRange()
+            return FeedTextSelection(location: range.location, length: range.length)
+        }
 
         override func copy(_ sender: Any?) {
             let range = selectedRange()
@@ -160,24 +282,42 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             onSelectionReleased?(value)
         }
 
+        override func mouseDown(with event: NSEvent) {
+            gesture.begin(selection: currentSelection)
+            super.mouseDown(with: event)
+            // NSTextView tracks a click or drag inside `mouseDown` and returns once the button is up;
+            // if it returned with the button still held, `mouseUp` ends the gesture instead.
+            if NSEvent.pressedMouseButtons & 1 == 0 {
+                finishGesture()
+            }
+        }
+
         override func mouseUp(with event: NSEvent) {
             super.mouseUp(with: event)
+            finishGesture()
+        }
+
+        private func finishGesture() {
             let range = selectedRange()
-            guard range.length > 0,
+            guard gesture.end(selection: currentSelection),
                   let value = textStorage?.attributedSubstring(from: range).string
             else { return }
             onSelectionReleased?(value)
         }
 
-        override var intrinsicContentSize: NSSize {
-            guard let container = textContainer, let layout = layoutManager else {
-                return NSSize(width: NSView.noIntrinsicMetric, height: 22)
+        /// Lays the visible text out at exactly the frame width SwiftUI sets.
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            guard let container = textContainer else { return }
+            let width = max(1, newSize.width)
+            if container.containerSize.width != width {
+                container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
             }
-            let width = max(1, bounds.width)
-            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-            layout.ensureLayout(for: container)
-            let used = layout.usedRect(for: container)
-            return NSSize(width: NSView.noIntrinsicMetric, height: ceil(used.height))
+        }
+
+        /// SwiftUI sizes this view through `sizeThatFits`; AppKit gets no competing intrinsic size.
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
         }
     }
 }

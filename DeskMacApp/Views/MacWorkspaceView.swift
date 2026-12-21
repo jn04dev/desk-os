@@ -18,6 +18,10 @@ struct MacWorkspaceView: View {
     @State private var filePreviewSplitFraction: CGFloat = 0.5
     @State private var isFilePreviewFullWidth = false
     @State private var actionCache = MacWorkspaceActionCache()
+    /// True once a collapsed Agenda rail has finished sliding away (JND-132); until then the Feed
+    /// keeps the rail's lane, so no Feed text widens under the moving rail. Starts true so a rail that
+    /// is already closed at launch reserves nothing; the rail task resets it whenever the rail opens.
+    @State private var railSlideOutFinished = true
 
     private func resolvedFeedOpenURLAction() -> OpenURLAction {
         if let existing = actionCache.openURLAction {
@@ -244,9 +248,15 @@ struct MacWorkspaceView: View {
             // unsent drafts are preserved seamlessly. Hidden chrome keeps the same width.
             // The rail lane changes in one unanimated pass. The rail itself owns the smooth motion,
             // so markdown bubbles never reflow on every animation frame.
+            // Opening reserves the lane at once; closing releases it only after the slide (JND-132).
             spaceWorkspaceColumn
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.trailing, router.isAgendaRailExpanded ? 305 : 0)
+                .padding(.trailing, CGFloat(AgendaRailLanePolicy.feedTrailingInset(
+                    reservesLane: AgendaRailLanePolicy.feedReservesLane(
+                        railExpanded: router.isAgendaRailExpanded,
+                        slideOutFinished: railSlideOutFinished
+                    )
+                )))
                 .opacity(isViewingSpace ? 1 : 0)
                 .allowsHitTesting(isViewingSpace)
                 .disabled(!isViewingSpace)
@@ -262,7 +272,7 @@ struct MacWorkspaceView: View {
             .background(palette.surface)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .offset(x: isViewingSpace && router.isAgendaRailExpanded ? 0 : 305)
-            .animation(.easeOut(duration: 0.16), value: router.isAgendaRailExpanded)
+            .animation(.easeOut(duration: AgendaRailLanePolicy.slideDuration), value: router.isAgendaRailExpanded)
             .allowsHitTesting(isViewingSpace && router.isAgendaRailExpanded)
             .disabled(!isViewingSpace || !router.isAgendaRailExpanded)
             .accessibilityHidden(!isViewingSpace || !router.isAgendaRailExpanded)
@@ -276,6 +286,16 @@ struct MacWorkspaceView: View {
             case .space, .none:
                 EmptyView()
             }
+        }
+        .task(id: router.isAgendaRailExpanded) {
+            guard !router.isAgendaRailExpanded else {
+                railSlideOutFinished = false
+                return
+            }
+            let delay = AgendaRailLanePolicy.laneChangeDelay(railExpanded: false)
+            try? await Task.sleep(for: .milliseconds(Int((delay * 1000).rounded())))
+            guard !Task.isCancelled, !router.isAgendaRailExpanded else { return }
+            railSlideOutFinished = true
         }
     }
 
@@ -342,7 +362,9 @@ struct MacWorkspaceView: View {
                 }
 
                 if isViewingSpace && store.selectedTab == .files {
+                    // Markdown links in the Files tab open in Desk's viewer, like Feed links (JND-132).
                     MacFilesView(store: store, selectedArtifactId: $router.selectedArtifactId)
+                        .environment(\.openURL, resolvedFeedOpenURLAction())
                         .zIndex(2)
                 }
             }

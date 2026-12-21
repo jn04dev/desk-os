@@ -2569,7 +2569,8 @@ struct MacRichMarkdownView: View {
                 text: text,
                 isLocal: isLocal,
                 fontSize: 13.5,
-                foregroundColor: NSColor(palette.inkPrimary)
+                foregroundColor: NSColor(palette.inkPrimary),
+                linkColor: NSColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
         } else {

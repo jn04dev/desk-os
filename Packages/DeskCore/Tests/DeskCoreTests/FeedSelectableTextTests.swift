@@ -1,0 +1,334 @@
+import Foundation
+import Testing
+@testable import DeskCore
+
+/// Desk 1.5.3 (JND-132): Feed links open inside Desk again on macOS and iOS, and Feed text reflows
+/// cleanly when the Mac Agenda rail closes or opens.
+@Suite("Feed selectable text (JND-132)")
+struct FeedSelectableTextTests {
+    // MARK: - Link parsing matches the pre-1.5.2 Text path
+
+    private static func links(in attributed: AttributedString) -> [URL] {
+        attributed.runs.compactMap(\.link)
+    }
+
+    @Test("A file:// markdown link with spaces in its path is still a link")
+    func fileLinkWithSpacesIsALink() throws {
+        let attributed = try #require(FeedSelectableLinkRules.inlineAttributedString(
+            "Open [the report](file:///Users/demo/Demo Notes/report.html) now"
+        ))
+        let link = try #require(Self.links(in: attributed).first)
+        #expect(link.scheme == "file")
+        #expect(FileLinkRouter.classify(link) == .openFilePreview(
+            path: "/Users/demo/Demo Notes/report.html",
+            fragment: nil,
+            originalURL: link
+        ))
+        #expect(String(attributed.characters).contains("the report"))
+    }
+
+    @Test("A percent-encoded file:// link with a #L line fragment keeps its path and fragment")
+    func encodedFileLinkKeepsLineFragment() throws {
+        let attributed = try #require(FeedSelectableLinkRules.inlineAttributedString(
+            "See [code](file:///Users/demo/My%20Code/App.swift#L10-L20)."
+        ))
+        let link = try #require(Self.links(in: attributed).first)
+        #expect(FileLinkRouter.classify(link) == .openFilePreview(
+            path: "/Users/demo/My Code/App.swift",
+            fragment: "L10-L20",
+            originalURL: link
+        ))
+    }
+
+    @Test("Bare /Users paths to .md, .html and upper-case .HTML files become links")
+    func barePathsBecomeLinks() throws {
+        let attributed = try #require(FeedSelectableLinkRules.inlineAttributedString(
+            "Wrote /Users/demo/scratch/plan.md and /Users/demo/scratch/review.html and /Users/demo/scratch/OLD.HTML"
+        ))
+        let paths = Self.links(in: attributed).compactMap { url -> String? in
+            if case .openFilePreview(let path, _, _) = FileLinkRouter.classify(url) { return path }
+            return nil
+        }
+        #expect(paths == [
+            "/Users/demo/scratch/plan.md",
+            "/Users/demo/scratch/review.html",
+            "/Users/demo/scratch/OLD.HTML",
+        ])
+        #expect(FileLinkParser.inferredKind(forPath: paths[0]) == .markdown)
+        #expect(FileLinkParser.inferredKind(forPath: paths[1]) == .html)
+        #expect(FileLinkParser.inferredKind(forPath: paths[2]) == .html)
+    }
+
+    @Test("A bare path with a :line suffix links with an L fragment")
+    func barePathWithLineSuffix() throws {
+        let attributed = try #require(FeedSelectableLinkRules.inlineAttributedString(
+            "Failing at /Users/demo/Code/app/Feed.swift:42 today"
+        ))
+        let link = try #require(Self.links(in: attributed).first)
+        #expect(FileLinkRouter.classify(link) == .openFilePreview(
+            path: "/Users/demo/Code/app/Feed.swift",
+            fragment: "L42",
+            originalURL: link
+        ))
+    }
+
+    @Test("Web links stay web links and code spans are never linkified")
+    func webLinksAndCodeSpans() throws {
+        let attributed = try #require(FeedSelectableLinkRules.inlineAttributedString(
+            "Docs at [Apple](https://developer.apple.com/documentation) and `/Users/demo/scratch/code.swift`"
+        ))
+        let links = Self.links(in: attributed)
+        #expect(links.count == 1)
+        let web = try #require(links.first)
+        #expect(FileLinkRouter.classify(web) == .openExternalInBrowser(web))
+        #expect(String(attributed.characters).contains("/Users/demo/scratch/code.swift"))
+    }
+
+    @Test("Native link attribute values turn back into URLs")
+    func linkAttributeValues() throws {
+        let url = try #require(URL(string: "file:///Users/demo/a.md#L3"))
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: url) == url)
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: url as NSURL) == url)
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: "https://example.com/x")?.absoluteString == "https://example.com/x")
+
+        let spaced = try #require(FeedSelectableLinkRules.url(fromLinkAttribute: "file:///Users/demo/Demo Notes/b.html"))
+        #expect(FileLinkRouter.classify(spaced) == .openFilePreview(
+            path: "/Users/demo/Demo Notes/b.html",
+            fragment: nil,
+            originalURL: spaced
+        ))
+
+        let bare = try #require(FeedSelectableLinkRules.url(fromLinkAttribute: "/Users/demo/Demo Notes/c.md:7"))
+        #expect(FileLinkRouter.classify(bare) == .openFilePreview(
+            path: "/Users/demo/Demo Notes/c.md",
+            fragment: "L7",
+            originalURL: bare
+        ))
+
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: nil) == nil)
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: 42) == nil)
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: "   ") == nil)
+        #expect(FeedSelectableLinkRules.url(fromLinkAttribute: "not a link") == nil)
+    }
+
+    @Test("Only previewable files and web, mail or phone links are routed; other schemes are dropped")
+    func routableURLsGateSchemes() throws {
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "file:///Users/demo/a.md") != nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "https://example.com") != nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "mailto:someone@example.com") != nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "javascript:alert(1)") == nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "x-custom-app://run?cmd=1") == nil)
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: "file://evil.example.com/etc/passwd") == nil)
+        let remoteFile = try #require(URL(string: "file://evil.example.com/etc/passwd"))
+        #expect(FeedSelectableLinkRules.routableURL(fromLinkAttribute: remoteFile) == nil)
+    }
+
+    // MARK: - Link click versus auto-copy on release
+
+    private static func sel(_ location: Int, _ length: Int) -> FeedTextSelection {
+        FeedTextSelection(location: location, length: length)
+    }
+
+    @Test("A drag that selects new text copies once on release")
+    func dragSelectionCopiesOnce() {
+        var gesture = FeedSelectionGesture()
+        gesture.begin(selection: Self.sel(0, 0))
+        #expect(gesture.isActive)
+        let copied1 = gesture.end(selection: Self.sel(4, 12))
+        #expect(copied1)
+        #expect(!gesture.isActive)
+        let copied2 = gesture.end(selection: Self.sel(4, 12))
+        #expect(!copied2, "a second release report must not copy again")
+    }
+
+    @Test("Clicking a link never copies, even with text selected")
+    func linkClickNeverCopies() {
+        var gesture = FeedSelectionGesture()
+        gesture.begin(selection: Self.sel(0, 0))
+        gesture.noteLinkActivated()
+        let copied3 = gesture.end(selection: Self.sel(8, 5))
+        #expect(!copied3)
+
+        var withEarlierSelection = FeedSelectionGesture()
+        withEarlierSelection.begin(selection: Self.sel(2, 9))
+        withEarlierSelection.noteLinkActivated()
+        let copied4 = withEarlierSelection.end(selection: Self.sel(2, 9))
+        #expect(!copied4)
+    }
+
+    @Test("A plain click or an unchanged selection does not copy")
+    func clickWithoutNewSelectionDoesNotCopy() {
+        var click = FeedSelectionGesture()
+        click.begin(selection: Self.sel(3, 6))
+        let copied5 = click.end(selection: Self.sel(10, 0))
+        #expect(!copied5)
+
+        var unchanged = FeedSelectionGesture()
+        unchanged.begin(selection: Self.sel(3, 6))
+        let copied6 = unchanged.end(selection: Self.sel(3, 6))
+        #expect(!copied6)
+    }
+
+    @Test("A link activation outside a gesture does not leak into the next gesture")
+    func staleLinkActivationIsIgnored() {
+        var gesture = FeedSelectionGesture()
+        gesture.noteLinkActivated()
+        gesture.begin(selection: Self.sel(0, 0))
+        let copied7 = gesture.end(selection: Self.sel(0, 5))
+        #expect(copied7)
+    }
+
+    // MARK: - Width changes always reflow
+
+    @Test("Proposals map to measurement widths a point inside the proposal; nil and infinity are unconstrained")
+    func measurementWidthForProposals() {
+        #expect(FeedSelectableTextSizing.measurementWidth(forProposedWidth: 612.5) == 611)
+        #expect(FeedSelectableTextSizing.measurementWidth(forProposedWidth: 612) == 611)
+        #expect(FeedSelectableTextSizing.measurementWidth(forProposedWidth: nil) == nil)
+        #expect(FeedSelectableTextSizing.measurementWidth(forProposedWidth: .infinity) == nil)
+        #expect(FeedSelectableTextSizing.measurementWidth(forProposedWidth: 0) == 1)
+        #expect(FeedSelectableTextSizing.measurementWidth(forProposedWidth: -20) == 1)
+    }
+
+    @Test("The measured width never exceeds any pixel-snapped frame SwiftUI can set for the proposal")
+    func measurementWidthFitsSnappedFrames() {
+        for proposal in stride(from: 40.0, through: 1400.0, by: 0.25) {
+            let measured = FeedSelectableTextSizing.measurementWidth(forProposedWidth: proposal) ?? 0
+            // Snapping each edge to a 1x or 2x pixel grid moves the width by under one pixel each side.
+            for scale in [1.0, 2.0] {
+                let narrowestSnapped = proposal - 1.0 / scale
+                #expect(measured <= narrowestSnapped, "proposal \(proposal) at \(scale)x")
+            }
+        }
+    }
+
+    @Test("Reported size keeps the proposed width and rounds the height up")
+    func reportedSize() {
+        let used = FeedTextSize(width: 301.2, height: 88.1)
+        #expect(FeedSelectableTextSizing.reportedSize(proposedWidth: 640, used: used) == FeedTextSize(width: 640, height: 89))
+        #expect(FeedSelectableTextSizing.reportedSize(proposedWidth: nil, used: used) == FeedTextSize(width: 302, height: 89))
+        #expect(FeedSelectableTextSizing.reportedSize(proposedWidth: .infinity, used: used) == FeedTextSize(width: 302, height: 89))
+        #expect(FeedSelectableTextSizing.reportedSize(proposedWidth: 0, used: used).width == 1)
+    }
+
+    @Test("Closing and opening the Agenda rail re-measures at each new width and reuses known widths")
+    func widthChangesReMeasure() {
+        var cache = FeedTextHeightCache(capacity: 4)
+        var measuredWidths: [Double?] = []
+        // Fewer lines as the column widens: 12 000 pt^2 of text.
+        let measure: (Double?) -> FeedTextSize = { width in
+            measuredWidths.append(width)
+            let w = width ?? 4000
+            return FeedTextSize(width: w, height: (12000 / w).rounded(.up) * 17)
+        }
+
+        let railOpen = cache.size(contentVersion: 1, width: 400, measure: measure)
+        let railClosed = cache.size(contentVersion: 1, width: 705, measure: measure)
+        #expect(railClosed.height < railOpen.height, "a wider column must report the shorter, reflowed height")
+        let railOpenAgain = cache.size(contentVersion: 1, width: 400, measure: measure)
+        #expect(railOpenAgain == railOpen)
+        _ = cache.size(contentVersion: 1, width: 705, measure: measure)
+        #expect(measuredWidths == [400, 705], "known widths are reused, never re-laid out")
+
+        _ = cache.size(contentVersion: 1, width: 704.5, measure: measure)
+        #expect(measuredWidths.last == 704.5, "any new width re-measures, even half a point")
+    }
+
+    @Test("New text clears every cached width, and the cache keeps only its capacity")
+    func contentChangeAndCapacity() {
+        var cache = FeedTextHeightCache(capacity: 2)
+        var calls = 0
+        let measure: (Double?) -> FeedTextSize = { width in
+            calls += 1
+            return FeedTextSize(width: width ?? 10, height: Double(calls))
+        }
+        _ = cache.size(contentVersion: 1, width: 300, measure: measure)
+        _ = cache.size(contentVersion: 2, width: 300, measure: measure)
+        #expect(calls == 2)
+        #expect(cache.count == 1)
+
+        _ = cache.size(contentVersion: 2, width: 400, measure: measure)
+        _ = cache.size(contentVersion: 2, width: nil, measure: measure)
+        #expect(cache.count == 2)
+        _ = cache.size(contentVersion: 2, width: 300, measure: measure)
+        #expect(calls == 5, "the oldest width was evicted and is measured again")
+    }
+
+    // MARK: - Agenda rail lane
+
+    @Test("Opening the rail reserves its lane at once; closing releases it only after the slide")
+    func railLaneTiming() {
+        #expect(AgendaRailLanePolicy.laneChangeDelay(railExpanded: true) == 0)
+        #expect(AgendaRailLanePolicy.laneChangeDelay(railExpanded: false) > AgendaRailLanePolicy.slideDuration)
+        #expect(AgendaRailLanePolicy.feedTrailingInset(reservesLane: true) == 305)
+        #expect(AgendaRailLanePolicy.feedTrailingInset(reservesLane: false) == 0)
+
+        // Open: reserved whatever the slide-out flag says.
+        #expect(AgendaRailLanePolicy.feedReservesLane(railExpanded: true, slideOutFinished: false))
+        #expect(AgendaRailLanePolicy.feedReservesLane(railExpanded: true, slideOutFinished: true))
+        // Just closed, rail still sliding: the Feed keeps the lane.
+        #expect(AgendaRailLanePolicy.feedReservesLane(railExpanded: false, slideOutFinished: false))
+        // Slide finished: the Feed takes the full width.
+        #expect(!AgendaRailLanePolicy.feedReservesLane(railExpanded: false, slideOutFinished: true))
+    }
+}
+
+/// Source guards for the native selectable views and the Mac rail lane. AppKit and UIKit cannot run
+/// inside `swift test`, so these pin the wiring that makes links open in Desk and text reflow.
+@Suite("Selectable Feed text source guards (JND-132)")
+struct FeedSelectableTextSourceGuardTests {
+    private static let macPath = "DeskMacApp/Views/MacSelectableRichTextView.swift"
+    private static let iosPath = "DeskApp/Views/IOSSelectableRichTextView.swift"
+
+    @Test("Both views build links with Desk's link preparation, not raw AttributedString(markdown:)")
+    func viewsUseDeskLinkPreparation() throws {
+        for path in [Self.macPath, Self.iosPath] {
+            let source = try MacSourceGuard.strippedSource(path)
+            #expect(source.contains("FeedSelectableLinkRules.inlineAttributedString("), "\(path)")
+            #expect(!source.contains("AttributedString(markdown:"), "\(path) must not skip FileLinkParser.prepareInlineMarkdown")
+        }
+    }
+
+    @Test("macOS link clicks go to the SwiftUI openURL action (Desk's handler), never NSWorkspace")
+    func macLinkClicksRouteToDesk() throws {
+        let source = try MacSourceGuard.strippedSource(Self.macPath)
+        #expect(source.contains("NSTextViewDelegate"))
+        #expect(source.contains("clickedOnLink"))
+        #expect(source.contains("environment.openURL"))
+        #expect(source.contains("FeedSelectableLinkRules.routableURL("))
+        #expect(source.contains(".delegate = "))
+        #expect(!source.contains("NSWorkspace"))
+        #expect(source.contains("noteLinkActivated"))
+    }
+
+    @Test("iOS link taps go to the SwiftUI openURL action (Desk's handler), never UIApplication.open")
+    func iosLinkTapsRouteToDesk() throws {
+        let source = try MacSourceGuard.strippedSource(Self.iosPath)
+        #expect(source.contains("primaryActionFor"))
+        #expect(source.contains("environment.openURL"))
+        #expect(source.contains("FeedSelectableLinkRules.routableURL("))
+        #expect(!source.contains("UIApplication.shared.open"))
+    }
+
+    @Test("The macOS view measures off-screen and keeps the visible text inside its frame")
+    func macSizingNeverTouchesVisibleLayout() throws {
+        let source = try MacSourceGuard.strippedSource(Self.macPath)
+        let sizeThatFits = try #require(source.range(of: "func sizeThatFits"))
+        let rest = source[sizeThatFits.upperBound...]
+        let end = rest.range(of: #"\n\s*(?:private\s+|fileprivate\s+)?(?:static\s+)?func\s"#, options: .regularExpression)?.lowerBound ?? rest.endIndex
+        let sizeThatFitsBody = String(rest[..<end])
+        #expect(!sizeThatFitsBody.contains("nsView.textContainer"), "sizeThatFits must not resize the visible text container")
+        #expect(!sizeThatFitsBody.contains("nsView.layoutManager"), "sizeThatFits must not lay out the visible text")
+        #expect(source.contains("FeedTextHeightCache"))
+        #expect(source.contains("clipsToBounds = true"))
+        #expect(source.contains("isVerticallyResizable = false"))
+        #expect(source.contains("override func setFrameSize"))
+    }
+
+    @Test("The Mac Feed's rail inset follows the lane policy, not the rail flag directly")
+    func feedRailInsetUsesLanePolicy() throws {
+        let source = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacWorkspaceView.swift")
+        #expect(source.contains("AgendaRailLanePolicy.feedTrailingInset("))
+        #expect(source.range(of: #"\.padding\(\.trailing,\s*router\.isAgendaRailExpanded"#, options: .regularExpression) == nil)
+    }
+}
