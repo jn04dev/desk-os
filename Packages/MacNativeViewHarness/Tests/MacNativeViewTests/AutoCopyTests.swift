@@ -15,7 +15,7 @@ final class AutoCopyTests: XCTestCase {
         defer { hosted.close() }
         let textView = try LinkRoutingTests.onlyTextView(in: hosted)
         let target = (textView.string as NSString).range(of: "drag selection")
-        XCTAssertNotEqual(target.location, NSNotFound)
+        guard target.location != NSNotFound else { return XCTFail("fixture text has no \"drag selection\"") }
 
         let start = MacHarness.windowPoint(ofCharacterAt: target.location, in: textView, edge: .leading)
         let end = MacHarness.windowPoint(ofCharacterAt: NSMaxRange(target) - 1, in: textView, edge: .trailing)
@@ -34,6 +34,7 @@ final class AutoCopyTests: XCTestCase {
 
         // A plain click elsewhere clears the selection and copies nothing.
         let plain = (textView.string as NSString).range(of: "Plain words")
+        guard plain.location != NSNotFound else { return XCTFail("fixture text has no \"Plain words\"") }
         MacHarness.click(textView, at: MacHarness.windowPoint(ofCharacterAt: plain.location + 2, in: textView))
         XCTAssertEqual(textView.selectedRange().length, 0, "a plain click leaves no selection")
         XCTAssertEqual(DeskMacClipboard.copies.count, 1, "a plain click never copies")
@@ -45,6 +46,7 @@ final class AutoCopyTests: XCTestCase {
         defer { hosted.close() }
         let textView = try LinkRoutingTests.onlyTextView(in: hosted)
         let target = (textView.string as NSString).range(of: "Plain words")
+        guard target.location != NSNotFound else { return XCTFail("fixture text has no \"Plain words\"") }
         textView.setSelectedRange(target)
         textView.copy(nil)
         XCTAssertEqual(DeskMacClipboard.copies, [DeskMacClipboard.Copy(text: "Plain words", isLocal: true)])

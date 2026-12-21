@@ -119,8 +119,12 @@ enum LinkFixtures {
     static func links(in text: NSAttributedString) -> [String: URL] {
         var found: [String: URL] = [:]
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            guard let value, let url = FeedSelectableLinkRules.url(fromLinkAttribute: value) else { return }
-            found[(text.string as NSString).substring(with: range)] = url
+            guard let value else { return }
+            let label = (text.string as NSString).substring(with: range)
+            guard let url = FeedSelectableLinkRules.url(fromLinkAttribute: value) else {
+                return XCTFail("\(label): link attribute \(value) is not a URL")
+            }
+            found[label] = url
         }
         return found
     }

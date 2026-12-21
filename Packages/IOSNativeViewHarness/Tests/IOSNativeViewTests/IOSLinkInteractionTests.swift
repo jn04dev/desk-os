@@ -91,9 +91,9 @@ final class IOSLinkInteractionTests: XCTestCase {
         }
     }
 
-    /// The real `UITextViewDelegate` entry points UIKit calls on a tap: a link gets Desk's action
-    /// (never UIKit's default, which hands the link to `UIApplication.open`); a non-link item keeps
-    /// UIKit's default.
+    /// The real `UITextViewDelegate` entry points UIKit calls on a tap and a long press: a link gets
+    /// Desk's action (never UIKit's default, which hands the link to `UIApplication.open`) and Desk's
+    /// menu; a non-link item keeps UIKit's default action and menu.
     func testPrimaryActionDelegateEntryPointInterceptsLinksAndKeepsDefaultsForOtherItems() throws {
         let recorder = LinkRecorder()
         let (hosted, textView, _) = try hostedCoordinator(recorder: recorder)
@@ -102,6 +102,7 @@ final class IOSLinkInteractionTests: XCTestCase {
         let links = LinkFixtures.links(in: textView.attributedText)
         let defaultActionRuns = RunCounter()
         let defaultAction = UIAction { _ in defaultActionRuns.count += 1 }
+        let systemMenu = UIMenu(children: [UIAction(title: "System Open Link") { _ in defaultActionRuns.count += 1 }])
 
         for expected in LinkFixtures.expected {
             let url = try XCTUnwrap(links[expected.label], "\(expected.label) is not a link")
@@ -114,14 +115,24 @@ final class IOSLinkInteractionTests: XCTestCase {
             XCTAssertFalse(action === defaultAction, "\(expected.label): a link tap must not fall through to UIKit's default action")
             action.performWithSender(nil, target: nil)
             XCTAssertEqual(recorder.urls.count, before + (expected.routable ? 1 : 0), "\(expected.label) tap")
-            let menu = delegate.textView?(textView, menuConfigurationFor: item, defaultMenu: UIMenu(children: []))
-            XCTAssertNotNil(menu, "\(expected.label): a long press gets Desk's link menu")
+            let configuration = delegate.textView?(textView, menuConfigurationFor: item, defaultMenu: systemMenu)
+            if let titles = TextItemFactory.menuTitles(of: configuration) {
+                XCTAssertEqual(
+                    titles,
+                    expected.routable ? ["Open", "Copy Link"] : ["Copy Link"],
+                    "\(expected.label): a long press gets Desk's link menu, not the system one"
+                )
+            }
         }
         XCTAssertEqual(defaultActionRuns.count, 0, "UIKit's default link action never runs")
 
         let tag = try TextItemFactory.make(type: .tag, tag: "not-a-link")
         let tagAction = delegate.textView?(textView, primaryActionFor: tag, defaultAction: defaultAction)
         XCTAssertTrue(tagAction === defaultAction, "items that are not links keep UIKit's default action")
+        let tagMenu = delegate.textView?(textView, menuConfigurationFor: tag, defaultMenu: systemMenu)
+        if let titles = TextItemFactory.menuTitles(of: tagMenu) {
+            XCTAssertEqual(titles, ["System Open Link"], "items that are not links keep UIKit's menu")
+        }
     }
 }
 
@@ -166,5 +177,20 @@ enum TextItemFactory {
         if let link { object_setIvarWithStrongDefault(item, linkIvar, link as NSURL) }
         if let tag { object_setIvarWithStrongDefault(item, tagIvar, tag as NSString) }
         return item
+    }
+
+    /// The action titles of a `UITextItem.MenuConfiguration`'s menu, read through its private `menu`
+    /// getter or `_menu` ivar (the type exposes neither publicly). Nil if a future UIKit drops both;
+    /// `linkMenu(for:)` still covers the menu's content then.
+    static func menuTitles(of configuration: UITextItem.MenuConfiguration?) -> [String]? {
+        guard let configuration else { return [] }
+        guard configuration.responds(to: NSSelectorFromString("menu"))
+            || class_getInstanceVariable(type(of: configuration), "_menu") != nil
+        else {
+            print("[native-view harness] UITextItem.MenuConfiguration has no readable menu on this UIKit")
+            return nil
+        }
+        let menu = configuration.value(forKey: "menu") as? UIMenu
+        return menu?.children.compactMap { ($0 as? UIAction)?.title } ?? []
     }
 }
