@@ -75,6 +75,9 @@ final class IOSLinkInteractionTests: XCTestCase {
                 let before = recorder.urls.count
                 actions.first { $0.title == "Open" }?.performWithSender(nil, target: nil)
                 XCTAssertEqual(recorder.urls.count, before + 1, "Open on \(expected.label) must reach Desk's openURL action")
+                if recorder.urls.count == before + 1, let opened = recorder.urls.last {
+                    LinkFixtures.assertLink(opened, matches: expected)
+                }
             } else {
                 XCTAssertEqual(titles, ["Copy Link"], "\(expected.label) menu must not offer Open")
             }
@@ -131,7 +134,13 @@ final class RunCounter {
 /// `_initWithType:range:`. Test-only: the app never does this. If a future UIKit drops it, the test
 /// skips with this message, and `linkPrimaryAction(for:)` / `linkMenu(for:)` still cover the logic.
 enum TextItemFactory {
-    static func make(type: UITextItem.ContentType, link: URL? = nil, tag: String? = nil) throws -> UITextItem {
+    /// `UITextItemContentType` raw values (UIKit's `UITextItem.h`).
+    enum Kind: Int {
+        case link = 0
+        case tag = 2
+    }
+
+    static func make(type: Kind, link: URL? = nil, tag: String? = nil) throws -> UITextItem {
         let itemClass: AnyClass = UITextItem.self
         let allocSelector = NSSelectorFromString("alloc")
         let initSelector = NSSelectorFromString("_initWithType:range:")

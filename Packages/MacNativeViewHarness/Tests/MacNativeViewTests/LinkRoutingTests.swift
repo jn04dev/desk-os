@@ -68,7 +68,10 @@ final class LinkRoutingTests: XCTestCase {
         }
 
         for expected in FeedFixtures.expectedLinks {
-            guard let link = links[expected.label] else { continue }
+            guard let link = links[expected.label] else {
+                XCTFail("\(expected.label) is not a link")
+                continue
+            }
             let handled = delegate.textView?(textView, clickedOnLink: link.value, at: link.range.location) ?? false
             XCTAssertTrue(handled, "\(expected.label): the delegate must handle the click so AppKit never opens it")
         }

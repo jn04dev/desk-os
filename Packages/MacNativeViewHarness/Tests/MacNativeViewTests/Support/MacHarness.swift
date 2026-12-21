@@ -117,13 +117,13 @@ enum MacHarness {
     private static let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .leftMouseDragged]
 
     private static func drainMouseEvents() {
-        while NSApp.nextEvent(matching: mouseMask, until: Date(), inMode: .default, dequeue: true) != nil {}
+        while NSApp.nextEvent(matching: mouseMask, until: .distantPast, inMode: .default, dequeue: true) != nil {}
     }
 
     /// Hands any drag or release `mouseDown`'s tracking loop left queued to the text view's own
     /// handlers, the way the window dispatches them once `mouseDown` has returned.
     private static func deliverQueuedEvents(to textView: NSTextView) {
-        while let event = NSApp.nextEvent(matching: mouseMask, until: Date(), inMode: .default, dequeue: true) {
+        while let event = NSApp.nextEvent(matching: mouseMask, until: .distantPast, inMode: .default, dequeue: true) {
             switch event.type {
             case .leftMouseDragged: textView.mouseDragged(with: event)
             case .leftMouseUp: textView.mouseUp(with: event)
