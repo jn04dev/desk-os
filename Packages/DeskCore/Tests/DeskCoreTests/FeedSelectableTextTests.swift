@@ -308,7 +308,7 @@ struct FeedSelectableTextSourceGuardTests {
         let source = try MacSourceGuard.strippedSource(Self.macPath)
         let sizeThatFits = try #require(source.range(of: "func sizeThatFits"))
         let rest = source[sizeThatFits.upperBound...]
-        let end = rest.range(of: #"\n\s*(private\s+)?func\s"#, options: .regularExpression)?.lowerBound ?? rest.endIndex
+        let end = rest.range(of: #"\n\s*(?:private\s+|fileprivate\s+)?(?:static\s+)?func\s"#, options: .regularExpression)?.lowerBound ?? rest.endIndex
         let sizeThatFitsBody = String(rest[..<end])
         #expect(!sizeThatFitsBody.contains("nsView.textContainer"), "sizeThatFits must not resize the visible text container")
         #expect(!sizeThatFitsBody.contains("nsView.layoutManager"), "sizeThatFits must not lay out the visible text")

@@ -19,8 +19,9 @@ struct MacWorkspaceView: View {
     @State private var isFilePreviewFullWidth = false
     @State private var actionCache = MacWorkspaceActionCache()
     /// True once a collapsed Agenda rail has finished sliding away (JND-132); until then the Feed
-    /// keeps the rail's lane, so no Feed text widens under the moving rail.
-    @State private var railSlideOutFinished = false
+    /// keeps the rail's lane, so no Feed text widens under the moving rail. Starts true so a rail that
+    /// is already closed at launch reserves nothing; the rail task resets it whenever the rail opens.
+    @State private var railSlideOutFinished = true
 
     private func resolvedFeedOpenURLAction() -> OpenURLAction {
         if let existing = actionCache.openURLAction {
