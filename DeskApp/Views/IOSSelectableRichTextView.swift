@@ -163,9 +163,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         /// A tap on a link opens it in Desk; taps on anything else keep UIKit's default.
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             guard case .link(let url) = textItem.content else { return defaultAction }
-            return UIAction { [weak self] _ in
-                self?.open(url)
-            }
+            return linkPrimaryAction(for: url)
         }
 
         /// A long press on a link offers Open (in Desk) and Copy Link instead of the system menu,
@@ -174,6 +172,20 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             guard case .link(let url) = textItem.content else {
                 return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
+            return UITextItem.MenuConfiguration(preview: nil, menu: linkMenu(for: url))
+        }
+
+        /// The action a tap on `url` runs: Desk's link handler, never UIKit's default action.
+        /// Separate from the delegate method so the native-view harness can run it (UIKit offers
+        /// no public way to build a `UITextItem`).
+        func linkPrimaryAction(for url: URL) -> UIAction {
+            UIAction { [weak self] _ in
+                self?.open(url)
+            }
+        }
+
+        /// The long-press menu for `url`: Open (only for links Desk routes) and Copy Link.
+        func linkMenu(for url: URL) -> UIMenu {
             let copyLink = UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in
                 guard let self else { return }
                 DeskIOSClipboard.copy(url.absoluteString, isLocal: self.isLocal)
@@ -185,7 +197,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
                 }
                 actions.insert(open, at: 0)
             }
-            return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: actions))
+            return UIMenu(children: actions)
         }
 
         /// Opens only links Desk routes (previewable files, web, mail, phone); other schemes

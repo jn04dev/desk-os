@@ -1,0 +1,1 @@
+../../../../DeskMacApp/Views/MacSelectableRichTextView.swift
