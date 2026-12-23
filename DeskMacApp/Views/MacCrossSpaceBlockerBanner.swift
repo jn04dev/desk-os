@@ -16,7 +16,10 @@ struct MacCrossSpaceBlockerBanner: View {
     @State private var isSnippetExpanded = false
     @State private var showCustomReply = false
     @State private var customReply = ""
-    @State private var isResponding = false
+    /// The prompt being answered. Its card is already hidden, so the next one may be showing meanwhile.
+    @State private var respondingPromptID: String?
+
+    private var isResponding: Bool { respondingPromptID != nil }
 
     /// Stored chrome fact (recomputed once per snapshot, assigned only on change), not a per-read
     /// `store.snapshot` scan: Space feed updates do not re-run this banner.
@@ -350,7 +353,7 @@ struct MacCrossSpaceBlockerBanner: View {
                 Button {
                     submitReply("allow_once", for: prompt)
                 } label: {
-                    Text(isResponding ? "Sending..." : "Allow Once")
+                    Text(respondingPromptID == prompt.id ? "Sending..." : "Allow Once")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 11)
@@ -481,23 +484,23 @@ struct MacCrossSpaceBlockerBanner: View {
 
     private func submitReply(_ text: String, for prompt: PermissionPrompt, clearCustomOnSuccess: Bool = false) {
         guard !isResponding else { return }
-        isResponding = true
+        respondingPromptID = prompt.id
         Task {
             let ok = await store.respondToPermission(prompt, responseText: text)
             if ok && clearCustomOnSuccess {
                 customReply = ""
                 showCustomReply = false
             }
-            isResponding = false
+            respondingPromptID = nil
         }
     }
 
     private func submitOption(_ option: PromptOption, for prompt: PermissionPrompt) {
         guard !isResponding else { return }
-        isResponding = true
+        respondingPromptID = prompt.id
         Task {
             _ = await store.respondToPermissionOption(prompt, option: option)
-            isResponding = false
+            respondingPromptID = nil
         }
     }
 }
