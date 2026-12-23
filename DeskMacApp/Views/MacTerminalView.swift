@@ -68,7 +68,7 @@ private final class MacTerminalLifecycleController {
     enum TerminalRenderJob: Sendable {
         case incremental(generation: UInt64, update: TerminalIncrementalUpdate)
         case restFullFrame(generation: UInt64, rawText: String)
-        case resize(generation: UInt64, cols: Int, rows: Int)
+        case resize(generation: UInt64)
         case resyncFull(generation: UInt64)
     }
 
@@ -126,9 +126,7 @@ private final class MacTerminalLifecycleController {
         if cols > 0 { currentCols = cols }
         if rows > 0 { currentRows = rows }
         guard colsChanged || rowsChanged else { return }
-        renderQueueContinuation?.yield(
-            .resize(generation: streamGeneration, cols: currentCols, rows: currentRows)
-        )
+        renderQueueContinuation?.yield(.resize(generation: streamGeneration))
     }
 
     private func startRenderWorker(generation expectedGen: UInt64) -> AsyncStream<TerminalRenderJob>.Continuation {
@@ -145,10 +143,17 @@ private final class MacTerminalLifecycleController {
                 // One interval per frame: normalise (processor actor) plus the SwiftTerm feed.
                 let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.terminalFeed)
                 defer { DeskSignpost.signposter.endInterval(DeskSignpost.terminalFeed, signpostState) }
+                // Rows can only be addressed with the size the terminal has right now, which it may not have
+                // reported yet. 0 rows (no terminal) makes every update a full redraw.
+                let size = self.coordinator?.terminalSize
+                if let size {
+                    self.currentCols = size.cols
+                    self.currentRows = size.rows
+                }
                 let cols = self.currentCols
-                let rows = self.currentRows
+                let rows = size?.rows ?? 0
 
-                let payload: MacTerminalRenderPayload?
+                let payload: TerminalScreenUpdate?
                 switch job {
                 case .incremental(let gen, let update):
                     guard gen == expectedGen else { continue }
@@ -178,13 +183,7 @@ private final class MacTerminalLifecycleController {
                         targetColumns: cols,
                         terminalRows: rows
                     )
-                case .resize(let gen, let newCols, let newRows):
-                    guard gen == expectedGen else { continue }
-                    payload = await processor.reprocessForResize(
-                        targetColumns: newCols,
-                        terminalRows: newRows
-                    )
-                case .resyncFull(let gen):
+                case .resize(let gen), .resyncFull(let gen):
                     guard gen == expectedGen else { continue }
                     payload = await processor.currentFullRedraw(
                         targetColumns: cols,
@@ -193,9 +192,9 @@ private final class MacTerminalLifecycleController {
                 }
 
                 guard !Task.isCancelled, self.streamGeneration == expectedGen, let payload else { continue }
-                if let coord = self.coordinator {
-                    coord.apply(payload: payload)
-                }
+                // Resized while the rows were worked out: the resize job that follows redraws everything.
+                if case .rowPatch = payload, self.coordinator?.terminalSize != size { continue }
+                self.coordinator?.apply(payload: payload)
             }
         }
         return cont
@@ -633,7 +632,11 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
             self.onSendBytes = onSendBytes
         }
 
-        func apply(payload: MacTerminalRenderPayload) {
+        var terminalSize: TerminalDimensions? {
+            terminalView?.terminalInputStateSnapshot()?.dimensions
+        }
+
+        func apply(payload: TerminalScreenUpdate) {
             guard let tv = terminalView else { return }
             isFeedingSnapshot = true
             defer { isFeedingSnapshot = false }
