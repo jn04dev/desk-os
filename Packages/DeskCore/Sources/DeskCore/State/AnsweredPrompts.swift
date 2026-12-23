@@ -1,5 +1,27 @@
 import Foundation
 
+/// What tells one permission prompt from every other. Older servers reuse one id for every prompt in a
+/// pane, so the text has to match as well. `detectedAt` is no part of it: the server moves it whenever
+/// anything about the pane changes while the same prompt is still waiting.
+struct PromptKey: Hashable, Sendable {
+    let id: String
+    let paneId: String
+    let promptText: String
+}
+
+extension PermissionPrompt {
+    var promptKey: PromptKey { PromptKey(id: id, paneId: paneId, promptText: promptText) }
+}
+
+/// One answer on its way to the server. Its outcome counts only while the pairing and the private access it
+/// was given under still stand, and never for a later answer to the same prompt.
+struct AnswerAttempt: Equatable, Sendable {
+    let key: PromptKey
+    let number: UInt64
+    let pairingGeneration: UInt64
+    let localAccessEpoch: UInt64
+}
+
 /// Permission prompts answered on this device whose cards are hidden before a snapshot confirms it.
 /// `snapshot` itself keeps the prompt: only what the cards, counts and banners show is filtered.
 struct AnsweredPrompts: Equatable, Sendable {
@@ -7,28 +29,33 @@ struct AnsweredPrompts: Equatable, Sendable {
     /// the second half of a double tap, not a choice.
     static let doubleTapInterval: Duration = .milliseconds(500)
 
-    private var prompts: [PermissionPrompt] = []
+    /// The attempt that hides each prompt.
+    private var attempts: [PromptKey: AnswerAttempt] = [:]
 
-    var isEmpty: Bool { prompts.isEmpty }
+    var isEmpty: Bool { attempts.isEmpty }
+    var count: Int { attempts.count }
 
-    /// Older servers reuse one id for every prompt in a pane, so the text has to match as well.
     func contains(_ prompt: PermissionPrompt) -> Bool {
-        prompts.contains { $0.id == prompt.id && $0.promptText == prompt.promptText }
+        !isEmpty && attempts[prompt.promptKey] != nil
     }
 
-    mutating func insert(_ prompt: PermissionPrompt) {
-        prompts.append(prompt)
+    func isHidden(by attempt: AnswerAttempt) -> Bool {
+        attempts[attempt.key] == attempt
     }
 
-    mutating func remove(_ prompt: PermissionPrompt) {
-        prompts.removeAll { $0.id == prompt.id && $0.promptText == prompt.promptText }
+    /// Returns whether the prompt was still shown.
+    mutating func hide(_ attempt: AnswerAttempt) -> Bool {
+        attempts.updateValue(attempt, forKey: attempt.key) == nil
+    }
+
+    mutating func remove(_ key: PromptKey) {
+        attempts[key] = nil
     }
 
     /// The hidden prompts that `permissions` no longer lists.
-    func gone(from permissions: [PermissionPrompt]) -> [PermissionPrompt] {
-        prompts.filter { hidden in
-            !permissions.contains { $0.id == hidden.id && $0.promptText == hidden.promptText }
-        }
+    func gone(from permissions: [PermissionPrompt]) -> [PromptKey] {
+        let listed = Set(permissions.map(\.promptKey))
+        return attempts.keys.filter { !listed.contains($0) }
     }
 
     /// `snapshot` as the cards should see it.

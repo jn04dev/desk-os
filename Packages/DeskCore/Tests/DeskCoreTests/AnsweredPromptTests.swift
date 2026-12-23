@@ -52,7 +52,7 @@ struct AnsweredPromptTests {
         }
     }
 
-    private nonisolated static func makePrompt(_ number: Int, text: String = "Allow Bash: npm test?") -> PermissionPrompt {
+    private nonisolated static func makePrompt(_ number: Int, text: String = "Allow Bash: npm test?", local: Bool = false) -> PermissionPrompt {
         PermissionPrompt(
             id: "perm-w\(number):p1",
             spaceKey: "space-\(number)",
@@ -62,7 +62,7 @@ struct AnsweredPromptTests {
             promptText: text,
             kind: .approval,
             detectedAt: 1_795_900_000_000,
-            local: false,
+            local: local,
             options: [PromptOption(key: "1", label: "Allow once", selected: true)]
         )
     }
@@ -80,7 +80,8 @@ struct AnsweredPromptTests {
             permissions: permissions,
             rolloverCandidates: [],
             voice: .standby,
-            telemetry: .empty
+            telemetry: .empty,
+            security: SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false)
         )
     }
 
@@ -121,8 +122,8 @@ struct AnsweredPromptTests {
         return ids
     }
 
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0 ..< 400 where !condition() {
+    private func waitUntil(attempts: Int = 400, _ condition: () -> Bool) async {
+        for _ in 0 ..< attempts where !condition() {
             try? await Task.sleep(for: .milliseconds(5))
         }
     }
@@ -239,6 +240,115 @@ struct AnsweredPromptTests {
         #expect(shown(store).isEmpty)
         transport.release(Self.delivered)
         #expect(await answer.value)
+        await store.snapshotStream.stop()
+    }
+
+    // MARK: Locks, unpairing and reused ids
+
+    @Test("A lock or an unpair forgets every answered prompt, and answers sent before it change nothing after", arguments: ["lock", "unpair"])
+    func lockAndUnpairForgetAnswers(path: String) async throws {
+        let open = Self.makePrompt(1)
+        let secret = Self.makePrompt(2, text: "Allow Bash: cat notes.txt?", local: true)
+        let (store, transport) = try await makeStore(showing: [open, secret])
+        let typed = await tap(transport) { await store.respondToPermission(open, responseText: "use pnpm") }
+        let tapped = await tap(transport) { await store.respondToPermission(secret, responseText: "allow_once") }
+        #expect(shown(store) == [open.id])
+        #expect(store.answeredPromptsState == (hidden: 1, timers: 1, hasRecentTap: true))
+
+        if path == "lock" {
+            await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
+        } else {
+            await store.unpair()
+        }
+        #expect(store.answeredPromptsState == (hidden: 0, timers: 0, hasRecentTap: false))
+        if path == "unpair" { store.setPairedForTesting(true) }
+        store.handleSnapshotEvent(.snapshot(Self.makeSnapshot([open, secret])))
+        #expect(shown(store) == [open.id, secret.id])
+
+        // The typed reply would hide its card now, the tap would bring its card back.
+        transport.release(Self.delivered)
+        transport.release(nil)
+        _ = await typed.value
+        #expect(await tapped.value == false)
+        #expect(shown(store) == [open.id, secret.id])
+        #expect(store.answeredPromptsState == (hidden: 0, timers: 0, hasRecentTap: false))
+        await store.snapshotStream.stop()
+    }
+
+    @Test("With a reused id, the outcome of the first answer never touches the second one", arguments: [nil, delivered])
+    func reusedIdKeepsAnswersApart(firstReply: String?) async throws {
+        let first = Self.makePrompt(1)
+        let second = Self.makePrompt(1, text: "Allow Bash: npm publish?")
+        let (store, transport) = try await makeStore(showing: [first], hideInterval: 2)
+        let firstAnswer = await tap(transport) { await store.respondToPermission(first, responseText: "allow_once") }
+        try transport.setSnapshot([second])
+        await store.refreshNow()
+        try await Task.sleep(for: AnsweredPrompts.doubleTapInterval)
+
+        let secondAnswer = await tap(transport) { await store.respondToPermission(second, responseText: "allow_once") }
+        #expect(shown(store).isEmpty)
+        transport.release(firstReply)
+        #expect(await firstAnswer.value == (firstReply != nil))
+        #expect(shown(store).isEmpty)
+        #expect(store.answeredPromptsState == (hidden: 1, timers: 1, hasRecentTap: true))
+
+        // The second card's own timer still runs.
+        await waitUntil(attempts: 1000) { !store.visiblePermissions.isEmpty }
+        #expect(store.visiblePermissions == [second])
+        transport.release(Self.delivered)
+        #expect(await secondAnswer.value)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("A failure that comes in late does not bring back a card that was answered again")
+    func lateFailureOfAnEarlierAnswer() async throws {
+        let prompt = Self.makePrompt(1)
+        let (store, transport) = try await makeStore(showing: [prompt])
+        let first = await tap(transport) { await store.respondToPermission(prompt, responseText: "allow_once") }
+        let second = await tap(transport) { await store.respondToPermission(prompt, responseText: "allow_once") }
+        transport.release(nil)
+        #expect(await first.value == false)
+        #expect(shown(store).isEmpty)
+        transport.release(Self.delivered)
+        #expect(await second.value)
+        #expect(shown(store).isEmpty)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("The second half of a double tap never answers a new prompt that took over the id")
+    func doubleTapWithReusedId() async throws {
+        let first = Self.makePrompt(1)
+        let second = Self.makePrompt(1, text: "Allow Bash: npm publish?")
+        let (store, transport) = try await makeStore(showing: [first])
+        let answer = await tap(transport) { await store.respondToPermission(first, responseText: "allow_once") }
+        transport.stopHolding()
+        store.handleSnapshotEvent(.snapshot(Self.makeSnapshot([second])))
+        #expect(await store.respondToPermission(second, responseText: "allow_once") == false)
+        #expect(await store.respondToPermissionOption(second, option: second.resolvedOptions[0]) == false)
+        #expect(transport.requests == [first.id])
+        #expect(store.visiblePermissions == [second])
+
+        try await Task.sleep(for: AnsweredPrompts.doubleTapInterval)
+        #expect(await store.respondToPermission(second, responseText: "allow_once"))
+        #expect(transport.requests == [first.id, second.id])
+        transport.release(Self.delivered)
+        #expect(await answer.value)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("The reply does not extend the time a tapped card stays hidden")
+    func replyKeepsTheDeadline() async throws {
+        let prompt = Self.makePrompt(1)
+        let (store, transport) = try await makeStore(showing: [prompt], hideInterval: 2)
+        let tappedAt = ContinuousClock.now
+        let answer = await tap(transport) { await store.respondToPermission(prompt, responseText: "allow_once") }
+        try await Task.sleep(for: .milliseconds(1500))
+        transport.release(Self.delivered)
+        #expect(await answer.value)
+        #expect(shown(store).isEmpty)
+        await waitUntil(attempts: 1000) { !store.visiblePermissions.isEmpty }
+        #expect(shown(store) == [prompt.id])
+        #expect(tappedAt.duration(to: .now) < .milliseconds(3200))
         await store.snapshotStream.stop()
     }
 }

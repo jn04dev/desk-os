@@ -164,6 +164,10 @@ public final class DeskStore {
         localUnlockExpiresAt = expiresAt
         localUnlockGeneration &+= 1
     }
+    /// Read by tests.
+    var answeredPromptsState: (hidden: Int, timers: Int, hasRecentTap: Bool) {
+        (answeredPrompts.count, answeredPromptExpiryTasks.count, lastAnswerTap != nil)
+    }
     /// Test hook: flips the paired state (and so `canAccessLocalSpaces`) without the keychain or a
     /// server claim, so privacy-dependent chrome facts can be exercised. Never called by the apps.
     func setPairedForTesting(_ paired: Bool) {
@@ -317,8 +321,9 @@ public final class DeskStore {
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
     @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var answeredPromptExpiryTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var lastAnswerTap: (promptId: String, at: ContinuousClock.Instant)?
+    @ObservationIgnored private var answeredPromptExpiryTasks: [PromptKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastAnswerTap: (key: PromptKey, at: ContinuousClock.Instant)?
+    @ObservationIgnored private var answerAttemptCount: UInt64 = 0
 
     private struct WeakPrivateContentHolder {
         weak var holder: (any PrivateContentHolder)?
@@ -944,6 +949,7 @@ public final class DeskStore {
         hasBiometricHardwareKey = false
         protocolVersionWarning = nil
         pairedDevice = nil
+        clearAnsweredPrompts()
         protocolSnapshot = .empty
         snapshot = .empty
         spaceKeys = []
@@ -1436,6 +1442,7 @@ public final class DeskStore {
     private func scrubPrivateLocalStateInMemory(preRedactionSpaces: [Space]) {
         let privateSpaceKeys = Set(preRedactionSpaces.filter(\.isPrivateLocal).map(\.spaceKey))
         scrubLocalOptimisticSends()
+        clearAnsweredPrompts()
         composerDrafts.clearDrafts(for: privateSpaceKeys)
         viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
         viewedRevision &+= 1
@@ -2369,7 +2376,7 @@ public final class DeskStore {
             showToast("Unlock private local Spaces first.", isError: true)
             return false
         }
-        guard hideOnTap(prompt) else { return false }
+        guard let attempt = beginAnswer(to: prompt, hidesNow: true) else { return false }
         let unlockGen = localUnlockGeneration
         isBusyAction = true
         defer { isBusyAction = false }
@@ -2379,16 +2386,16 @@ public final class DeskStore {
                 paneId: prompt.paneId,
                 option: option
             )
-            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            let stillAuthorizedForLocal = attempt.pairingGeneration == pairingGeneration
+                && (!isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces))
             if res.delivered && res.stillBlocked != true {
-                hideAnsweredPrompt(prompt)
                 if stillAuthorizedForLocal {
                     showToast("Selected \(option.key) (\(option.label)) in \(prompt.spaceLabel)")
                 }
                 await refreshIfWebSocketDisconnected()
                 return true
             }
-            showAnsweredPrompt(prompt)
+            showAnsweredPrompt(attempt)
             if stillAuthorizedForLocal {
                 let fallback = res.stillBlocked == true
                     ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
@@ -2401,8 +2408,10 @@ public final class DeskStore {
             }
             return false
         } catch {
-            showAnsweredPrompt(prompt)
-            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+            showAnsweredPrompt(attempt)
+            if attempt.pairingGeneration == pairingGeneration,
+               !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            {
                 showToast(error.localizedDescription, isError: true)
             }
             return false
@@ -2448,7 +2457,7 @@ public final class DeskStore {
         }
         // A typed reply keeps its card until it is sent, so a failure cannot lose the text.
         let isTypedReply = !["allow_once", "allow_always", "deny"].contains(responseText ?? "") && keys == nil
-        guard isTypedReply || hideOnTap(prompt) else { return false }
+        guard let attempt = beginAnswer(to: prompt, hidesNow: !isTypedReply) else { return false }
         let unlockGen = localUnlockGeneration
         isBusyAction = true
         defer { isBusyAction = false }
@@ -2459,9 +2468,12 @@ public final class DeskStore {
                 responseText: responseText,
                 keys: keys
             )
-            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            let stillAuthorizedForLocal = attempt.pairingGeneration == pairingGeneration
+                && (!isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces))
             if res.delivered && res.stillBlocked != true {
-                hideAnsweredPrompt(prompt)
+                // A tap has hidden the card already, and its deadline stays: a prompt that is still reported
+                // by then was not answered.
+                if isTypedReply { hideAnsweredPrompt(attempt) }
                 if stillAuthorizedForLocal {
                     let message: String
                     switch responseText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -2479,7 +2491,7 @@ public final class DeskStore {
                 await refreshIfWebSocketDisconnected()
                 return true
             }
-            showAnsweredPrompt(prompt)
+            showAnsweredPrompt(attempt)
             if stillAuthorizedForLocal {
                 let fallback = res.stillBlocked == true
                     ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
@@ -2492,8 +2504,10 @@ public final class DeskStore {
             }
             return false
         } catch {
-            showAnsweredPrompt(prompt)
-            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+            showAnsweredPrompt(attempt)
+            if attempt.pairingGeneration == pairingGeneration,
+               !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            {
                 showToast(error.localizedDescription, isError: true)
             }
             return false
@@ -3301,45 +3315,72 @@ public final class DeskStore {
 
     // MARK: - Answered Prompt Cards
 
-    /// Hides `prompt` everywhere as its answer is sent. Returns `false` for a tap that must be ignored.
-    private func hideOnTap(_ prompt: PermissionPrompt) -> Bool {
-        let now = ContinuousClock.now
-        if let last = lastAnswerTap, last.promptId != prompt.id, now - last.at < AnsweredPrompts.doubleTapInterval {
-            return false
+    /// Call as an answer is about to be sent. With `hidesNow` (a tap) the card goes away everywhere at once.
+    /// Returns nil for a tap that must be ignored.
+    private func beginAnswer(to prompt: PermissionPrompt, hidesNow: Bool) -> AnswerAttempt? {
+        let key = prompt.promptKey
+        if hidesNow {
+            let now = ContinuousClock.now
+            if let last = lastAnswerTap, last.key != key, now - last.at < AnsweredPrompts.doubleTapInterval {
+                return nil
+            }
+            lastAnswerTap = (key, now)
         }
-        lastAnswerTap = (prompt.id, now)
-        hideAnsweredPrompt(prompt)
-        return true
+        answerAttemptCount &+= 1
+        let attempt = AnswerAttempt(
+            key: key,
+            number: answerAttemptCount,
+            pairingGeneration: pairingGeneration,
+            localAccessEpoch: localAccessEpoch
+        )
+        if hidesNow { hideAnsweredPrompt(attempt) }
+        return attempt
     }
 
-    private func hideAnsweredPrompt(_ prompt: PermissionPrompt) {
-        guard snapshot.permissions.contains(where: { $0.id == prompt.id }) else { return }
-        answeredPromptExpiryTasks.removeValue(forKey: prompt.id)?.cancel()
+    /// Hides the prompt of `attempt` for `answeredPromptHideInterval`, unless Desk was unpaired or private
+    /// Spaces were locked since the attempt began.
+    private func hideAnsweredPrompt(_ attempt: AnswerAttempt) {
+        guard attempt.pairingGeneration == pairingGeneration, attempt.localAccessEpoch == localAccessEpoch,
+              snapshot.permissions.contains(where: { $0.promptKey == attempt.key })
+        else { return }
+        answeredPromptExpiryTasks[attempt.key]?.cancel()
         let interval = answeredPromptHideInterval
-        answeredPromptExpiryTasks[prompt.id] = Task { [weak self] in
+        answeredPromptExpiryTasks[attempt.key] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(interval))
             guard !Task.isCancelled else { return }
-            self?.showAnsweredPrompt(prompt)
+            self?.showAnsweredPrompt(attempt)
         }
-        guard !answeredPrompts.contains(prompt) else { return }
-        answeredPrompts.insert(prompt)
+        if answeredPrompts.hide(attempt) {
+            refreshChrome(changedSpaceKeys: [])
+        }
+    }
+
+    /// Brings the card back, if it is still `attempt` that hides it.
+    private func showAnsweredPrompt(_ attempt: AnswerAttempt) {
+        guard answeredPrompts.isHidden(by: attempt) else { return }
+        forgetAnsweredPrompt(attempt.key)
         refreshChrome(changedSpaceKeys: [])
     }
 
-    private func showAnsweredPrompt(_ prompt: PermissionPrompt) {
-        answeredPromptExpiryTasks.removeValue(forKey: prompt.id)?.cancel()
-        guard answeredPrompts.contains(prompt) else { return }
-        answeredPrompts.remove(prompt)
-        refreshChrome(changedSpaceKeys: [])
+    private func forgetAnsweredPrompt(_ key: PromptKey) {
+        answeredPromptExpiryTasks.removeValue(forKey: key)?.cancel()
+        answeredPrompts.remove(key)
     }
 
     /// Forgets answered prompts the server no longer reports.
     private func reconcileAnsweredPrompts(against snap: DeskSnapshot) {
         guard !answeredPrompts.isEmpty else { return }
-        for prompt in answeredPrompts.gone(from: snap.permissions) {
-            answeredPromptExpiryTasks.removeValue(forKey: prompt.id)?.cancel()
-            answeredPrompts.remove(prompt)
+        for key in answeredPrompts.gone(from: snap.permissions) {
+            forgetAnsweredPrompt(key)
         }
+    }
+
+    /// For a lock and for unpairing: hidden prompts hold private text. The caller refreshes `chrome`.
+    private func clearAnsweredPrompts() {
+        for task in answeredPromptExpiryTasks.values { task.cancel() }
+        answeredPromptExpiryTasks.removeAll()
+        answeredPrompts = AnsweredPrompts()
+        lastAnswerTap = nil
     }
 
     // MARK: - Optimistic Feed Send Tracking
