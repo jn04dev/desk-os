@@ -4,7 +4,7 @@ import Observation
 /// What a feed row draws for its Markdown at one moment.
 public struct StreamingMarkdownFrame: Equatable, Sendable {
     public let blocks: [MarkdownBlock]
-    /// `nil` for a settled row (nothing ever animates).
+    /// `nil` when nothing animates.
     public let reveal: MarkdownStreamRevealState?
 
     public init(blocks: [MarkdownBlock], reveal: MarkdownStreamRevealState?) {
@@ -13,17 +13,13 @@ public struct StreamingMarkdownFrame: Equatable, Sendable {
     }
 }
 
-/// Per-row Markdown source for the feed (JND-113, audit B-01, B-02, D-04, A-08).
+/// Markdown source of the **live** feed row, the reply an agent is streaming (JND-113, audit B-01,
+/// B-02, D-04, A-08). Settled rows draw a native text view from `FeedFinishedTextStore` instead.
 ///
-/// - A **settled** row (`settledBlocks(for:)`) uses the shared `MarkdownBlockCache` synchronously,
-///   exactly as before, so its first appearance has its full height at once.
-/// - The **live** row (the reply an agent is streaming) never touches the shared cache while it
-///   streams. Its first appearance parses synchronously (no blank flash); after that each new text
-///   (`submit(_:)`) is parsed incrementally by a `StreamingMarkdownDocument` off the main actor,
-///   latest wins: while a parse runs, only the newest pending text is kept. Results are published on
-///   the main actor together with the reveal state for the ~150 ms chunk reveal.
-/// - When the row settles, its final blocks go into the shared cache, so the cache only ever holds
-///   final texts.
+/// The row's first appearance parses synchronously (no blank flash); after that each new text
+/// (`submit(_:)`) is parsed incrementally by a `StreamingMarkdownDocument` off the main actor, latest
+/// wins: while a parse runs, only the newest pending text is kept. Results are published on the main
+/// actor together with the reveal state for the ~150 ms chunk reveal.
 ///
 /// Only `revision` is observable, and only the live path reads it, so a settled row never
 /// subscribes to anything here.
@@ -37,37 +33,16 @@ public final class StreamingMarkdownRenderer {
     @ObservationIgnored private var isLive = false
     @ObservationIgnored private var reveal = MarkdownStreamRevealState(fullyRevealed: [])
     @ObservationIgnored private var parseTask: Task<Void, Never>?
-    /// The last parse task started, kept after `retire()` lets go of it so tests can await it.
+    /// The last parse task started, kept after `settle()` lets go of it so tests can await it.
     @ObservationIgnored private var lastStartedTask: Task<Void, Never>?
     /// The newest text this live row asked for (parsed, running or waiting).
     @ObservationIgnored private var latestRequestedText: String?
     @ObservationIgnored private var pendingText: String?
     @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private let cache: MarkdownBlockCache
     @ObservationIgnored private let now: @MainActor () -> TimeInterval
 
-    public init(
-        cache: MarkdownBlockCache = .shared,
-        now: @escaping @MainActor () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
-    ) {
-        self.cache = cache
+    public init(now: @escaping @MainActor () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }) {
         self.now = now
-    }
-
-    /// Blocks for a settled row. If this row was live and already parsed exactly `text`, those blocks
-    /// are reused and stored in the shared cache (the only time a streamed text enters it).
-    public func settledBlocks(for text: String) -> [MarkdownBlock] {
-        if isLive {
-            retire()
-            if document.text == text, !text.isEmpty {
-                let blocks = document.blocks
-                cache.insert(blocks, for: text)
-                document = StreamingMarkdownDocument()
-                return blocks
-            }
-            document = StreamingMarkdownDocument()
-        }
-        return cache.blocks(for: text)
     }
 
     /// Frame for the live row, called from the row's `body`. The first call parses `text`
@@ -128,7 +103,7 @@ public final class StreamingMarkdownRenderer {
     }
 
     private func publish(_ next: StreamingMarkdownDocument, kind: StreamingMarkdownDocument.UpdateKind, generation token: UInt64) {
-        // A stale result (the row settled, or settled and went live again) is dropped; `retire()`
+        // A stale result (the row settled, or settled and went live again) is dropped; `settle()`
         // already let go of its task.
         guard token == generation, isLive else { return }
         parseTask = nil
@@ -145,11 +120,14 @@ public final class StreamingMarkdownRenderer {
         }
     }
 
-    private func retire() {
+    /// The row settled: lets go of its parsed text and drops any result still on its way.
+    public func settle() {
+        guard isLive else { return }
         isLive = false
         generation &+= 1
         pendingText = nil
         parseTask = nil
         latestRequestedText = nil
+        document = StreamingMarkdownDocument()
     }
 }

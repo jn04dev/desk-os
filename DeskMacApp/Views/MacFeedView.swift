@@ -2550,11 +2550,10 @@ enum MacInlineMarkdownCache {
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with SF Mono code cards and 1-click Copy on macOS.
 ///
-/// A settled row reads its blocks from the shared `MarkdownBlockCache` synchronously. The live row
-/// (`isStreaming`: the reply an agent is streaming) gets them from a `StreamingMarkdownRenderer`,
-/// which parses only the open tail, off the main actor, and never caches intermediate texts. Each
-/// block is its own `Equatable` view, so blocks that did not change are not rebuilt, and only the
-/// open tail's last blocks reveal new text over ~150 ms (JND-113).
+/// A settled row is one native text view (`MacSelectableRichTextView`). The live row (`isStreaming`: the
+/// reply an agent is streaming) gets its blocks from a `StreamingMarkdownRenderer`, which parses only
+/// the open tail, off the main actor. Each block is its own `Equatable` view, so blocks that did not
+/// change are not rebuilt, and only the open tail's last blocks reveal new text over ~150 ms (JND-113).
 struct MacRichMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
@@ -2565,18 +2564,18 @@ struct MacRichMarkdownView: View {
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacRichMarkdownView")
         if !isStreaming {
+            let _ = renderer.settle()
             MacSelectableRichTextView(
                 text: text,
                 isLocal: isLocal,
                 fontSize: 13.5,
                 foregroundColor: NSColor(palette.inkPrimary),
+                isDark: palette.isDark,
                 linkColor: NSColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-        let frame = isStreaming
-            ? renderer.liveFrame(for: text)
-            : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
+        let frame = renderer.liveFrame(for: text)
         // New live text reaches the renderer through `liveFrame(for:)` itself, so nothing here
         // depends on which branch below is showing.
         if frame.blocks.isEmpty {

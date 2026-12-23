@@ -13,19 +13,22 @@ import SwiftUI
 /// - Sizing measures on a private layout copy at the width SwiftUI proposes and never touches the
 ///   visible layout; the visible text is laid out at the frame width SwiftUI sets and clipped to
 ///   it, so a Feed column that widens or narrows (Agenda rail closed or opened) reflows cleanly.
+///
+/// The styled text and its measured sizes come from `FeedFinishedTextStore`, which outlives the view,
+/// so a row mounted again after a Space switch neither parses nor measures.
 struct MacSelectableRichTextView: NSViewRepresentable {
     let text: String
     let isLocal: Bool
     let fontSize: CGFloat
     let foregroundColor: NSColor
+    /// The palette `foregroundColor` comes from. Styled texts are shared per palette, not per colour.
+    let isDark: Bool
     var linkColor: NSColor = .linkColor
     var onCopied: (() -> Void)? = nil
 
-    /// Every input the attributed string depends on; the text is rebuilt only when one changes.
-    struct ContentKey: Equatable {
-        let text: String
-        let fontSize: CGFloat
-        let foregroundColor: NSColor
+    /// Every input the attributed string depends on; the text is replaced only when one changes.
+    private var contentKey: FeedTextKey {
+        FeedTextKey(text: text, fontSize: Double(fontSize), isDark: isDark)
     }
 
     @MainActor
@@ -34,10 +37,10 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         var onCopied: (() -> Void)?
         var openURL: OpenURLAction?
         var appliedLinkColor: NSColor?
-        private var contentKey: ContentKey?
-        private var contentVersion = 0
-        private let measurer = MeasuringTextLayout()
-        private var sizeCache = FeedTextHeightCache()
+        private var contentKey: FeedTextKey?
+        private var finished: FeedFinishedText?
+        /// Made when a width has to be measured; a row whose size is already known never lays out twice.
+        private(set) var measurer: MeasuringTextLayout?
 
         init(isLocal: Bool) {
             self.isLocal = isLocal
@@ -50,18 +53,21 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         }
 
         /// The new attributed string when `key` differs from the one shown, else nil.
-        func content(for key: ContentKey, build: () -> NSAttributedString) -> NSAttributedString? {
+        func content(for key: FeedTextKey, build: () -> NSAttributedString) -> NSAttributedString? {
             guard key != contentKey else { return nil }
             contentKey = key
-            contentVersion &+= 1
-            let attributed = build()
-            measurer.setText(attributed)
-            return attributed
+            measurer = nil
+            let finished = FeedFinishedTextStore.shared.text(for: key, build: build)
+            self.finished = finished
+            return finished.attributed
         }
 
         func size(atLayoutWidth width: Double?) -> FeedTextSize {
-            sizeCache.size(contentVersion: contentVersion, width: width) { width in
-                measurer.measure(width: width)
+            guard let finished else { return FeedTextSize(width: 0, height: 0) }
+            return finished.size(width: width) { width in
+                let measurer = self.measurer ?? MeasuringTextLayout(finished.attributed)
+                self.measurer = measurer
+                return measurer.measure(width: width)
             }
         }
 
@@ -109,8 +115,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             coordinator?.copy(selected)
         }
         // Text is in place (and measurable) before SwiftUI first asks for a size.
-        let key = ContentKey(text: text, fontSize: fontSize, foregroundColor: foregroundColor)
-        if let attributed = context.coordinator.content(for: key, build: makeAttributedString) {
+        if let attributed = context.coordinator.content(for: contentKey, build: makeAttributedString) {
             view.textStorage?.setAttributedString(attributed)
         }
         return view
@@ -125,8 +130,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             coordinator.appliedLinkColor = linkColor
             nsView.linkTextAttributes = Self.linkAttributes(color: linkColor)
         }
-        let key = ContentKey(text: text, fontSize: fontSize, foregroundColor: foregroundColor)
-        if let attributed = coordinator.content(for: key, build: makeAttributedString) {
+        if let attributed = coordinator.content(for: contentKey, build: makeAttributedString) {
             nsView.setSelectedRange(NSRange(location: 0, length: 0))
             nsView.textStorage?.setAttributedString(attributed)
             nsView.invalidateIntrinsicContentSize()
@@ -240,13 +244,10 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         private let layoutManager = NSLayoutManager()
         private let container = NSTextContainer(size: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
 
-        init() {
+        init(_ attributed: NSAttributedString) {
             container.lineFragmentPadding = 0
             layoutManager.addTextContainer(container)
             storage.addLayoutManager(layoutManager)
-        }
-
-        func setText(_ attributed: NSAttributedString) {
             storage.setAttributedString(attributed)
         }
 

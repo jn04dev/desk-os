@@ -9,11 +9,16 @@ import UIKit
 /// bare-path preparation, as the pre-1.5.2 `Text` path did), and a tapped link goes to the SwiftUI
 /// `openURL` action in the environment, which routes it through `DeskStore.openFileLink` into Desk's
 /// document viewer. UIKit's own link handling cannot open `file://` URLs, so it never runs.
+///
+/// The styled text and its measured sizes come from `FeedFinishedTextStore`, which outlives the view,
+/// so a row mounted again after a Space switch neither parses nor measures.
 struct IOSSelectableRichTextView: UIViewRepresentable {
     let text: String
     let isLocal: Bool
     let fontSize: CGFloat
     let foregroundColor: UIColor
+    /// The palette `foregroundColor` comes from. Styled texts are shared per palette, not per colour.
+    let isDark: Bool
     var linkColor: UIColor = .link
 
     func makeUIView(context: Context) -> SelectableTextView {
@@ -40,10 +45,14 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
             ]
         }
-        let key = ContentKey(text: text, fontSize: fontSize, foregroundColor: foregroundColor)
-        if key != coordinator.contentKey {
-            coordinator.contentKey = key
-            let attributed = makeAttributedString()
+        // Every input the attributed string depends on; the text is replaced only when one changes.
+        let key = FeedTextKey(
+            text: text,
+            fontSize: Double(fontSize),
+            isDark: isDark,
+            isBoldText: context.environment.legibilityWeight == .bold
+        )
+        if let attributed = coordinator.content(for: key, build: makeAttributedString) {
             let selected = uiView.selectedRange
             uiView.attributedText = attributed
             uiView.selectedRange = NSRange(location: min(selected.location, attributed.length), length: 0)
@@ -52,20 +61,15 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         uiView.onCopied = coordinator.onCopied
     }
 
-    /// Every input the attributed string depends on; the text is rebuilt only when one changes.
-    struct ContentKey: Equatable {
-        let text: String
-        let fontSize: CGFloat
-        let foregroundColor: UIColor
-    }
-
     func makeCoordinator() -> Coordinator {
         Coordinator(isLocal: isLocal)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: SelectableTextView, context: Context) -> CGSize? {
         let width = max(1, proposal.width ?? uiView.bounds.width)
-        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let fitting = context.coordinator.size(atWidth: width) {
+            uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        }
         return CGSize(width: proposal.width ?? fitting.width, height: ceil(fitting.height))
     }
 
@@ -149,9 +153,29 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         var isLocal: Bool
         var openURL: OpenURLAction?
         var appliedLinkColor: UIColor?
-        var contentKey: ContentKey?
+        private var contentKey: FeedTextKey?
+        private var finished: FeedFinishedText?
 
         init(isLocal: Bool) { self.isLocal = isLocal }
+
+        /// The new attributed string when `key` differs from the one shown, else nil.
+        func content(for key: FeedTextKey, build: () -> NSAttributedString) -> NSAttributedString? {
+            guard key != contentKey else { return nil }
+            contentKey = key
+            let finished = FeedFinishedTextStore.shared.text(for: key, build: build)
+            self.finished = finished
+            return finished.attributed
+        }
+
+        /// The size of the shown text at `width`, calling `measure` only for a width not known yet.
+        func size(atWidth width: CGFloat, measure: () -> CGSize) -> CGSize {
+            guard let finished else { return measure() }
+            let size = finished.size(width: Double(width)) { _ in
+                let measured = measure()
+                return FeedTextSize(width: Double(measured.width), height: Double(measured.height))
+            }
+            return CGSize(width: size.width, height: size.height)
+        }
 
         var onCopied: (String) -> Void {
             { selected in

@@ -185,11 +185,11 @@ public enum FeedSelectableTextSizing {
 /// Measured sizes of one Feed message by layout width.
 ///
 /// Keyed by the exact width: a width SwiftUI has not asked about before (the Feed column widening
-/// when the Agenda rail closes, or narrowing when it opens) always re-measures. New text clears the
-/// cache. A handful of widths is kept so switching back and forth does not lay the text out again.
+/// when the Agenda rail closes, or narrowing when it opens) always re-measures. It belongs to one
+/// fixed text (`FeedFinishedText`), so other text never sees these sizes. A handful of widths is kept
+/// so switching back and forth does not lay the text out again.
 public struct FeedTextHeightCache: Sendable {
     public let capacity: Int
-    private var contentVersion: Int?
     private var entries: [(width: Double?, size: FeedTextSize)] = []
 
     public init(capacity: Int = 4) {
@@ -198,17 +198,9 @@ public struct FeedTextHeightCache: Sendable {
 
     public var count: Int { entries.count }
 
-    /// The size of the text at `contentVersion` laid out at `width` (nil: unconstrained), calling
-    /// `measure` only when this text has not been measured at this width yet.
-    public mutating func size(
-        contentVersion: Int,
-        width: Double?,
-        measure: (Double?) -> FeedTextSize
-    ) -> FeedTextSize {
-        if self.contentVersion != contentVersion {
-            self.contentVersion = contentVersion
-            entries.removeAll(keepingCapacity: true)
-        }
+    /// The size of the text laid out at `width` (nil: unconstrained), calling `measure` only when it
+    /// has not been measured at this width yet.
+    public mutating func size(width: Double?, measure: (Double?) -> FeedTextSize) -> FeedTextSize {
         if let hit = entries.first(where: { $0.width == width }) {
             return hit.size
         }

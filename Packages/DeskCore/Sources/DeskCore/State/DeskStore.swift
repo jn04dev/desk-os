@@ -918,7 +918,7 @@ public final class DeskStore {
         feedSlicesBySpace.removeAll()
         staleSliceKeys.removeAll()
         backgroundMergeMemo.removeAll()
-        MarkdownBlockCache.shared.removeAll()
+        FeedFinishedTextStore.shared.removeAll()
         wakeAllStartupSnapshotWaiters()
         selectedSpaceKey = nil
         selectedPaneId = nil
@@ -1391,7 +1391,7 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
         }
-        MarkdownBlockCache.shared.removeAll()
+        FeedFinishedTextStore.shared.removeAll()
         DeskArtifactExporter.cleanupAll()
     }
 

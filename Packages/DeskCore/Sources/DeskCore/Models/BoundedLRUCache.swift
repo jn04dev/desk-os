@@ -22,8 +22,8 @@ public struct BoundedLRUCacheStats: Equatable, Sendable {
 ///
 /// Backed by an index-based doubly-linked arena protected by `OSAllocatedUnfairLock` so lookups,
 /// insertions, promotions, and evictions run in O(1) with zero ARC reference cycles.
-/// Suitable for caching parsed `[MarkdownBlock]` arrays in `DeskCore` and styled `AttributedString`
-/// runs in `DeskApp` / `DeskMacApp`.
+/// Suitable for caching finished Feed texts in `DeskCore` and styled `AttributedString` runs in
+/// `DeskApp` / `DeskMacApp`.
 public final class BoundedLRUCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
     private struct Slot {
         var key: Key
@@ -231,61 +231,5 @@ public final class BoundedLRUCache<Key: Hashable & Sendable, Value: Sendable>: S
                 evictions: $0.evictions
             )
         }
-    }
-}
-
-/// Thread-safe bounded LRU cache for parsed `[MarkdownBlock]` ASTs keyed by raw Markdown text.
-///
-/// Defaults to 512 entries and 4 MB total UTF-8 byte cost so active Space feeds (<= 150 items each)
-/// remain hot across re-renders without unbounded memory growth.
-public final class MarkdownBlockCache: Sendable {
-    public static let defaultMaxEntries: Int = 512
-    public static let defaultMaxTotalBytes: Int = 4 * 1024 * 1024
-
-    public static let shared = MarkdownBlockCache()
-
-    private let cache: BoundedLRUCache<String, [MarkdownBlock]>
-
-    public init(
-        maxEntries: Int = defaultMaxEntries,
-        maxTotalBytes: Int = defaultMaxTotalBytes
-    ) {
-        self.cache = BoundedLRUCache(maxEntries: maxEntries, maxTotalCost: maxTotalBytes)
-    }
-
-    public func blocks(for text: String) -> [MarkdownBlock] {
-        guard !text.isEmpty else { return [] }
-        let byteCost = max(1, text.utf8.count)
-        return cache.getOrInsert(text, cost: byteCost) {
-            MarkdownBlockParser.parse(text)
-        }
-    }
-
-    /// Cached blocks for `text`, without parsing or inserting on a miss.
-    public func cachedBlocks(for text: String) -> [MarkdownBlock]? {
-        guard !text.isEmpty else { return [] }
-        return cache.value(forKey: text)
-    }
-
-    /// Stores blocks already parsed elsewhere (a streamed reply's final text, parsed incrementally).
-    /// Only final texts belong here: a streaming row never inserts its intermediate texts.
-    public func insert(_ blocks: [MarkdownBlock], for text: String) {
-        guard !text.isEmpty else { return }
-        cache.insert(blocks, forKey: text, cost: max(1, text.utf8.count))
-    }
-
-    public func removeAll() {
-        cache.removeAll()
-    }
-
-    public var count: Int { cache.count }
-    public var totalBytes: Int { cache.totalCost }
-    public var stats: BoundedLRUCacheStats { cache.stats }
-}
-
-public extension MarkdownBlockParser {
-    /// Parses Markdown text via the shared bounded LRU `MarkdownBlockCache`.
-    static func parseCached(_ input: String) -> [MarkdownBlock] {
-        MarkdownBlockCache.shared.blocks(for: input)
     }
 }

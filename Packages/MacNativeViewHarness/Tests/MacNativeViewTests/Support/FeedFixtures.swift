@@ -113,7 +113,7 @@ struct FeedBubble: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MacSelectableRichTextView(text: text, isLocal: false, fontSize: 13.5, foregroundColor: .labelColor)
+            MacSelectableRichTextView(text: text, isLocal: false, fontSize: 13.5, foregroundColor: .labelColor, isDark: false)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
@@ -131,7 +131,7 @@ struct SingleMessageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            MacSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 13.5, foregroundColor: .labelColor)
+            MacSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 13.5, foregroundColor: .labelColor, isDark: false)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
