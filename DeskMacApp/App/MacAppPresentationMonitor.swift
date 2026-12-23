@@ -1,7 +1,8 @@
 import AppKit
 import DeskCore
 
-/// Reports whether any Desk window can be seen to `DeskStore.setAppPresentation(_:)` (JND-113 A-10).
+/// Reports whether any Desk window can be seen to `DeskStore.setAppPresentation(_:)` (JND-113 A-10), and
+/// tells the store when the Mac wakes from sleep.
 ///
 /// Hidden when the app is hidden (Cmd-H) or every Desk window is minimised, closed, fully occluded,
 /// on another desktop, or the display sleeps. The rule itself is `DeskAppPresentation.mac(...)` in
@@ -36,6 +37,19 @@ final class MacAppPresentationMonitor {
                 }
                 observers.append(token)
             }
+            // Workspace notifications have their own centre.
+            observers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.didWakeNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let store = self?.store else { return }
+                        Task { await store.wakeLiveSync() }
+                    }
+                }
+            )
         }
         // No sample here: called from the first window's `onAppear`, before AppKit has ordered it in,
         // it would read "no window seen". The store starts `.visible`, and the window's first

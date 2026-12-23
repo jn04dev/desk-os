@@ -314,30 +314,7 @@ struct MacWorkspaceView: View {
 
             MacRolloverBannerView(store: store)
 
-            if let err = store.connectionError, !store.isConnected {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.waiting)
-                    Text(err)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Retry") {
-                        Task { await store.refreshNow() }
-                    }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.accent)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(palette.waiting.opacity(0.10))
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(palette.hairline).frame(height: 1)
-                }
-            }
+            MacOfflineBanner(store: store)
 
             // Keep MacFeedView mounted across Feed <-> Terminal <-> Files and top-nav switches so
             // ScrollView scroll offset stays intact; when `isActive == false`, MacFeedView freezes its
@@ -385,6 +362,57 @@ private struct MacActiveVoiceBarHost: View {
     var body: some View {
         if store.voice.isOpen || store.voice.busyTakeoverPending || store.voice.pendingConfirm != nil {
             MacActiveVoiceBar(store: store)
+        }
+    }
+}
+
+/// "Connection lost" strip with Retry. Waits a moment before it shows: most drops reconnect at once, and a
+/// strip that flashes in and out would push the Feed below it down and up again.
+private struct MacOfflineBanner: View {
+    let store: DeskStore
+    @Environment(\.deskPalette) private var palette
+    @State private var isOverdue = false
+
+    private static let showDelay: Duration = .seconds(1.8)
+
+    private var isOffline: Bool {
+        store.connectionError != nil && !store.isConnected
+    }
+
+    var body: some View {
+        // A stack, not a Group: the task needs a view to hang on while there is nothing to show.
+        VStack(spacing: 0) {
+            if isOverdue, isOffline, let err = store.connectionError {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.waiting)
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Retry") {
+                        Task { await store.refreshNow() }
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(palette.waiting.opacity(0.10))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                }
+            }
+        }
+        .task(id: isOffline) {
+            isOverdue = false
+            guard isOffline else { return }
+            try? await Task.sleep(for: Self.showDelay)
+            guard !Task.isCancelled else { return }
+            isOverdue = true
         }
     }
 }

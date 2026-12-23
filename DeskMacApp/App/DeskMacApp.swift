@@ -31,6 +31,7 @@ struct DeskMacApp: App {
     private let presentationMonitor = MacAppPresentationMonitor()
     /// JND-120: Low Power Mode stops repeating decorations.
     private let powerStateMonitor = DeskPowerStateMonitor()
+    private let networkPathMonitor = DeskNetworkPathMonitor()
 
     init() {
         let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
@@ -72,6 +73,7 @@ struct DeskMacApp: App {
                 appDelegate.attach(store: store, updater: updater)
                 presentationMonitor.start(store: store)
                 powerStateMonitor.start(store: store)
+                networkPathMonitor.start(store: store)
             }
         }
         .windowStyle(.hiddenTitleBar)

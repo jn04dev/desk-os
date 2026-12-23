@@ -1071,9 +1071,20 @@ public final class DeskStore {
             applySnapshot(fresh, fromREST: true)
             connectionError = nil
             isConnected = true
+            if !isSnapshotStreamConnected {
+                // The server just answered, so live updates need not wait for their next retry either.
+                await snapshotStream.retryNow()
+            }
         } catch {
             connectionError = error.localizedDescription
         }
+    }
+
+    /// Call when the app comes to the foreground, the Mac wakes or the network returns, so that live
+    /// updates resume now rather than after the current retry wait.
+    public func wakeLiveSync() async {
+        guard isPaired else { return }
+        await snapshotStream.wake()
     }
 
     /// Issues an HTTP `GET /api/snapshot` refresh ONLY when `/api/ws` is not currently connected.
@@ -1720,6 +1731,9 @@ public final class DeskStore {
         lastHiddenApplyAt = nil
         if next == .visible {
             flushPendingHiddenSnapshot()
+            if isPaired, !isSnapshotStreamConnected {
+                Task { await snapshotStream.retryNow() }
+            }
         }
     }
 
