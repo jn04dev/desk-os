@@ -271,10 +271,10 @@ struct SnapshotDeltaAndLazyFeedTests {
 
         let api = DeskAPIClient(auth: auth, transport: transport)
         let snapReq = try await api.makeRequest(method: "GET", path: "/api/snapshot")
-        #expect(snapReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
+        #expect(snapReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1,feed-splice-v1")
 
         let wsReq = try await api.makeWebSocketRequest(path: "/api/ws")
-        #expect(wsReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
+        #expect(wsReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1,feed-splice-v1")
 
         let fetched = try await api.fetchSpaceFeed(spaceKey: "beta", limit: 150)
         #expect(fetched.ok)
@@ -284,7 +284,7 @@ struct SnapshotDeltaAndLazyFeedTests {
         #expect(!fetched.hasMore)
         let feedReq = try #require(transport.recordedRequests.first { $0.url?.path == "/api/spaces/beta/feed" })
         #expect(feedReq.url?.query?.contains("limit=150") == true)
-        #expect(feedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
+        #expect(feedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1,feed-splice-v1")
 
         // Locked private Space feed returns decoded locked:true cleanly on 403
         let locked = try await api.fetchSpaceFeed(spaceKey: "private-vault", limit: 150)
@@ -332,9 +332,9 @@ struct SnapshotDeltaAndLazyFeedTests {
         }
         let openedReq = try #require(wsFactory.lastRequest)
         let query = openedReq.url?.query ?? ""
-        #expect(query.contains("caps=snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1"))
+        #expect(query.contains("caps=snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1,feed-splice-v1"))
         #expect(query.contains("activeSpace=alpha"))
-        #expect(openedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1")
+        #expect(openedReq.value(forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader) == "snapshot-delta-v1,lazy-feeds-v1,feed-patch-tail-v1,feed-splice-v1")
 
         // 1. Server sends initial full snapshot with seq: 1
         let snap1 = Self.makeSnapshot(
@@ -415,6 +415,40 @@ struct SnapshotDeltaAndLazyFeedTests {
         #expect(box.all()[2].spaces[0].feed.count == 4)
 
         await stream.stop()
+    }
+
+    @Test("feed-splice-v1: rows leave, change and arrive mid-feed exactly as the server sent them")
+    func feedSplicesRebuildTheServerFeed() throws {
+        let feed = Self.makeFeedItems(spaceKey: "alpha", count: 6)
+        let base = Self.makeSnapshot(spaces: [Self.makeSpace(key: "alpha", number: 0, feed: feed)])
+        func item(_ id: String, _ text: String) -> String {
+            #"{"id":"\#(id)","paneId":"w-alpha:p1","role":"assistant","text":"\#(text)","at":"2026-12-10T12:01:00Z","local":false}"#
+        }
+        func apply(_ splices: String) throws -> [FeedItem] {
+            let json = #"{"type":"snapshot_delta","baseSeq":1,"seq":2,"generatedAt":2000,"updatedSpaces":[{"spaceKey":"alpha","feedSplices":[\#(splices)]}]}"#
+            guard case .snapshotDelta(let delta) = try JSONDecoder().decode(DeskPushMessage.self, from: Data(json.utf8)) else {
+                Issue.record("Expected snapshotDelta")
+                return []
+            }
+            let reencoded = try JSONDecoder().decode(SnapshotDelta.self, from: JSONEncoder().encode(delta))
+            #expect(reencoded == delta)
+            return base.applying(delta: delta).spaces[0].feed
+        }
+
+        // Row 2 is shed, row 4 changes, one row arrives after row 5 and one at the end.
+        let result = try apply([
+            #"{"index":1,"deleteCount":1,"items":[]}"#,
+            #"{"index":3,"deleteCount":1,"items":[\#(item("alpha-msg-4", "Edited"))]}"#,
+            #"{"index":5,"deleteCount":0,"items":[\#(item("late", "Late"))]}"#,
+            #"{"index":6,"deleteCount":0,"items":[\#(item("new", "New"))]}"#,
+        ].joined(separator: ","))
+        #expect(result.map(\.id) == ["alpha-msg-1", "alpha-msg-3", "alpha-msg-4", "alpha-msg-5", "late", "alpha-msg-6", "new"])
+        #expect(result[2].text == "Edited")
+        #expect(result[0] == feed[0] && result[5] == feed[5])
+
+        // A splice that does not fit must not crash the app.
+        #expect(try apply(#"{"index":4,"deleteCount":9223372036854775807,"items":[]}"#) == Array(feed.prefix(4)))
+        #expect(try apply(#"{"index":-3,"deleteCount":-1,"items":[]},{"index":99,"deleteCount":2,"items":[]}"#) == feed)
     }
 
     @Test("DeskStore sends WS select_space and hydrates lazy truncated Space feeds cleanly on selection")

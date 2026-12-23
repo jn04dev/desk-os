@@ -129,6 +129,7 @@ struct DeskV145PerformanceTests {
             DeskProtocolConstants.snapshotDeltaCapability,
             DeskProtocolConstants.lazyFeedsCapability,
             DeskProtocolConstants.feedPatchTailCapability,
+            DeskProtocolConstants.feedSpliceCapability,
         ])
 
         let baseItems = Self.makeFeedItems(spaceKey: "alpha", count: 150, startIndex: 1)

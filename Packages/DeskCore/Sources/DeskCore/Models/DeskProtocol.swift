@@ -23,11 +23,13 @@ public enum DeskProtocolConstants {
     public static let snapshotDeltaCapability = "snapshot-delta-v1"
     public static let lazyFeedsCapability = "lazy-feeds-v1"
     public static let feedPatchTailCapability = "feed-patch-tail-v1"
+    public static let feedSpliceCapability = "feed-splice-v1"
     public static let binaryPayloadsCapability = "binary-payloads-v1"
     public static let defaultCapabilities: [String] = [
         snapshotDeltaCapability,
         lazyFeedsCapability,
         feedPatchTailCapability,
+        feedSpliceCapability,
     ]
     public static let defaultCapabilitiesHeaderValue: String = defaultCapabilities.joined(separator: ",")
     public static let sampleRateHeader = "X-Desk-Sample-Rate"
@@ -1577,6 +1579,20 @@ public struct FeedPatchTail: Codable, Sendable, Equatable {
     }
 }
 
+/// Replaces `deleteCount` rows at `index` with `items`. Indexes refer to the feed before the delta;
+/// a list of splices is ascending and non-overlapping.
+public struct FeedSplice: Codable, Sendable, Equatable {
+    public let index: Int
+    public let deleteCount: Int
+    public let items: [FeedItem]
+
+    public init(index: Int, deleteCount: Int, items: [FeedItem]) {
+        self.index = index
+        self.deleteCount = deleteCount
+        self.items = items
+    }
+}
+
 public struct SpaceFeedDelta: Codable, Sendable, Equatable {
     public let spaceKey: String
     public let space: Space?
@@ -1611,6 +1627,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
     public let feedWindowCap: Int?
     public let feedReplace: [FeedItem]?
     public let feedPatchTail: FeedPatchTail?
+    public let feedSplices: [FeedSplice]?
 
     public init(
         spaceKey: String,
@@ -1645,7 +1662,8 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         feedAppend: [FeedItem]? = nil,
         feedWindowCap: Int? = nil,
         feedReplace: [FeedItem]? = nil,
-        feedPatchTail: FeedPatchTail? = nil
+        feedPatchTail: FeedPatchTail? = nil,
+        feedSplices: [FeedSplice]? = nil
     ) {
         self.spaceKey = spaceKey
         self.space = space
@@ -1680,6 +1698,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         self.feedWindowCap = feedWindowCap
         self.feedReplace = feedReplace
         self.feedPatchTail = feedPatchTail
+        self.feedSplices = feedSplices
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1689,7 +1708,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         case primaryPaneId, panes, artifacts, updatedAt
         case lastFinishedAt, blockedSince, lastLine, gitBranch, queuedPrompts
         case feedTotalCount, feedTruncated
-        case feedAppend, feedWindowCap, feedReplace, feedPatchTail
+        case feedAppend, feedWindowCap, feedReplace, feedPatchTail, feedSplices
     }
 
     public init(from decoder: Decoder) throws {
@@ -1727,6 +1746,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         self.feedWindowCap = try c.decodeIfPresent(Int.self, forKey: .feedWindowCap)
         self.feedReplace = try c.decodeIfPresent([FeedItem].self, forKey: .feedReplace)
         self.feedPatchTail = try c.decodeIfPresent(FeedPatchTail.self, forKey: .feedPatchTail)
+        self.feedSplices = try c.decodeIfPresent([FeedSplice].self, forKey: .feedSplices)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1764,6 +1784,7 @@ public struct SpaceFeedDelta: Codable, Sendable, Equatable {
         try c.encodeIfPresent(feedWindowCap, forKey: .feedWindowCap)
         try c.encodeIfPresent(feedReplace, forKey: .feedReplace)
         try c.encodeIfPresent(feedPatchTail, forKey: .feedPatchTail)
+        try c.encodeIfPresent(feedSplices, forKey: .feedSplices)
     }
 }
 
@@ -1908,6 +1929,15 @@ public extension DeskSnapshot {
             let nextFeed: [FeedItem]
             if let replaced = sd.feedReplace {
                 nextFeed = replaced
+            } else if let splices = sd.feedSplices {
+                var merged = cur.feed
+                // Back to front, so the indexes of the splices still to apply stay valid.
+                for splice in splices.reversed() {
+                    let start = min(max(0, splice.index), merged.count)
+                    let deleteCount = min(max(0, splice.deleteCount), merged.count - start)
+                    merged.replaceSubrange(start..<(start + deleteCount), with: splice.items)
+                }
+                nextFeed = merged
             } else if let tailPatch = sd.feedPatchTail {
                 let keepCount = max(0, cur.feed.count - max(0, tailPatch.dropCount))
                 var merged = Array(cur.feed.prefix(keepCount)) + tailPatch.items
