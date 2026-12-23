@@ -231,9 +231,7 @@ public enum FileLinkParser {
     /// 1. `[label](file:///path with spaces/doc.html)` clickable by encoding spaces in `file://` destinations.
     /// 2. Bare `/Users/...` file paths (outside existing markdown links and inline code spans) clickable as `file://` links.
     public static func prepareInlineMarkdown(_ content: String) -> String {
-        guard content.contains("file://") || content.contains("/Users/") else {
-            return content
-        }
+        guard mayContainLocalPath(content) else { return content }
         let encodedFileLinks = encodeSpacesInFileMarkdownLinks(content)
         return linkifyBareLocalPaths(encodedFileLinks)
     }
@@ -257,8 +255,32 @@ public enum FileLinkParser {
 
     // MARK: - Private Helpers
 
+    // Compiled once: a Feed prepares hundreds of pieces when it opens, and compiling a pattern costs
+    // more than running it.
+    private static let lineSuffixRegex = try? NSRegularExpression(pattern: #":(\d+)(?::(\d+))?$"#)
+    private static let fileMarkdownLinkRegex = try? NSRegularExpression(pattern: #"\]\((file://[^)\r\n]+)\)"#)
+    /// Inline code spans (`...`), markdown links (`[...](...)`) and URLs, which are never linkified.
+    private static let protectedRegex = try? NSRegularExpression(
+        pattern: #"`[^`\r\n]+`|\[[^\]\r\n]+\]\([^)\r\n]+\)|https?://[^\s)\]>]+|file://[^\s)\]>]+"#
+    )
+    private static let barePathRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_:/.-])(/Users/[A-Za-z0-9._~@+-]+(?:/[A-Za-z0-9._~@+-]+)+\.[A-Za-z0-9]{1,10}(?:#[A-Za-z0-9._-]+|:\d+(?::\d+)?)?)"#
+    )
+
+    /// Whether `text` holds the bytes of `/Users/` or `file://`. Most pieces hold neither, and
+    /// `String.contains` compares whole characters, which cost more than parsing the message did. It
+    /// can only pass more than `contains` would, and the helpers below still check with `contains`.
+    private static func mayContainLocalPath(_ text: String) -> Bool {
+        var text = text
+        return text.withUTF8 { bytes in
+            guard let base = bytes.baseAddress else { return false }
+            return memmem(base, bytes.count, "/Users/", 7) != nil
+                || memmem(base, bytes.count, "file://", 7) != nil
+        }
+    }
+
     private static func stripTrailingLineSuffix(from path: String) -> (path: String, lineTag: String)? {
-        guard let regex = try? NSRegularExpression(pattern: #":(\d+)(?::(\d+))?$"#),
+        guard let regex = lineSuffixRegex,
               let match = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
               let fullRange = Range(match.range, in: path),
               let lineRange = Range(match.range(at: 1), in: path)
@@ -273,9 +295,7 @@ public enum FileLinkParser {
 
     private static func encodeSpacesInFileMarkdownLinks(_ input: String) -> String {
         guard input.contains("](file://") else { return input }
-        guard let regex = try? NSRegularExpression(pattern: #"\]\((file://[^)\r\n]+)\)"#) else {
-            return input
-        }
+        guard let regex = fileMarkdownLinkRegex else { return input }
         let nsInput = input as NSString
         let matches = regex.matches(in: input, range: NSRange(location: 0, length: nsInput.length))
         guard !matches.isEmpty else { return input }
@@ -296,16 +316,8 @@ public enum FileLinkParser {
 
     private static func linkifyBareLocalPaths(_ input: String) -> String {
         guard input.contains("/Users/") else { return input }
-        // Split out inline code spans (`...`) and existing markdown links (`[...](...)`) so we never mutate them.
-        guard let protectedRegex = try? NSRegularExpression(
-            pattern: #"`[^`\r\n]+`|\[[^\]\r\n]+\]\([^)\r\n]+\)|https?://[^\s)\]>]+|file://[^\s)\]>]+"#
-        ),
-              let barePathRegex = try? NSRegularExpression(
-                pattern: #"(?<![A-Za-z0-9_:/.-])(/Users/[A-Za-z0-9._~@+-]+(?:/[A-Za-z0-9._~@+-]+)+\.[A-Za-z0-9]{1,10}(?:#[A-Za-z0-9._-]+|:\d+(?::\d+)?)?)"#
-              )
-        else {
-            return input
-        }
+        // Never touch paths inside code spans and existing links.
+        guard let protectedRegex, let barePathRegex else { return input }
 
         let nsInput = input as NSString
         let protectedRanges = protectedRegex.matches(in: input, range: NSRange(location: 0, length: nsInput.length)).map(\.range)

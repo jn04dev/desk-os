@@ -47,8 +47,7 @@ struct RootView: View {
             if paired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
             } else {
-                IOSInlineMarkdownCache.shared.removeAll()
-                MarkdownBlockCache.shared.removeAll()
+                FeedFinishedTextStore.shared.removeAll()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in

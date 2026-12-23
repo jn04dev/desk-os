@@ -77,7 +77,7 @@ struct SingleMessageView: View {
 
     var body: some View {
         ScrollView {
-            IOSSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 15, foregroundColor: .label)
+            IOSSelectableRichTextView(text: text, isLocal: isLocal, fontSize: 15, foregroundColor: .label, isDark: false)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(16)
         }

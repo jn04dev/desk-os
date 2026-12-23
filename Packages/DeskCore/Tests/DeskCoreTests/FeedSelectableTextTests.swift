@@ -222,36 +222,33 @@ struct FeedSelectableTextTests {
             return FeedTextSize(width: w, height: (12000 / w).rounded(.up) * 17)
         }
 
-        let railOpen = cache.size(contentVersion: 1, width: 400, measure: measure)
-        let railClosed = cache.size(contentVersion: 1, width: 705, measure: measure)
+        let railOpen = cache.size(width: 400, measure: measure)
+        let railClosed = cache.size(width: 705, measure: measure)
         #expect(railClosed.height < railOpen.height, "a wider column must report the shorter, reflowed height")
-        let railOpenAgain = cache.size(contentVersion: 1, width: 400, measure: measure)
+        let railOpenAgain = cache.size(width: 400, measure: measure)
         #expect(railOpenAgain == railOpen)
-        _ = cache.size(contentVersion: 1, width: 705, measure: measure)
+        _ = cache.size(width: 705, measure: measure)
         #expect(measuredWidths == [400, 705], "known widths are reused, never re-laid out")
 
-        _ = cache.size(contentVersion: 1, width: 704.5, measure: measure)
+        _ = cache.size(width: 704.5, measure: measure)
         #expect(measuredWidths.last == 704.5, "any new width re-measures, even half a point")
     }
 
-    @Test("New text clears every cached width, and the cache keeps only its capacity")
-    func contentChangeAndCapacity() {
+    @Test("The cache keeps only its capacity")
+    func widthCapacity() {
         var cache = FeedTextHeightCache(capacity: 2)
         var calls = 0
         let measure: (Double?) -> FeedTextSize = { width in
             calls += 1
             return FeedTextSize(width: width ?? 10, height: Double(calls))
         }
-        _ = cache.size(contentVersion: 1, width: 300, measure: measure)
-        _ = cache.size(contentVersion: 2, width: 300, measure: measure)
-        #expect(calls == 2)
-        #expect(cache.count == 1)
-
-        _ = cache.size(contentVersion: 2, width: 400, measure: measure)
-        _ = cache.size(contentVersion: 2, width: nil, measure: measure)
+        _ = cache.size(width: 300, measure: measure)
+        _ = cache.size(width: 400, measure: measure)
+        _ = cache.size(width: nil, measure: measure)
+        #expect(calls == 3)
         #expect(cache.count == 2)
-        _ = cache.size(contentVersion: 2, width: 300, measure: measure)
-        #expect(calls == 5, "the oldest width was evicted and is measured again")
+        _ = cache.size(width: 300, measure: measure)
+        #expect(calls == 4, "the oldest width was evicted and is measured again")
     }
 
     // MARK: - Agenda rail lane
@@ -288,6 +285,48 @@ struct FeedSelectableTextSourceGuardTests {
             #expect(source.contains("FeedSelectableLinkRules.inlineAttributedString("), "\(path)")
             #expect(!source.contains("AttributedString(markdown:"), "\(path) must not skip FileLinkParser.prepareInlineMarkdown")
         }
+    }
+
+    @Test("Both views take finished text and its measured sizes from the shared store")
+    func viewsUseTheFinishedTextStore() throws {
+        for path in [Self.macPath, Self.iosPath] {
+            let source = try MacSourceGuard.strippedSource(path)
+            #expect(source.contains("FeedFinishedTextStore.shared.text(for: key, build: build)"), "\(path)")
+            #expect(source.contains("finished.size(width:"), "\(path) must reuse heights measured before a Space switch")
+        }
+    }
+
+    @Test("The Feed views keep no text cache of their own, which locking would not empty", arguments: [
+        "DeskMacApp/Views/MacFeedView.swift",
+        "DeskApp/Views/FeedTabView.swift",
+    ])
+    func feedViewsHaveNoTextCacheOfTheirOwn(path: String) throws {
+        #expect(!(try MacSourceGuard.strippedSource(path)).contains("BoundedLRUCache"))
+    }
+
+    @Test("The renderer alone decides when a live reply leaves the native view", arguments: [
+        ("MacRichMarkdownView", "DeskMacApp/Views/MacFeedView.swift"),
+        ("RichMarkdownView", "DeskApp/Views/FeedTabView.swift"),
+    ])
+    func liveRepliesKeepTheNativeViewUntilTheyGrow(name: String, path: String) throws {
+        let body = try MacSourceGuard.structSource(named: name, in: path)
+        #expect(body.contains("if let frame = renderer.growingFrame(for: text, isLive: isStreaming)"))
+        #expect(!body.contains("if !isStreaming") && !body.contains("if isStreaming"), "\(name) must not swap views when a reply settles")
+    }
+
+    @Test("Revealed text is styled once per update and redrawn at a capped rate", arguments: [
+        ("Mac", "DeskMacApp/Views/MacFeedView.swift"),
+        ("", "DeskApp/Views/FeedTabView.swift"),
+    ])
+    func revealStylesOnceAndCapsItsRate(prefix: String, path: String) throws {
+        // The timeline's view runs again when the reveal ends; styling there would do it twice.
+        let timeline = try MacSourceGuard.structSource(named: "\(prefix)MarkdownRevealTimeline", in: path)
+        #expect(timeline.contains("settleTick"))
+        #expect(!timeline.contains("makeStyledPieces("))
+        #expect(timeline.contains("minimumInterval: StreamingTextReveal.frameInterval, paused:"))
+        let block = try MacSourceGuard.structSource(named: "\(prefix)MarkdownRevealingBlock", in: path)
+        #expect(block.contains("makeStyledPieces("))
+        #expect(!block.contains("settleTick"))
     }
 
     @Test("macOS link clicks go to the SwiftUI openURL action (Desk's handler), never NSWorkspace")
@@ -338,7 +377,7 @@ struct FeedSelectableTextSourceGuardTests {
         let sizeThatFitsBody = String(rest[..<end])
         #expect(!sizeThatFitsBody.contains("nsView.textContainer"), "sizeThatFits must not resize the visible text container")
         #expect(!sizeThatFitsBody.contains("nsView.layoutManager"), "sizeThatFits must not lay out the visible text")
-        #expect(source.contains("FeedTextHeightCache"))
+        #expect(source.contains("MeasuringTextLayout("))
         #expect(source.contains("clipsToBounds = true"))
         #expect(source.contains("isVerticallyResizable = false"))
         #expect(source.contains("override func setFrameSize"))

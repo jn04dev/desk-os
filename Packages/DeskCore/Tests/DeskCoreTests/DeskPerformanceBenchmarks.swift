@@ -469,8 +469,7 @@ protocol StreamingMarkdownBenchSessionProtocol: AnyObject {
 ///
 /// `StreamingMarkdownRenderer` does exactly this per update, minus the hop to a background task and
 /// back: copy the document, `StreamingMarkdownDocument.update(to:)` (open-tail parse, off the main
-/// actor in the app), then on the main actor adopt it and update the reveal state. The shared
-/// `MarkdownBlockCache` is not touched while the reply streams.
+/// actor in the app), then on the main actor adopt it and update the reveal state.
 final class StreamingMarkdownBenchSession: StreamingMarkdownBenchSessionProtocol {
     private var document = StreamingMarkdownDocument()
     private var reveal = MarkdownStreamRevealState(fullyRevealed: [])
@@ -488,16 +487,16 @@ final class StreamingMarkdownBenchSession: StreamingMarkdownBenchSessionProtocol
     }
 }
 
-/// Baseline (origin/main 1f6a083): the row called `MarkdownBlockParser.parseCached(fullText)` in its
-/// body on every update, which misses the cache (the key is the whole growing text), re-parses from
+/// Baseline (origin/main 1f6a083): the row looked `fullText` up in a parse cache in its body on every
+/// update, which misses the cache (the key is the whole growing text), re-parses from
 /// the first byte and inserts the dead intermediate text.
 final class LegacyStreamingMarkdownBenchSession: StreamingMarkdownBenchSessionProtocol {
     private(set) var blocks: [MarkdownBlock] = []
-    private let cache = MarkdownBlockCache()
+    private let cache = BoundedLRUCache<String, [MarkdownBlock]>(maxEntries: 512, maxTotalCost: 4 * 1024 * 1024)
 
     var blockCount: Int { blocks.count }
 
     func update(_ fullText: String) {
-        blocks = cache.blocks(for: fullText)
+        blocks = cache.getOrInsert(fullText, cost: fullText.utf8.count) { MarkdownBlockParser.parse(fullText) }
     }
 }

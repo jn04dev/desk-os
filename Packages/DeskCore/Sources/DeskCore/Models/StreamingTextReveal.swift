@@ -7,6 +7,10 @@ import Foundation
 /// seconds on any monotonic clock. The views only draw `revealedLength(at:)`.
 public struct StreamingTextReveal: Equatable, Sendable {
     public static let defaultDuration: TimeInterval = 0.15
+    /// Time between redraws while text is revealed, about 5 steps per reveal. On the Mac each redraw
+    /// renders the whole window, and a reply updated several times a second is revealing most of the
+    /// time, so redrawing at the display's 60 or 120 Hz would keep the main thread busy.
+    public static let frameInterval: TimeInterval = 1.0 / 30.0
 
     /// Revealed length when the current reveal started.
     public private(set) var fromLength: Int
@@ -209,8 +213,8 @@ public struct MarkdownStreamRevealState: Equatable, Sendable {
 }
 
 /// Which feed entry is the reply an agent is streaming right now: the last entry of a working Space
-/// when it is an assistant message. Only that row parses incrementally, skips the shared Markdown
-/// cache and reveals new text; every other row is settled.
+/// when it is an assistant message. Only that row can grow on screen and reveal new text; every other
+/// row is settled.
 public enum FeedStreamingTail {
     public static func liveEntryID(in entries: [FeedDisplayEntry], isWorking: Bool) -> String? {
         guard isWorking, let last = entries.last, case .message(let item) = last, item.role == .assistant else {
