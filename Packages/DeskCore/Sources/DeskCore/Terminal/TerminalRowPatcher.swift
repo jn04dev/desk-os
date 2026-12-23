@@ -16,8 +16,9 @@ public enum TerminalScreenUpdate: Sendable, Equatable {
 /// full redraw of the new frame would.
 ///
 /// A frame longer than the screen scrolls its top away, so rows are counted from the bottom. That needs the
-/// height of every line. When a height is not certain, the size changed, or a changed line is not fully on
-/// screen, the whole frame is redrawn, as it is every few seconds in any case.
+/// height of every line. When a height or the style a changed line starts with is not certain, the size
+/// changed, or a changed line is not fully on screen, the whole frame is redrawn, as it is every few seconds in
+/// any case.
 public struct TerminalRowPatcher: Sendable {
     static let maxPatchesBeforeRedraw = 24
     static let maxIntervalBeforeRedraw: Duration = .seconds(3)
@@ -45,8 +46,9 @@ public struct TerminalRowPatcher: Sendable {
         next.reserveCapacity(sources.count)
         var changed: [Int] = []
         for (index, source) in sources.enumerated() {
-            let style = next.last?.endStyle ?? Style()
-            if index < previous.count, previous[index].source == source, previous[index].startStyle == style {
+            let style = next.last?.endStyle ?? TerminalSGRStyle()
+            // Two styles that are not certain may differ although they compare equal.
+            if style.isCertain, index < previous.count, previous[index].source == source, previous[index].startStyle == style {
                 next.append(previous[index])
             } else {
                 next.append(Line(source: source, text: normalize(source), startStyle: style, columns: columns))
@@ -94,57 +96,30 @@ public struct TerminalRowPatcher: Sendable {
             remaining.removeFirst()
             let line = next[index]
             let end = top + heights[index]
-            guard top >= 0 else { return nil }
+            guard top >= 0, let startStyle = line.startStyle.restoringSequences else { return nil }
             // A row that scrolls in is filled with the background active at that moment, a patched row is not.
             let scrolledIn = end + scrolledAway > rows
             if scrolledIn, line.startStyle.hasBackground || (line.usesBackground && heights[index] > 1) { return nil }
             for row in top..<end {
                 patch += "\u{1B}[\(row + 1);1H\u{1B}[0m\u{1B}[2K"
             }
-            patch += "\u{1B}[\(top + 1);1H\(line.startStyle.sequences)\(line.text)"
+            patch += "\u{1B}[\(top + 1);1H\(startStyle)\(line.text)"
             top = end
         }
         // The cursor belongs at the end of the last line. Writing that line leaves it there.
         return changed.last == next.count - 1 ? patch : "\u{1B}7\(patch)\u{1B}8"
     }
 
-    /// The SGR sequences in effect at some point of the frame.
-    private struct Style: Sendable, Equatable {
-        var sequences = ""
-        var hasBackground = false
-
-        mutating func apply(_ parameters: Substring) {
-            var codes = parameters.split(separator: ";", omittingEmptySubsequences: false)[...]
-            if (codes.first ?? "0").allSatisfy({ $0 == "0" }) {
-                self = Style()
-                if codes.count <= 1 { return }
-            }
-            sequences += "\u{1B}[\(parameters)m"
-            while let code = codes.popFirst() {
-                let number = Int(code.prefix { $0 != ":" }) ?? 0
-                switch number {
-                case 0, 49: hasBackground = false
-                case 40...47, 48, 100...107: hasBackground = true
-                default: break
-                }
-                // `38;5;n` and `38;2;r;g;b`: the numbers of a colour are not codes of their own.
-                if [38, 48, 58].contains(number), !code.contains(":") {
-                    codes = codes.dropFirst(codes.first == "2" ? 4 : 2)
-                }
-            }
-        }
-    }
-
     private struct Line: Sendable {
         let source: String
         let text: String
-        let startStyle: Style
-        let endStyle: Style
+        let startStyle: TerminalSGRStyle
+        let endStyle: TerminalSGRStyle
         let usesBackground: Bool
         /// Screen rows the line takes, or nil when that is not certain.
         let height: Int?
 
-        init(source: String, text: String, startStyle: Style, columns: Int) {
+        init(source: String, text: String, startStyle: TerminalSGRStyle, columns: Int) {
             self.source = source
             self.text = text
             self.startStyle = startStyle
@@ -169,7 +144,7 @@ public struct TerminalRowPatcher: Sendable {
                     let final = scalars.popFirst()
                     if final == "m" {
                         style.apply(parameters)
-                        usesBackground = usesBackground || style.hasBackground
+                        usesBackground = usesBackground || style.hasBackground || !style.isCertain
                     } else if final == "K", parameters.allSatisfy({ $0 == "0" }) {
                         isErased = true
                     } else {

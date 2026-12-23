@@ -120,7 +120,9 @@ struct TerminalRowPatcherTests {
     func patchesEqualFullRedraws() {
         var random = SeededRandom(state: 26)
         let words = ["alpha ", "beta", "── ", "⏺ ", "· ", "      ", "gamma delta "]
-        let styles = ["\u{1B}[0m", "\u{1B}[m", "\u{1B}[1m", "\u{1B}[31m", "\u{1B}[39m", "\u{1B}[44m", "\u{1B}[49m", "\u{1B}[38;5;44m", "\u{1B}[48;2;1;2;3m", "\u{1B}[0;7m"]
+        let styles = ["\u{1B}[0m", "\u{1B}[m", "\u{1B}[1m", "\u{1B}[31m", "\u{1B}[39m", "\u{1B}[44m", "\u{1B}[49m", "\u{1B}[38;5;44m", "\u{1B}[48;2;1;2;3m", "\u{1B}[0;7m",
+                      "\u{1B}[2;3;9m", "\u{1B}[22m", "\u{1B}[4:3m", "\u{1B}[24m", "\u{1B}[58;5;3m", "\u{1B}[95m", "\u{1B}[48:5:7m",
+                      "\u{1B}[38:2::9:8:7m", "\u{1B}[1;4;38;5;200;104m", "\u{1B}[10m"]
         func line() -> String {
             (0..<Int.random(in: 0...9, using: &random)).map { _ in
                 (Int.random(in: 0..<3, using: &random) == 0 ? styles : words).randomElement(using: &random)!
@@ -149,6 +151,99 @@ struct TerminalRowPatcherTests {
         }
         #expect(patches > 100)
     }
+
+    // MARK: Style state
+
+    private static func style(_ sequences: String...) -> TerminalSGRStyle {
+        var style = TerminalSGRStyle()
+        for sequence in sequences { style.apply(Substring(sequence)) }
+        return style
+    }
+
+    @Test("A style is what the sequences add up to, not the sequences")
+    func styleIsTheirEffect() {
+        #expect(Self.style("31", "32", "38;5;9").restoringSequences == "\u{1B}[38;5;9m")
+        #expect(Self.style("1", "2", "22", "4", "24", "44", "49", "58;2;1;2;3", "59") == Self.style())
+        #expect(Self.style("1;31;44", "0") == Self.style())
+        #expect(Self.style("31", "").restoringSequences == "")
+        #expect(Self.style("31;0;1").restoringSequences == "\u{1B}[1m")
+        // The numbers of a colour are not codes: 38;5;44 is no background and 38;2;0;0;0 no reset.
+        #expect(!Self.style("38;5;44").hasBackground)
+        #expect(Self.style("1", "38;2;0;0;0").restoringSequences == "\u{1B}[1m\u{1B}[38;2;0;0;0m")
+        #expect(Self.style("38:5:44") == Self.style("38;5;44"))
+        #expect(Self.style("48:2::1:2:3") == Self.style("48:2:1:2:3"))
+        #expect(Self.style("48:2::1:2:3").hasBackground)
+        #expect(Self.style("4:3").restoringSequences == "\u{1B}[4:3m")
+        #expect(Self.style("4:3", "4:0") == Self.style())
+
+        // Restoring a style and reading it back gives the same style.
+        let all = Self.style("1;2;3;4:5;5;6;7;8;9;53", "95", "48;2;250;251;252", "58;5;201")
+        var restored = TerminalSGRStyle()
+        for sequence in (all.restoringSequences ?? "").split(separator: "\u{1B}[") {
+            restored.apply(sequence.dropLast())
+        }
+        #expect(restored == all)
+    }
+
+    @Test("A parameter nobody can account for makes the style uncertain until the next reset", arguments: [
+        "10", "38;7;1", "38;5", "38;5;256", "48:9:1", "4:9", "1:2", Array(repeating: "1", count: 33).joined(separator: ";"),
+    ])
+    func unknownParameters(parameter: String) {
+        #expect(!Self.style(parameter, "31").isCertain)
+        #expect(Self.style(parameter, "31").restoringSequences == nil)
+        #expect(Self.style(parameter, "0", "31") == Self.style("31"))
+    }
+
+    @Test("A changed row that starts with an uncertain style redraws the whole frame, and so does one after it")
+    func uncertainStyleRedraws() {
+        for unknown in ["10", "11"] {
+            var patcher = TerminalRowPatcher()
+            _ = patcher.render(["\u{1B}[10mone", "two", "three"], columns: 40, rows: 24) { $0 }
+            let next = ["\u{1B}[\(unknown)mone", "two", unknown == "10" ? "3" : "three"]
+            guard case .fullRedraw = patcher.render(next, columns: 40, rows: 24, normalize: { $0 }) else {
+                Issue.record("expected a full redraw for \(unknown)")
+                continue
+            }
+        }
+    }
+
+    /// The state used to keep every sequence since the last reset, so this frame needed memory that grew
+    /// with the square of its length.
+    @Test("A long frame that changes colour on every line and never resets keeps bounded state and patches")
+    func neverResetStaysBounded() throws {
+        let count = 40_000
+        func line(_ n: Int, _ text: String = "row") -> String {
+            "\u{1B}[38;2;\(n % 256);\(n / 256 % 256);7m\u{1B}[48;5;\(n % 256)m\u{1B}[\(n % 9 + 1)m\(text) \(n)"
+        }
+        var style = TerminalSGRStyle()
+        var longest = 0
+        for n in 0..<count {
+            style.apply("38;2;\(n % 256);\(n / 256 % 256);7")
+            style.apply("48;5;\(n % 256)")
+            style.apply("\(n % 9 + 1)")
+            longest = max(longest, try #require(style.restoringSequences).utf8.count)
+        }
+        #expect(longest < 160)
+        #expect(MemoryLayout<TerminalSGRStyle>.size <= 32, "the style holds no heap storage")
+
+        // The last line sets no background of its own, so the row that scrolls in is the certain case.
+        var frame = (0..<count).map { line($0) }
+        frame.append("\u{1B}[49mstatus")
+        frame.append("prompt")
+        var patcher = TerminalRowPatcher()
+        let full = patcher.render(frame, columns: 80, rows: 24) { $0 }
+        #expect(full.text.utf8.count < frame.reduce(100) { $0 + $1.utf8.count + 2 })
+
+        frame[count + 1] = "prompt!"
+        let update = patcher.render(frame, columns: 80, rows: 24) { $0 }
+        guard case .rowPatch(let patch) = update else {
+            Issue.record("expected a patch")
+            return
+        }
+        #expect(patch.utf8.count < 256)
+        #expect(patch.hasSuffix("prompt!"))
+        #expect(patch.contains("\u{1B}[38;2;"), "the row keeps the colour that is still open")
+    }
 }
 
 private struct SeededRandom: RandomNumberGenerator {
@@ -168,7 +263,43 @@ private struct SeededRandom: RandomNumberGenerator {
 private struct Screen: Equatable {
     struct Cell: Equatable {
         var character: Character = " "
-        var style: [String] = []
+        var style = Style()
+    }
+
+    /// Attribute -> its value, read from the sequences independently of `TerminalSGRStyle`.
+    struct Style: Equatable {
+        var values: [String: String] = [:]
+
+        mutating func apply(_ parameters: String) {
+            var codes = parameters.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+            while !codes.isEmpty {
+                let code = codes.removeFirst()
+                let parts = code.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                let target = ["38": "text", "48": "background", "58": "underline colour"][parts[0]]
+                if let target, parts.count > 1 {
+                    values[target] = parts.dropFirst().filter { !$0.isEmpty }.joined(separator: ";")
+                } else if let target {
+                    let count = codes[0] == "5" ? 2 : 4
+                    values[target] = codes.prefix(count).joined(separator: ";")
+                    codes.removeFirst(count)
+                } else {
+                    switch code {
+                    case "", "0": values = [:]
+                    case "1", "2", "3", "5", "7", "8", "9": values[code] = "on"
+                    case "4": values["underline"] = "1"
+                    case "4:3": values["underline"] = "3"
+                    case "22": (values["1"], values["2"]) = (nil, nil)
+                    case "24": values["underline"] = nil
+                    case "39": values["text"] = nil
+                    case "49": values["background"] = nil
+                    case "31", "95": values["text"] = code
+                    case "44", "104": values["background"] = code
+                    case "10": break
+                    default: Issue.record("the test screen does not know SGR \(code)")
+                    }
+                }
+            }
+        }
     }
 
     let columns: Int
@@ -176,9 +307,9 @@ private struct Screen: Equatable {
     var cells: [[Cell]]
     var x = 0
     var y = 0
-    var style: [String] = []
+    var style = Style()
     /// Fresh and patched screens saved different positions; only the visible state is compared.
-    var saved: (x: Int, y: Int, style: [String]) = (0, 0, [])
+    var saved: (x: Int, y: Int, style: Style) = (0, 0, Style())
 
     init(columns: Int, rows: Int) {
         self.columns = columns
@@ -191,12 +322,8 @@ private struct Screen: Equatable {
     }
 
     private var blankRow: [Cell] {
-        var background: String?
-        for sequence in style {
-            if ["44", "48;2;1;2;3"].contains(sequence) { background = sequence }
-            if sequence == "49" { background = nil }
-        }
-        return Array(repeating: Cell(style: background.map { [$0] } ?? []), count: columns)
+        let background = style.values.filter { $0.key == "background" }
+        return Array(repeating: Cell(style: Style(values: background)), count: columns)
     }
 
     private mutating func lineFeed() {
@@ -236,13 +363,7 @@ private struct Screen: Equatable {
         while let scalar = rest.popFirst() {
             switch scalar {
             case "m":
-                if ["", "0"].contains(parameters) {
-                    style = []
-                } else if parameters.hasPrefix("0;") {
-                    style = [String(parameters.dropFirst(2))]
-                } else {
-                    style.append(parameters)
-                }
+                style.apply(parameters)
                 return
             case "H":
                 y = (parameters.split(separator: ";").first.flatMap { Int($0) } ?? 1) - 1
