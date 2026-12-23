@@ -182,6 +182,7 @@ public struct TakenComposerDraft: Sendable, Equatable {
     let isPrivate: Bool
     let pairingGeneration: UInt64
     let privateContentRevision: UInt64
+    let spaceLifetimeGeneration: UInt64
 }
 
 /// In-memory per-Space Feed draft storage shared across iOS and macOS views.

@@ -147,6 +147,28 @@ struct FeedPrefetchTests {
         #expect(store.currentFeedSlice?.space?.feed == newFeed)
     }
 
+    @Test("A removed Space with nil workspaceId invalidates its lifetime and never lends messages to a successor")
+    func nilWorkspaceIdSpaceEndsLifetimeOnRemoval() async throws {
+        let (store, server) = try await makeStore()
+        let open = space("open", number: 0, truncated: false)
+        server.holdsAnswers = true
+        store.handleSnapshotEvent(.snapshot(snapshot([open, space("next", number: 1, workspaceId: nil)])))
+        #expect(await pollUntil { server.requestedSpaces == ["next"] })
+
+        let newFeed = history("reborn-nil-ws")
+        server.setFeed(newFeed, for: "next")
+        // First snapshot removes "next" (new == nil while old.workspaceId == nil); next snapshot recreates it.
+        store.handleSnapshotEvent(.snapshot(snapshot([open])))
+        let reborn = space("next", number: 1, updatedAt: 5, feed: Array(newFeed.suffix(3)), workspaceId: nil)
+        store.handleSnapshotEvent(.snapshot(snapshot([open, reborn])))
+        server.holdsAnswers = false
+
+        #expect(await pollUntil { store.prefetchedFeedKeys == ["next"] })
+        #expect(server.requestedSpaces == ["next", "next"])
+        store.selectSpace(try #require(store.snapshot.spaces.first { $0.spaceKey == "next" }))
+        #expect(store.currentFeedSlice?.space?.feed == newFeed)
+    }
+
     @Test("A Space that closed after its feed was loaded ahead leaves nothing for its successor")
     func loadedFeedEndsWithItsSpace() async throws {
         let (store, server) = try await makeStore()

@@ -244,6 +244,14 @@ struct TerminalRowPatcherTests {
         #expect(patch.hasSuffix("prompt!"))
         #expect(patch.contains("\u{1B}[38;2;"), "the row keeps the colour that is still open")
     }
+
+    @Test("An unknown extended colour sub-parameter stays uncertain even when followed by zeros")
+    func unknownExtendedColorSubparameterStaysUncertain() {
+        var style = TerminalSGRStyle()
+        style.apply("38;3;0;0;0")
+        #expect(!style.isCertain)
+        #expect(style.restoringSequences == nil)
+    }
 }
 
 private struct SeededRandom: RandomNumberGenerator {

@@ -1538,20 +1538,28 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         // A Space that only now turned private is private in `incoming` alone.
         redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces + incoming.spaces)
-        let shouldDisconnectTerminal = incoming.spaces.contains {
+        let shouldDisconnectTerminal = (snapshot.spaces + incoming.spaces).contains {
             $0.spaceKey == effectiveSelectedSpaceKey && $0.isPrivateLocal
         }
         let pairing = pairingGeneration
+        let lockGen = localUnlockGeneration
+        let streamGen = snapshotStreamGeneration
         Task { [weak self] in
             guard let self, self.pairingGeneration == pairing else { return }
-            await self.auth.clearLocalUnlockSession()
-            if shouldDisconnectTerminal {
+            if self.localUnlockGeneration == lockGen {
+                await self.auth.clearLocalUnlockSession()
+            }
+            if shouldDisconnectTerminal, self.pairingGeneration == pairing, self.localUnlockGeneration == lockGen {
                 await self.terminalStream.disconnect()
             }
-            if wasUnlocked {
+            if wasUnlocked, self.pairingGeneration == pairing, self.localUnlockGeneration == lockGen {
                 _ = try? await self.api.localLock()
             }
-            guard self.isPaired, self.pairingGeneration == pairing else { return }
+            guard self.isPaired,
+                  self.pairingGeneration == pairing,
+                  self.localUnlockGeneration == lockGen,
+                  self.snapshotStreamGeneration == streamGen
+            else { return }
             await self.reconnectSnapshotStream()
         }
         return Self.redactedSnapshotForLockedState(incoming)
@@ -2032,7 +2040,7 @@ public final class DeskStore {
         let nextByKey = Dictionary(next.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
         for old in protocolSnapshot.spaces {
             let new = nextByKey[old.spaceKey]
-            let isSameSpace = new?.workspaceId == old.workspaceId
+            let isSameSpace = new != nil && new?.workspaceId == old.workspaceId
             guard !isSameSpace || (new?.isPrivateLocal == true && !old.isPrivateLocal) else { continue }
             spaceLifetimeGenerations[old.spaceKey, default: 0] &+= 1
             unopenedPrefetchedFeedKeys.remove(old.spaceKey)
@@ -2254,14 +2262,16 @@ public final class DeskStore {
             spaceKey: spaceKey,
             isPrivate: liveSpace(forKey: spaceKey)?.isPrivateLocal ?? true,
             pairingGeneration: pairingGeneration,
-            privateContentRevision: privateContentRevision
+            privateContentRevision: privateContentRevision,
+            spaceLifetimeGeneration: spaceLifetimeGenerations[spaceKey, default: 0]
         )
     }
 
     /// Puts the text of a failed send, queue or steer back into its composer. The text is dropped when Desk
-    /// was unpaired since, the Space is gone, or it is private and private Spaces were locked since.
+    /// was unpaired since, the Space is gone or replaced, or it is private and private Spaces were locked since.
     public func restoreFailedComposerDraft(_ draft: TakenComposerDraft) {
         guard isPaired, draft.pairingGeneration == pairingGeneration,
+              draft.spaceLifetimeGeneration == spaceLifetimeGenerations[draft.spaceKey, default: 0],
               let space = liveSpace(forKey: draft.spaceKey),
               !space.isPrivateLocal || canAccessLocalSpaces
         else { return }

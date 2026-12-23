@@ -188,6 +188,37 @@ struct LockScrubTests {
         await store.snapshotStream.stop()
     }
 
+    @Test("A newer local unlock stops a stale server-tightening Task from tearing down the new stream")
+    func staleServerTighteningTaskDoesNotUndoNewUnlock() async throws {
+        let socket = MockWebSocketTask()
+        socket.pushIncoming(try Privacy.encodeWsSnapshot(
+            Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false)
+        ))
+        let factory = CountingSocketFactory(first: socket)
+        let store = DeskStore(
+            auth: try await Privacy.makePairedAuth(),
+            transport: HeldTransport(),
+            wsFactory: factory,
+            audioEngine: MockAudioDuplexEngine(),
+            defaults: UserDefaults(suiteName: "LockScrubRace-\(UUID().uuidString)")!,
+            startupSnapshotFallbackDelay: 0.5
+        )
+        await store.bootstrap()
+        #expect(factory.count == 1)
+
+        // Policy tightens synchronously and queues the async lock cleanup Task; a newer unlock completes
+        // before that Task runs, bumping localUnlockGeneration.
+        store.handleSnapshotEvent(.snapshot(try Self.hiddenByServer(
+            Privacy.fleet(tag: "1", policy: .timeout15m, generatedAt: 2_000, vaultPreview: false)
+        )))
+        store.installLocalUnlockForTesting(expiresAt: .now.addingTimeInterval(900))
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(store.isLocalUnlocked)
+        #expect(factory.count == 1, "stale lock Task must not reconnect over the newer unlock")
+        await store.snapshotStream.stop()
+    }
+
     @Test("A Space that turns private and is hidden at once leaves nothing of its open content behind")
     func spaceTurnsPrivateWhileLocked() async throws {
         typealias F = DeskChromeStateTests

@@ -86,4 +86,24 @@ struct FailedDraftRestoreTests {
         #expect(store.composerDraft(for: "alpha") == "first\nsecond")
         await store.snapshotStream.stop()
     }
+
+    @Test("A failed draft is dropped when its Space closes and another Space reuses the key")
+    func doesNotRestoreIntoReplacedSpaceWithSameKey() async throws {
+        let fleet = Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false)
+        let (store, _) = try await HeldTransport.makeStore(applying: fleet)
+        store.setComposerDraft("old space words", for: "alpha")
+        let draft = try #require(store.takeComposerDraftForSend(spaceKey: "alpha"))
+
+        // Close alpha, then reopen a new Space with the same key.
+        store.handleSnapshotEvent(.snapshot(DeskChromeStateTests.snapshot(
+            fleet.spaces.filter { $0.spaceKey != "alpha" },
+            generatedAt: 2_000,
+            security: fleet.resolvedSecurity
+        )))
+        store.handleSnapshotEvent(.snapshot(Privacy.fleet(tag: "1", policy: .off, generatedAt: 3_000, vaultPreview: false)))
+
+        store.restoreFailedComposerDraft(draft)
+        #expect(store.composerDraft(for: "alpha").isEmpty)
+        await store.snapshotStream.stop()
+    }
 }

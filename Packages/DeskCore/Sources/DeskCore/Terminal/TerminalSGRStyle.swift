@@ -113,6 +113,11 @@ struct TerminalSGRStyle: Sendable, Equatable {
         case 38, 48, 58:
             // `38;5;n` and `38;2;r;g;b`: the numbers of a colour are not codes of their own.
             let count = rest.first == "5" ? 2 : rest.first == "2" ? 4 : 0
+            if count == 0 {
+                isCertain = false
+                rest.removeAll()
+                return
+            }
             setExtendedColor(number, Self.color(rest.prefix(count)))
             rest = rest.dropFirst(count)
         default: isCertain = false
