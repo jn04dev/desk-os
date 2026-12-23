@@ -80,7 +80,7 @@ struct LinearLanesAndWhiteboardTests {
             issues: [iBacklog, iStaged, iBuilding, iReview, iReady, iDone, iCanceled]
         )
 
-        let summary = LinearLanesFormatter.computeNightlyGoalsSummary(projects: [project])
+        let summary = LinearLanesModel(projects: [project]).nightlySummary
         #expect(summary.overnightDone == 1)
         #expect(summary.overnightTotal == 2) // canceled excluded
         #expect(summary.stretchDone == 0)
@@ -103,7 +103,7 @@ struct LinearLanesAndWhiteboardTests {
         #expect(LinearLanesFormatter.describeIssueHappeningNow(iReady, allIssuesById: byId).contains("Ready to land"))
     }
 
-    @Test("buildLaneTreeRows expands Project -> Milestone -> Parent -> Child and filters Goals Only")
+    @Test("LinearLanesModel expands Project -> Milestone -> Parent -> Child and filters Goals Only")
     func laneTreeHierarchyAndGoalsOnlyFilter() {
         let parent = LinearIssue(id: "p-iss", identifier: "PER-10", title: "Parent Goal", teamKey: "PER", stateName: "Todo", stateType: "unstarted", milestoneId: "m1", labels: ["Overnight Goal"])
         let child = LinearIssue(id: "c-iss", identifier: "PER-11", title: "Child Goal", teamKey: "PER", stateName: "In Progress", stateType: "started", milestoneId: "m1", parentId: "p-iss", labels: ["Stretch Goal"])
@@ -116,26 +116,22 @@ struct LinearLanesAndWhiteboardTests {
             issues: [parent, child, plain]
         )
 
-        let expandable = LinearLanesFormatter.collectLaneExpandableIds(projects: [proj], goalsOnly: false)
+        let expandable = LinearLanesModel(projects: [proj]).expandableIds
         #expect(expandable.projectIds == ["proj-1"])
         #expect(expandable.milestoneIds == ["m1", "proj-1::other"])
         #expect(expandable.parentIssueIds == ["p-iss"])
 
-        let allExpanded = LinearLanesFormatter.buildLaneTreeRows(
-            projects: [proj],
+        let allExpanded = LinearLanesModel(projects: [proj]).rows(
             expandedProjects: expandable.projectIds,
             expandedMilestones: expandable.milestoneIds,
-            expandedParents: expandable.parentIssueIds,
-            goalsOnly: false
+            expandedParents: expandable.parentIssueIds
         )
         #expect(allExpanded.count == 6) // project + m1 + p-iss + c-iss + other + n-iss
 
-        let goalsOnly = LinearLanesFormatter.buildLaneTreeRows(
-            projects: [proj],
+        let goalsOnly = LinearLanesModel(projects: [proj], goalsOnly: true).rows(
             expandedProjects: expandable.projectIds,
             expandedMilestones: expandable.milestoneIds,
-            expandedParents: expandable.parentIssueIds,
-            goalsOnly: true
+            expandedParents: expandable.parentIssueIds
         )
         #expect(goalsOnly.count == 4) // project + m1 + p-iss + c-iss (plain + Other omitted)
     }

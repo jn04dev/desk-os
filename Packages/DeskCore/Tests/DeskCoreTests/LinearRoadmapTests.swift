@@ -279,7 +279,8 @@ struct LinearRoadmapTests {
         // Under My Work, p-ops-inferred is not owned by the viewer, so only OPS-99 (isMine) is kept
         #expect(myActive[1].visibleIssues.map(\.identifier) == ["OPS-99"])
         // Milestones are sorted by sortOrder ascending (Phase 1 Core before Phase 2 Release)
-        #expect(myActive[0].milestones.map(\.name) == ["Phase 1 Core", "Phase 2 Release"])
+        let milestones = LinearRoadmapFormatter.sortMilestones(myActive[0].project.milestones)
+        #expect(milestones.map(\.name) == ["Phase 1 Core", "Phase 2 Release"])
 
         // Completed + My Work -> p-done only
         let myCompleted = LinearRoadmapFormatter.filterProjects(from: snap, scope: .myWork, status: .completed, today: today)

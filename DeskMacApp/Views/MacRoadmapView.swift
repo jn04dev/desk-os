@@ -8,32 +8,23 @@ struct MacRoadmapView: View {
     @Environment(\.deskPalette) private var palette
 
     @State private var inspectTarget: LinearRoadmapInspectTarget?
+    @State private var lanesCache = LinearLanesModelCache()
 
     private var roadmap: LinearRoadmapSnapshot? { store.linearRoadmap }
 
     var body: some View {
-        let today = LinearRoadmapFormatter.utcToday()
-        let filteredProjects: [LinearFilteredProject] = {
-            guard let roadmap, roadmap.available else { return [] }
-            return LinearRoadmapFormatter.filterProjects(
-                from: roadmap,
-                scope: router.roadmapScope,
-                status: router.roadmapStatus,
-                today: today
-            )
-        }()
-        let rawFilteredProjects = filteredProjects.map(\.project)
-        let nightlySummary = LinearLanesFormatter.computeNightlyGoalsSummary(projects: rawFilteredProjects)
-        let laneExpandable = LinearLanesFormatter.collectLaneExpandableIds(
-            projects: rawFilteredProjects,
+        let lanes = lanesCache.model(
+            roadmap: roadmap,
+            scope: router.roadmapScope,
+            status: router.roadmapStatus,
             goalsOnly: router.roadmapGoalsOnly
         )
-        let laneRows = LinearLanesFormatter.buildLaneTreeRows(
-            projects: rawFilteredProjects,
+        let nightlySummary = lanes.nightlySummary
+        let laneExpandable = lanes.expandableIds
+        let laneRows = lanes.rows(
             expandedProjects: router.roadmapExpandedProjectIds,
             expandedMilestones: router.roadmapExpandedMilestoneIds,
-            expandedParents: router.roadmapExpandedParentIds,
-            goalsOnly: router.roadmapGoalsOnly
+            expandedParents: router.roadmapExpandedParentIds
         )
         let isAllExpanded: Bool = {
             guard !laneExpandable.projectIds.isEmpty else { return false }
@@ -44,7 +35,7 @@ struct MacRoadmapView: View {
 
         VStack(spacing: 0) {
             headerToolbar(
-                filteredProjects: filteredProjects,
+                filteredProjects: lanes.projects,
                 nightlySummary: nightlySummary,
                 isAllExpanded: isAllExpanded,
                 laneExpandable: laneExpandable
@@ -77,7 +68,7 @@ struct MacRoadmapView: View {
             }
 
             contentBody(
-                filteredProjects: filteredProjects,
+                filteredProjects: lanes.projects,
                 laneRows: laneRows,
                 nightlySummary: nightlySummary
             )
@@ -104,7 +95,7 @@ struct MacRoadmapView: View {
     // MARK: - Top Header & Controls
 
     private func headerToolbar(
-        filteredProjects: [LinearFilteredProject],
+        filteredProjects: [LinearProject],
         nightlySummary: LinearNightlyGoalsSummary,
         isAllExpanded: Bool,
         laneExpandable: LinearLaneExpandableIds
@@ -358,7 +349,7 @@ struct MacRoadmapView: View {
 
     @ViewBuilder
     private func contentBody(
-        filteredProjects: [LinearFilteredProject],
+        filteredProjects: [LinearProject],
         laneRows: [LinearLaneRow],
         nightlySummary: LinearNightlyGoalsSummary
     ) -> some View {
