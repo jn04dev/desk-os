@@ -2,9 +2,10 @@
 import PackageDescription
 
 // Native-view regression harness for macOS (JND-135). `MacNativeViews` compiles the app's real
-// `MacSelectableRichTextView.swift` (a symlink into `DeskMacApp/Views`, never a copy) with a recording
-// clipboard stub in place of the app's `DeskMacClipboard`. The tests host it in a real `NSWindow` and
-// check Feed reflow when the Agenda rail opens and closes, link routing and auto-copy.
+// `MacSelectableRichTextView.swift` and `MacFeedWidthHold.swift` (symlinks into `DeskMacApp/Views`, never
+// copies) with a recording clipboard stub in place of the app's `DeskMacClipboard`. The tests host them
+// in a real `NSWindow` and check Feed reflow when the Agenda rail opens and closes and while a divider is
+// dragged, link routing and auto-copy.
 // CI runs `swift test` here on `macos-15`; it needs no Xcode project and no SwiftTerm.
 let package = Package(
     name: "MacNativeViewHarness",

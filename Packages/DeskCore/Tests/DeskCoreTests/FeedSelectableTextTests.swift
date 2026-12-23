@@ -318,6 +318,7 @@ struct FeedSelectableTextSourceGuardTests {
     func harnessesCompileTheRealViews() throws {
         let links = [
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSelectableRichTextView.swift": Self.macPath,
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacFeedWidthHold.swift": "DeskMacApp/Views/MacFeedWidthHold.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSSelectableRichTextView.swift": Self.iosPath,
         ]
         for (link, target) in links {
