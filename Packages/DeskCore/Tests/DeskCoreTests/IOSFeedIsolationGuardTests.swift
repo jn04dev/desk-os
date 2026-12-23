@@ -21,4 +21,15 @@ struct IOSFeedIsolationGuardTests {
         #expect(!list.contains("LazyVStack"))
         #expect(list.range(of: #"\bVStack\s*\("#, options: .regularExpression) != nil)
     }
+
+    @Test("FeedTabView reads neither the draft, the composer's focus, the voice state nor the queued prompts")
+    func composerStateStaysInItsOwnViews() throws {
+        let feed = try MacSourceGuard.structSource(named: "FeedTabView", in: Self.feedFile)
+        for read in ["composerDraft", "@FocusState", "store.voice", "queuedPrompts", "store.snapshot"] {
+            #expect(!feed.contains(read), "FeedTabView must not read \(read)")
+        }
+        let composer = try MacSourceGuard.structSource(named: "FeedComposerSection", in: Self.feedFile)
+        #expect(composer.contains("FeedComposerInputs(store: store)"))
+        #expect(composer.contains("@FocusState"))
+    }
 }

@@ -5,8 +5,20 @@ import UIKit
 @MainActor
 private final class FeedTabRuntimeCache {
     var isActive: Bool = false
+    /// Written by `FeedComposerSection`, so a tap on the conversation can tell without observing focus.
+    var isComposerFocused: Bool = false
     var openURLAction: OpenURLAction?
     var rowActions: FeedRowActions?
+}
+
+@MainActor
+private func dismissKeyboard() {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder),
+        to: nil,
+        from: nil,
+        for: nil
+    )
 }
 
 /// Applies `FeedScrollController.readingRestore` (a scrolled-up reader's place after a width
@@ -95,15 +107,13 @@ private struct FeedJumpToLatestPill: View {
 }
 
 struct FeedTabView: View {
-    @Bindable var store: DeskStore
+    let store: DeskStore
     let isActive: Bool
     let onOpenArtifact: (ArtifactPreview) -> Void
     let onOpenDecisions: () -> Void
 
-    @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isSending: Bool = false
     @State private var scrollController = FeedScrollController()
     @State private var runtimeCache = FeedTabRuntimeCache()
     @State private var lastObservedSpaceKey: String?
@@ -111,8 +121,6 @@ struct FeedTabView: View {
     @State private var sendToSpacePayload: SendToSpacePayload?
     @State private var editQueuedPayload: EditQueuedPromptPayload?
     @State private var shareMarkdownItem: FeedMarkdownShareItem?
-    @State private var voiceEligibilityWarning: VoiceEligibility?
-    @FocusState private var composerFocused: Bool
 
     private static let bottomAnchorID = "feed-bottom-anchor"
     private static let liveStatusCardID = "feed-live-status-card"
@@ -156,29 +164,14 @@ struct FeedTabView: View {
         return created
     }
 
-    private var slice: SpaceFeedSlice? { store.currentFeedSlice }
-    private var currentDraftBinding: Binding<String> {
-        let key = slice?.spaceKey
-        return Binding(
-            get: { store.composerDraft(for: key) },
-            set: { store.setComposerDraft($0, for: key) }
-        )
-    }
-    private var currentDraftText: String {
-        store.composerDraft(for: slice?.spaceKey)
-    }
-
     var body: some View {
         let _ = DeskBodyRunCounter.tick("FeedTabView")
         let _ = DeskSignpost.event(DeskSignpost.feedBody)
         let cachedOpenURL = resolvedOpenURLAction()
-        let currentSlice = slice
-        let state = FeedRenderState(slice: currentSlice)
+        let state = FeedRenderState(slice: store.currentFeedSlice)
         let liveStatusMode = FeedLiveStatusMode(state)
-        let queuedPrompts = currentSlice?.queuedPrompts ?? []
         // Stable per-calendar-day reference so SwiftUI skips re-rendering unchanged bubbles on each poll tick.
         let renderNow = Calendar.current.startOfDay(for: Date())
-        let isBusyTarget = currentSlice?.isBusyTarget ?? false
 
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -220,8 +213,8 @@ struct FeedTabView: View {
                     .contentShape(Rectangle())
                     .simultaneousGesture(
                         TapGesture().onEnded {
-                            if composerFocused {
-                                composerFocused = false
+                            if runtimeCache.isComposerFocused {
+                                dismissKeyboard()
                             }
                         }
                     )
@@ -303,7 +296,7 @@ struct FeedTabView: View {
                 scrollController.isFeedActive = isActive
                 lastObservedSpaceKey = state.spaceKey
                 if isActive {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                 }
             }
             .onDisappear {
@@ -320,10 +313,9 @@ struct FeedTabView: View {
                 runtimeCache.isActive = active
                 scrollController.isFeedActive = active
                 if !active {
-                    composerFocused = false
                     scrollController.cancelPendingScroll()
                 } else {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                     let effect = scrollController.handleBecameActive()
                     if effect == .repinToBottomWithoutAnimation {
                         scheduleScrollToBottom(proxy: proxy, animated: false, isExplicitUserAction: false)
@@ -332,16 +324,15 @@ struct FeedTabView: View {
             }
             .onChange(of: state.spaceKey) { _, newKey in
                 guard newKey != lastObservedSpaceKey else { return }
-                voiceEligibilityWarning = nil
                 lastObservedSpaceKey = newKey
                 scrollController.resetForContextChange()
                 if isActive {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                 }
             }
             .onChange(of: state.lastFinishedAt) { _, _ in
                 if isActive {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                 }
             }
             .onChange(of: state.tailSignature) { oldSig, newSig in
@@ -371,48 +362,13 @@ struct FeedTabView: View {
             }
             }
 
-            // Queued prompt chips above composer when prompts are queued
-            if let space = currentSlice?.space, !queuedPrompts.isEmpty {
-                QueuedPromptsStripView(
-                    space: space,
-                    prompts: queuedPrompts,
-                    onEdit: { item in
-                        editQueuedPayload = EditQueuedPromptPayload(space: space, item: item)
-                    },
-                    onCancel: { item in
-                        Task { _ = await store.deleteQueuedPrompt(space: space, item: item) }
-                    }
-                )
-            }
-
-            // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
-            // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
-            if let warning = voiceEligibilityWarning {
-                    VoiceEligibilityWarningCard(
-                        eligibility: warning,
-                        fallback: VoiceEligibilityResolver.bestFallbackSpace(
-                            from: store.snapshot.spaces,
-                            focusedSpaceKey: store.selectedSpaceKey,
-                            excluding: currentSlice?.spaceKey
-                        ),
-                        onSwitch: { space in
-                            voiceEligibilityWarning = nil
-                            store.selectSpace(space)
-                        },
-                        onDismiss: { voiceEligibilityWarning = nil }
-                    )
-            }
-            if isActive {
-                VoiceDockView(
-                    store: store,
-                    presentation: .compactAboveComposer,
-                    isComposerFocused: composerFocused
-                )
-            }
-
-            // Text & paste composer stays accessible even during active Live Voice without interrupting the call.
-            composerBar(slice: currentSlice, isBusyTarget: isBusyTarget)
-                .disabled(!isActive)
+            FeedQueuedPromptsSection(store: store, editing: $editQueuedPayload)
+            FeedComposerSection(
+                store: store,
+                isActive: isActive,
+                scrollController: scrollController,
+                runtimeCache: runtimeCache
+            )
         }
         .sheet(item: $sendToSpacePayload) { payload in
             SendToSpaceSheet(store: store, payload: payload)
@@ -464,236 +420,6 @@ struct FeedTabView: View {
                 }
             }
         )
-    }
-
-    private func composerBar(slice: SpaceFeedSlice?, isBusyTarget: Bool) -> some View {
-        let isPrivateLocal = slice?.isPrivateLocal == true
-        let spaceLabel = slice?.label
-        let spaceKey = slice?.spaceKey
-        let isVoiceOpen = store.voice.isOpen
-        let action = FeedComposerPolicy.primaryAction(
-            draftText: currentDraftText,
-            isSending: isSending,
-            isBusyTarget: isBusyTarget,
-            isVoiceOpen: isVoiceOpen,
-            isTargetPrivateLocal: isPrivateLocal,
-            voiceEligibility: slice?.space?.voiceEligibility
-        )
-        let placeholder = FeedComposerPolicy.placeholder(
-            spaceLabel: spaceLabel,
-            isBusyTarget: isBusyTarget,
-            isVoiceOpen: isVoiceOpen,
-            voiceTargetSpaceKey: store.voice.targetSpaceKey,
-            viewedSpaceKey: spaceKey,
-            compact: false
-        )
-        let maxLines = FeedComposerPolicy.maxVisibleLines(isVoiceOpen: isVoiceOpen)
-
-        return HStack(alignment: .bottom, spacing: 8) {
-            TextField(
-                placeholder,
-                text: currentDraftBinding,
-                axis: .vertical
-            )
-            .focused($composerFocused)
-            .lineLimit(1...maxLines)
-            .font(.system(size: 14.5))
-            .foregroundStyle(palette.inkPrimary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(
-                        composerFocused
-                            ? (isBusyTarget ? palette.accent.opacity(0.55) : palette.hairlineStrong)
-                            : (isBusyTarget ? palette.accent.opacity(0.32) : palette.hairline),
-                        lineWidth: 1
-                    )
-            )
-
-            // Contextual Action Button (driven by FeedComposerPolicy):
-            // - Working/Blocked + draft -> Queue pill (tap queues; long-press menu offers Queue vs Steer now)
-            // - Idle + draft -> Send (arrow.up) — sends without interrupting Live Voice
-            // - Empty + Live Voice open -> disabled Send icon (zero accidental hang-ups)
-            // - Empty + Live Voice idle -> Live Voice (mic) or disabled lock cue on `local: true` Spaces
-            if action == .queueOrSteer || (action == .sending && isBusyTarget) {
-                Button {
-                    Task { await submitBusyDraft(mode: .queue) }
-                } label: {
-                    HStack(spacing: 5) {
-                        if action == .sending {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.black)
-                        } else {
-                            Image(systemName: "text.badge.plus")
-                                .font(.system(size: 13, weight: .bold))
-                            Text("Queue")
-                                .font(.system(size: 12.5, weight: .bold))
-                        }
-                    }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(palette.accent, in: Capsule())
-                }
-                .buttonStyle(ScalePressButtonStyle())
-                .disabled(action.isDisabled)
-                .contextMenu {
-                    Button {
-                        Task { await submitBusyDraft(mode: .queue) }
-                    } label: {
-                        Label("Queue for after turn", systemImage: "text.badge.plus")
-                    }
-                    Button {
-                        Task { await submitBusyDraft(mode: .steer) }
-                    } label: {
-                        Label("Steer now", systemImage: "bolt.fill")
-                    }
-                }
-                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
-            } else {
-                Button {
-                    switch action {
-                    case .send:
-                        Task { await sendDraft() }
-                    case .startVoice:
-                        guard !isPrivateLocal, !store.voice.isOpen else { return }
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil,
-                            from: nil,
-                            for: nil
-                        )
-                        DeskHaptics.medium()
-                        Task { await store.voice.start(space: slice?.space ?? store.currentSpace) }
-                    case .voiceBlockedUnsupported:
-                        voiceEligibilityWarning = slice?.space?.voiceEligibility
-                    case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
-                        break
-                    }
-                } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        Group {
-                            switch action {
-                            case .sending:
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(.black)
-                            case .send, .queueOrSteer:
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .contentTransition(.symbolEffect(.replace))
-                            case .sendDisabledWhileVoiceActive:
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 14.5, weight: .bold))
-                                    .foregroundStyle(palette.inkTertiary)
-                                    .contentTransition(.symbolEffect(.replace))
-                            case .voiceBlockedLocal:
-                                Image(systemName: "mic.slash.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.inkTertiary)
-                                    .contentTransition(.symbolEffect(.replace))
-                            case .voiceBlockedUnsupported:
-                                Image(systemName: "mic.slash.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.inkSecondary)
-                            case .startVoice:
-                                Image(systemName: "mic.fill")
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .contentTransition(.symbolEffect(.replace))
-                            }
-                        }
-                        .frame(width: 36, height: 36)
-                        .background(
-                            composerActionBackground(action: action),
-                            in: Circle()
-                        )
-                        .overlay(
-                            Circle().strokeBorder(
-                                (action == .voiceBlockedLocal || action == .voiceBlockedUnsupported || action == .sendDisabledWhileVoiceActive)
-                                    ? palette.hairlineStrong
-                                    : Color.clear,
-                                lineWidth: 1
-                            )
-                        )
-
-                        if action == .voiceBlockedLocal {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(palette.accent)
-                                .frame(width: 15, height: 15)
-                                .background(palette.surface, in: Circle())
-                                .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.75))
-                                .offset(x: 2, y: 2)
-                        }
-                    }
-                }
-                .buttonStyle(ScalePressButtonStyle())
-                .disabled(action.isDisabled)
-                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
-                .animation(.easeOut(duration: 0.16), value: action)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(palette.canvas)
-        .overlay(alignment: .top) {
-            Rectangle().fill(palette.hairline).frame(height: 1)
-        }
-    }
-
-    private func submitBusyDraft(mode: QueuedPromptMode) async {
-        guard isActive, !isSending else { return }
-        guard let targetSpace = slice?.space else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
-
-        DeskHaptics.light()
-
-        isSending = true
-        defer { isSending = false }
-        let ok = await store.queueOrSteerPrompt(text: rawText, mode: mode)
-        if ok {
-            DeskHaptics.success()
-        } else {
-            DeskHaptics.warning()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
-        }
-    }
-
-    private func composerActionBackground(action: FeedComposerAction) -> Color {
-        switch action {
-        case .sending, .send, .queueOrSteer:
-            return palette.accent
-        case .startVoice:
-            return palette.voiceActive
-        case .voiceBlockedLocal, .voiceBlockedUnsupported, .sendDisabledWhileVoiceActive:
-            return palette.surfaceMuted
-        }
-    }
-
-    private func sendDraft() async {
-        guard isActive, !isSending else { return }
-        guard let targetSpace = slice?.space else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
-
-        // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
-        scrollController.userSubmittedPrompt()
-        DeskHaptics.light()
-
-        isSending = true
-        defer { isSending = false }
-        let ok = await store.sendPrompt(text: rawText)
-        if !ok {
-            scrollController.clearPendingScrollIfUnused()
-            DeskHaptics.warning()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
-        }
     }
 }
 
@@ -1067,6 +793,318 @@ private struct FeedEntriesListView: View, Equatable {
         case .markdown: return "doc.text"
         case .image: return "photo"
         case .html: return "globe"
+        }
+    }
+}
+
+/// Prompts queued behind the running turn. Its own view because it needs the whole `Space`, which changes
+/// with every update.
+private struct FeedQueuedPromptsSection: View {
+    let store: DeskStore
+    @Binding var editing: EditQueuedPromptPayload?
+
+    var body: some View {
+        let slice = store.currentFeedSlice
+        if let prompts = slice?.queuedPrompts, !prompts.isEmpty, let space = slice?.space {
+            QueuedPromptsStripView(
+                space: space,
+                prompts: prompts,
+                onEdit: { item in
+                    editing = EditQueuedPromptPayload(space: space, item: item)
+                },
+                onCancel: { item in
+                    Task { _ = await store.deleteQueuedPrompt(space: space, item: item) }
+                }
+            )
+        }
+    }
+}
+
+/// The voice warning, the Live Voice pill and the text composer. It alone reads the draft, the composer's
+/// focus and the voice state, so typing re-runs this view and not the conversation above it.
+private struct FeedComposerSection: View {
+    let store: DeskStore
+    let isActive: Bool
+    let scrollController: FeedScrollController
+    let runtimeCache: FeedTabRuntimeCache
+
+    @Environment(\.deskPalette) private var palette
+    @State private var isSending = false
+    @State private var voiceEligibilityWarning: VoiceEligibility?
+    @FocusState private var composerFocused: Bool
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("FeedComposerSection")
+        let inputs = FeedComposerInputs(store: store)
+        VStack(spacing: 0) {
+            // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
+            // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
+            if let warning = voiceEligibilityWarning {
+                VoiceEligibilityWarningCard(
+                    eligibility: warning,
+                    fallback: VoiceEligibilityResolver.bestFallbackSpace(
+                        from: store.snapshot.spaces,
+                        focusedSpaceKey: store.selectedSpaceKey,
+                        excluding: inputs.spaceKey
+                    ),
+                    onSwitch: { space in
+                        voiceEligibilityWarning = nil
+                        store.selectSpace(space)
+                    },
+                    onDismiss: { voiceEligibilityWarning = nil }
+                )
+            }
+            if isActive {
+                VoiceDockView(
+                    store: store,
+                    presentation: .compactAboveComposer,
+                    isComposerFocused: composerFocused
+                )
+            }
+
+            // Text & paste composer stays accessible even during active Live Voice without interrupting the call.
+            composerBar(inputs)
+                .disabled(!isActive)
+        }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                composerFocused = false
+            }
+        }
+        .onChange(of: composerFocused) { _, focused in
+            runtimeCache.isComposerFocused = focused
+        }
+        .onChange(of: inputs.spaceKey) { _, _ in
+            voiceEligibilityWarning = nil
+        }
+    }
+
+    private func composerBar(_ inputs: FeedComposerInputs) -> some View {
+        let isPrivateLocal = inputs.isPrivateLocal
+        let isBusyTarget = inputs.isBusyTarget
+        let spaceLabel = inputs.spaceLabel
+        let spaceKey = inputs.spaceKey
+        let isVoiceOpen = inputs.isVoiceOpen
+        let action = FeedComposerPolicy.primaryAction(
+            draftText: inputs.draft,
+            isSending: isSending,
+            isBusyTarget: isBusyTarget,
+            isVoiceOpen: isVoiceOpen,
+            isTargetPrivateLocal: isPrivateLocal,
+            voiceEligibility: inputs.voiceEligibility
+        )
+        let placeholder = FeedComposerPolicy.placeholder(
+            spaceLabel: spaceLabel,
+            isBusyTarget: isBusyTarget,
+            isVoiceOpen: isVoiceOpen,
+            voiceTargetSpaceKey: inputs.voiceTargetSpaceKey,
+            viewedSpaceKey: spaceKey,
+            compact: false
+        )
+        let maxLines = FeedComposerPolicy.maxVisibleLines(isVoiceOpen: isVoiceOpen)
+
+        return HStack(alignment: .bottom, spacing: 8) {
+            TextField(
+                placeholder,
+                text: Binding(
+                    get: { store.composerDraft(for: spaceKey) },
+                    set: { store.setComposerDraft($0, for: spaceKey) }
+                ),
+                axis: .vertical
+            )
+            .focused($composerFocused)
+            .lineLimit(1...maxLines)
+            .font(.system(size: 14.5))
+            .foregroundStyle(palette.inkPrimary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(
+                        composerFocused
+                            ? (isBusyTarget ? palette.accent.opacity(0.55) : palette.hairlineStrong)
+                            : (isBusyTarget ? palette.accent.opacity(0.32) : palette.hairline),
+                        lineWidth: 1
+                    )
+            )
+
+            // Contextual Action Button (driven by FeedComposerPolicy):
+            // - Working/Blocked + draft -> Queue pill (tap queues; long-press menu offers Queue vs Steer now)
+            // - Idle + draft -> Send (arrow.up) — sends without interrupting Live Voice
+            // - Empty + Live Voice open -> disabled Send icon (zero accidental hang-ups)
+            // - Empty + Live Voice idle -> Live Voice (mic) or disabled lock cue on `local: true` Spaces
+            if action == .queueOrSteer || (action == .sending && isBusyTarget) {
+                Button {
+                    Task { await submitBusyDraft(mode: .queue) }
+                } label: {
+                    HStack(spacing: 5) {
+                        if action == .sending {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.black)
+                        } else {
+                            Image(systemName: "text.badge.plus")
+                                .font(.system(size: 13, weight: .bold))
+                            Text("Queue")
+                                .font(.system(size: 12.5, weight: .bold))
+                        }
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(palette.accent, in: Capsule())
+                }
+                .buttonStyle(ScalePressButtonStyle())
+                .disabled(action.isDisabled)
+                .contextMenu {
+                    Button {
+                        Task { await submitBusyDraft(mode: .queue) }
+                    } label: {
+                        Label("Queue for after turn", systemImage: "text.badge.plus")
+                    }
+                    Button {
+                        Task { await submitBusyDraft(mode: .steer) }
+                    } label: {
+                        Label("Steer now", systemImage: "bolt.fill")
+                    }
+                }
+                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
+            } else {
+                Button {
+                    switch action {
+                    case .send:
+                        Task { await sendDraft() }
+                    case .startVoice:
+                        guard !isPrivateLocal, !store.voice.isOpen else { return }
+                        dismissKeyboard()
+                        DeskHaptics.medium()
+                        Task { await store.voice.start(space: store.currentFeedSlice?.space ?? store.currentSpace) }
+                    case .voiceBlockedUnsupported:
+                        voiceEligibilityWarning = inputs.voiceEligibility
+                    case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
+                        break
+                    }
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        Group {
+                            switch action {
+                            case .sending:
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.black)
+                            case .send, .queueOrSteer:
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .contentTransition(.symbolEffect(.replace))
+                            case .sendDisabledWhileVoiceActive:
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 14.5, weight: .bold))
+                                    .foregroundStyle(palette.inkTertiary)
+                                    .contentTransition(.symbolEffect(.replace))
+                            case .voiceBlockedLocal:
+                                Image(systemName: "mic.slash.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.inkTertiary)
+                                    .contentTransition(.symbolEffect(.replace))
+                            case .voiceBlockedUnsupported:
+                                Image(systemName: "mic.slash.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.inkSecondary)
+                            case .startVoice:
+                                Image(systemName: "mic.fill")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(
+                            composerActionBackground(action: action),
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                (action == .voiceBlockedLocal || action == .voiceBlockedUnsupported || action == .sendDisabledWhileVoiceActive)
+                                    ? palette.hairlineStrong
+                                    : Color.clear,
+                                lineWidth: 1
+                            )
+                        )
+
+                        if action == .voiceBlockedLocal {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(palette.accent)
+                                .frame(width: 15, height: 15)
+                                .background(palette.surface, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.75))
+                                .offset(x: 2, y: 2)
+                        }
+                    }
+                }
+                .buttonStyle(ScalePressButtonStyle())
+                .disabled(action.isDisabled)
+                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
+                .animation(.easeOut(duration: 0.16), value: action)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(palette.canvas)
+        .overlay(alignment: .top) {
+            Rectangle().fill(palette.hairline).frame(height: 1)
+        }
+    }
+
+    private func submitBusyDraft(mode: QueuedPromptMode) async {
+        guard isActive, !isSending else { return }
+        guard let targetSpace = store.currentFeedSlice?.space else { return }
+        let targetKey = targetSpace.spaceKey
+        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+
+        DeskHaptics.light()
+
+        isSending = true
+        defer { isSending = false }
+        let ok = await store.queueOrSteerPrompt(text: rawText, mode: mode)
+        if ok {
+            DeskHaptics.success()
+        } else {
+            DeskHaptics.warning()
+            store.restoreFailedComposerDraft(rawText, for: targetKey)
+        }
+    }
+
+    private func composerActionBackground(action: FeedComposerAction) -> Color {
+        switch action {
+        case .sending, .send, .queueOrSteer:
+            return palette.accent
+        case .startVoice:
+            return palette.voiceActive
+        case .voiceBlockedLocal, .voiceBlockedUnsupported, .sendDisabledWhileVoiceActive:
+            return palette.surfaceMuted
+        }
+    }
+
+    private func sendDraft() async {
+        guard isActive, !isSending else { return }
+        guard let targetSpace = store.currentFeedSlice?.space else { return }
+        let targetKey = targetSpace.spaceKey
+        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+
+        // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
+        scrollController.userSubmittedPrompt()
+        DeskHaptics.light()
+
+        isSending = true
+        defer { isSending = false }
+        let ok = await store.sendPrompt(text: rawText)
+        if !ok {
+            scrollController.clearPendingScrollIfUnused()
+            DeskHaptics.warning()
+            store.restoreFailedComposerDraft(rawText, for: targetKey)
         }
     }
 }

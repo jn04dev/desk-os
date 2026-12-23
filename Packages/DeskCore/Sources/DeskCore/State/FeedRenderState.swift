@@ -81,3 +81,29 @@ public struct FeedRenderState: Sendable {
             && artifacts == other.artifacts
     }
 }
+
+/// What the iPhone composer shows, apart from its focus and sending state. Only the composer reads it, so a
+/// keystroke (`draft`) or a voice change does not reach the conversation above.
+public struct FeedComposerInputs: Equatable, Sendable {
+    public let spaceKey: String?
+    public let spaceLabel: String?
+    public let isPrivateLocal: Bool
+    public let isBusyTarget: Bool
+    public let voiceEligibility: VoiceEligibility?
+    public let draft: String
+    public let isVoiceOpen: Bool
+    public let voiceTargetSpaceKey: String?
+
+    @MainActor
+    public init(store: DeskStore) {
+        let slice = store.currentFeedSlice
+        spaceKey = slice?.spaceKey
+        spaceLabel = slice?.label
+        isPrivateLocal = slice?.isPrivateLocal ?? false
+        isBusyTarget = slice?.isBusyTarget ?? false
+        voiceEligibility = slice?.space?.voiceEligibility
+        draft = store.composerDraft(for: slice?.spaceKey)
+        isVoiceOpen = store.voice.isOpen
+        voiceTargetSpaceKey = store.voice.targetSpaceKey
+    }
+}

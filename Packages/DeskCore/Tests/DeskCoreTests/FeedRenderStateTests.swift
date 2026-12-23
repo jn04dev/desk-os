@@ -95,4 +95,49 @@ struct FeedRenderStateTests {
         Self.update(slice, F.space("alpha", number: 1, status: .working, feed: []))
         #expect(!FeedRenderState(slice: slice).showsEmptyPlaceholder)
     }
+    // MARK: - Composer
+
+    @Test("100 keystrokes run the composer 100 times and the Feed never")
+    func keystrokesStayInTheComposer() {
+        let store = F.viewingAlpha()
+        var feedRuns = 0
+        var composerRuns = 0
+        for n in 0..<100 {
+            let probe = ObservationProbe()
+            probe.track("Feed") { _ = FeedRenderState(slice: store.currentFeedSlice) }
+            probe.track("Composer") { _ = FeedComposerInputs(store: store) }
+            store.setComposerDraft(String(repeating: "x", count: n + 1), for: "alpha")
+            feedRuns += probe.firedNames.filter { $0 == "Feed" }.count
+            composerRuns += probe.firedNames.filter { $0 == "Composer" }.count
+        }
+        #expect(feedRuns == 0)
+        #expect(composerRuns == 100)
+        #expect(FeedComposerInputs(store: store).draft.count == 100)
+    }
+
+    @Test("The composer follows the viewed Space: its draft, busy state and privacy")
+    func composerFollowsViewedSpace() {
+        let store = F.makeStore()
+        store.setPairedForTesting(true)
+        store.handleSnapshotEvent(.snapshot(F.snapshot([
+            F.space("alpha", number: 1, status: .working, feed: F.feed("alpha")),
+            F.space("vault", number: 2, status: .idle, feed: F.feed("vault"), local: true),
+        ])))
+        store.selectedSpaceKey = "alpha"
+        store.setComposerDraft("for alpha", for: "alpha")
+        let alpha = FeedComposerInputs(store: store)
+        #expect(alpha.spaceKey == "alpha")
+        #expect(alpha.spaceLabel == "ALPHA")
+        #expect(alpha.draft == "for alpha")
+        #expect(alpha.isBusyTarget)
+        #expect(!alpha.isPrivateLocal)
+
+        store.selectedSpaceKey = "vault"
+        let vault = FeedComposerInputs(store: store)
+        #expect(vault.spaceKey == "vault")
+        #expect(vault.draft.isEmpty)
+        #expect(!vault.isBusyTarget)
+        #expect(vault.isPrivateLocal)
+        #expect(vault.voiceEligibility == .privateLocal)
+    }
 }
