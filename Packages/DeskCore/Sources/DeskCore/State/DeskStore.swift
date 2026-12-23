@@ -1516,9 +1516,10 @@ public final class DeskStore {
         {
             return true
         }
-        let lockedAwayKeys = Set(incoming.spaces.filter(\.hasPlaceholders).map(\.spaceKey))
-        guard !lockedAwayKeys.isEmpty else { return false }
-        return untrackedSnapshot.spaces.contains { lockedAwayKeys.contains($0.spaceKey) && !$0.isFullyLockedAway }
+        let shown = Dictionary(untrackedSnapshot.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        return incoming.spaces.contains { next in
+            next.isPrivateLocal && shown[next.spaceKey]?.isHidden(by: next) == true
+        }
     }
 
     /// The lock for a tightening that arrives with `incoming`. Runs before anything of `incoming` is

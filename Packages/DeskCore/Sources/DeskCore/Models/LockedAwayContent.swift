@@ -7,25 +7,22 @@ enum LockedAwayContent {
     static let clientPaneTitle = "[Locked local pane]"
 
     static let summaries: Set<String> = [clientSummary, "Private local Space (content hidden on remote view)"]
-    static let paneTitles: Set<String> = [clientPaneTitle, "[Private local pane]"]
-    static let feedTexts: Set<String> = ["[Private local message hidden on remote view]"]
+    static let feedText = "[Private local message hidden on remote view]"
 }
 
 extension Space {
-    /// Whether any part of this private Space is a placeholder: whoever sent it does not show private content.
-    var hasPlaceholders: Bool {
-        isPrivateLocal
-            && (LockedAwayContent.summaries.contains(summary)
-                || panes.contains { LockedAwayContent.paneTitles.contains($0.title) }
-                || feed.contains { LockedAwayContent.feedTexts.contains($0.text) })
+    /// Whether this private Space is hidden as a whole.
+    private var isLockedAway: Bool {
+        isPrivateLocal && LockedAwayContent.summaries.contains(summary)
     }
 
-    /// Whether nothing but placeholders is left of this private Space's content.
-    var isFullyLockedAway: Bool {
-        isPrivateLocal
-            && LockedAwayContent.summaries.contains(summary)
-            && panes.allSatisfy { LockedAwayContent.paneTitles.contains($0.title) && $0.cwd == nil }
-            && feed.allSatisfy { LockedAwayContent.feedTexts.contains($0.text) }
-            && lastLine == nil && gitBranch == nil && activeQueuedPrompts.isEmpty
+    /// Whether `next`, the same Space in a newer snapshot, hides something this one shows. In a Space that is
+    /// open otherwise the server hides single messages and leaves the rest as it is. Never true again once
+    /// `next` has been applied, so a Space that stays hidden does not lock Desk with every snapshot.
+    func isHidden(by next: Space) -> Bool {
+        if next.isLockedAway, !isLockedAway { return true }
+        let hiddenIds = Set(next.feed.lazy.filter { $0.text == LockedAwayContent.feedText }.map(\.id))
+        guard !hiddenIds.isEmpty else { return false }
+        return feed.contains { $0.text != LockedAwayContent.feedText && ($0.local || hiddenIds.contains($0.id)) }
     }
 }

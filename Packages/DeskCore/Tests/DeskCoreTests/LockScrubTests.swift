@@ -114,6 +114,50 @@ struct LockScrubTests {
         await store.snapshotStream.stop()
     }
 
+    @Test("A Space with one hidden message among open ones locks once, not with every snapshot")
+    func singleHiddenMessage() async throws {
+        typealias F = DeskChromeStateTests
+        func fleet(hidden: Bool, generatedAt: Double) -> DeskSnapshot {
+            F.snapshot(
+                [
+                    F.space("athena", number: 0, isAthena: true, feed: F.feed("athena")),
+                    F.space("mixed", number: 1, feed: [
+                        F.item("m-1", "open message"),
+                        F.item("m-2", hidden ? "[Private local message hidden on remote view]" : "\(Privacy.marker)message", local: true),
+                    ]),
+                ],
+                generatedAt: generatedAt,
+                security: SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false)
+            )
+        }
+        for startsHidden in [true, false] {
+            let (store, _) = try await HeldTransport.makeStore(applying: fleet(hidden: startsHidden, generatedAt: 1_000))
+            for n in 1...4 {
+                store.handleSnapshotEvent(.snapshot(fleet(hidden: true, generatedAt: 1_000 + Double(n))))
+                #expect(store.privateContentRevision == (startsHidden ? 0 : 1), "snapshot \(n)")
+                #expect(try Privacy.leakedText(store).isEmpty)
+            }
+            // The open part is as the server sent it.
+            #expect(store.liveSpace(forKey: "mixed")?.summary == "Summary mixed")
+            #expect(store.liveSpace(forKey: "mixed")?.feed.first?.text == "open message")
+            await store.snapshotStream.stop()
+        }
+    }
+
+    @Test("A Space that stays hidden does not lock again with every snapshot")
+    func hiddenSpaceLocksOnce() async throws {
+        let (store, _) = try await HeldTransport.makeStore(
+            applying: Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false)
+        )
+        for n in 1...4 {
+            store.handleSnapshotEvent(.snapshot(try Self.hiddenByServer(
+                Privacy.fleet(tag: "\(n)", policy: .timeout15m, generatedAt: 1_000 + Double(n), vaultPreview: false)
+            )))
+            #expect(store.privateContentRevision == 1, "snapshot \(n)")
+        }
+        await store.snapshotStream.stop()
+    }
+
     @Test("What the old connection still had to say is dropped, and the stream starts over")
     func oldConnectionIsDropped() async throws {
         let socket = MockWebSocketTask()
