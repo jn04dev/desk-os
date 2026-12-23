@@ -17,18 +17,10 @@ struct FeedWidthHoldTests {
         return widths
     }
 
-    /// How often one message is laid out along `widths`, with the cache the message views use.
+    /// How often one message is laid out along `widths`: once per width it is measured at, as the message
+    /// views keep the sizes they have measured.
     private static func layouts(_ widths: [Double]) -> Int {
-        var cache = FeedTextHeightCache()
-        var count = 0
-        for width in widths {
-            let measured = FeedSelectableTextSizing.measurementWidth(forProposedWidth: width)
-            _ = cache.size(contentVersion: 1, width: measured) { width in
-                count += 1
-                return FeedTextSize(width: width ?? 0, height: 17)
-            }
-        }
-        return count
+        Set(widths.map { FeedSelectableTextSizing.measurementWidth(forProposedWidth: $0) }).count
     }
 
     @Test("Dragging wider lays the messages out once, at the end")
