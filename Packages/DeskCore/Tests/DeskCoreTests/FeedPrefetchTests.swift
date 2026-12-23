@@ -118,6 +118,70 @@ struct FeedPrefetchTests {
         }
     }
 
+    enum Successor: String, CaseIterable, Sendable { case afterAGap, inTheNextSnapshot }
+
+    @Test("A Space that closes while its feed is on the way never lends its messages to the one that takes over its key", arguments: Successor.allCases)
+    func closedSpaceIsNotResurrected(successor: Successor) async throws {
+        let (store, server) = try await makeStore()
+        let open = space("open", number: 0, truncated: false)
+        server.holdsAnswers = true
+        store.handleSnapshotEvent(.snapshot(snapshot([open, space("next", number: 1)])))
+        #expect(await pollUntil { server.requestedSpaces == ["next"] })
+
+        // Same key, other messages.
+        let newFeed = history("reborn")
+        server.setFeed(newFeed, for: "next")
+        if successor == .afterAGap { store.handleSnapshotEvent(.snapshot(snapshot([open]))) }
+        let reborn = space(
+            "next", number: 1, updatedAt: 5, feed: Array(newFeed.suffix(3)),
+            workspaceId: successor == .afterAGap ? nil : "w-reborn"
+        )
+        store.handleSnapshotEvent(.snapshot(snapshot([open, reborn])))
+        #expect(server.requestedSpaces == ["next"], "the first answer is still on its way")
+        server.holdsAnswers = false
+
+        // The late answer is dropped, and the new Space is loaded ahead for itself.
+        #expect(await pollUntil { store.prefetchedFeedKeys == ["next"] })
+        #expect(server.requestedSpaces == ["next", "next"])
+        store.selectSpace(try #require(store.snapshot.spaces.first { $0.spaceKey == "next" }))
+        #expect(store.currentFeedSlice?.space?.feed == newFeed)
+    }
+
+    @Test("A Space that closed after its feed was loaded ahead leaves nothing for its successor")
+    func loadedFeedEndsWithItsSpace() async throws {
+        let (store, server) = try await makeStore()
+        let open = space("open", number: 0, truncated: false)
+        store.handleSnapshotEvent(.snapshot(snapshot([open, space("next", number: 1)])))
+        #expect(await pollUntil { store.prefetchedFeedKeys == ["next"] })
+        server.fails = true
+        let newFeed = history("reborn")
+        let reborn = space("next", number: 1, updatedAt: 5, feed: Array(newFeed.suffix(3)), workspaceId: "w-reborn")
+        store.handleSnapshotEvent(.snapshot(snapshot([open, reborn])))
+        store.selectSpace(try #require(store.snapshot.spaces.first { $0.spaceKey == "next" }))
+        #expect(store.currentFeedSlice?.space?.feed == Array(newFeed.suffix(3)))
+    }
+
+    @Test("An answer about another Space is not kept")
+    func answerForAnotherSpace() async throws {
+        let (store, server) = try await makeStore()
+        server.answersAsSpace = "other"
+        store.handleSnapshotEvent(.snapshot(snapshot([space("open", number: 0, truncated: false), space("next", number: 1)])))
+        #expect(await pollUntil { store.prefetchedFeedKeys == ["next"] })
+        store.selectSpace(try #require(store.snapshot.spaces.first { $0.spaceKey == "next" }))
+        #expect(store.currentFeedSlice?.space?.feed.count == 3)
+    }
+
+    @Test("A request made ahead never carries the unlock for private Spaces; one for an opened Space does")
+    func prefetchOmitsTheUnlock() async throws {
+        let (store, server) = try await makeStore()
+        await store.auth.setLocalUnlockSession(token: "unlock-0123456789", expiresAtEpochMs: 9_999_999_999_000)
+        store.handleSnapshotEvent(.snapshot(snapshot([space("open", number: 0, truncated: false), space("next", number: 1)])))
+        #expect(await pollUntil { store.prefetchedFeedKeys == ["next"] })
+        await store.hydrateSpaceFeedIfNeeded(spaceKey: "next")
+        #expect(server.requestedSpaces == ["next", "next"])
+        #expect(server.unlockHeaders == [nil, "unlock-0123456789"])
+    }
+
     @Test("A prefetched feed never pushes a viewed Space out of the cache and is the first to go")
     func cacheKeepsViewedSpaces() {
         var cache = SpaceFeedLRUCache(capacity: 2)
@@ -181,11 +245,12 @@ struct FeedPrefetchTests {
         local: Bool = false,
         truncated: Bool = true,
         feed: [FeedItem]? = nil,
-        total: Int = 150
+        total: Int = 150,
+        workspaceId: String? = nil
     ) -> Space {
         Space(
             spaceKey: key,
-            workspaceId: "w-\(key)",
+            workspaceId: workspaceId ?? "w-\(key)",
             number: number,
             label: key,
             isAthena: number == 0,
@@ -227,8 +292,24 @@ private final class FeedServer: HTTPTransport, @unchecked Sendable {
     private var _fails = false
     private var _holdsAnswers = false
     private var _answersWithPrivateItem = false
+    private var _answersAsSpace: String?
+    private var _feeds: [String: [FeedItem]] = [:]
+    private var _unlockHeaders: [String?] = []
 
     var requestedSpaces: [String] { lock.withLock { _requestedSpaces } }
+    /// The `X-Desk-Local-Unlock` header of each feed request.
+    var unlockHeaders: [String?] { lock.withLock { _unlockHeaders } }
+    /// The Space every answer claims to be about, if not the one asked for.
+    var answersAsSpace: String? {
+        get { lock.withLock { _answersAsSpace } }
+        set { lock.withLock { _answersAsSpace = newValue } }
+    }
+
+    /// For requests made from now on; one that is held already keeps its answer.
+    func setFeed(_ feed: [FeedItem], for key: String) {
+        lock.withLock { _feeds[key] = feed }
+    }
+
     var fails: Bool {
         get { lock.withLock { _fails } }
         set { lock.withLock { _fails = newValue } }
@@ -247,16 +328,18 @@ private final class FeedServer: HTTPTransport, @unchecked Sendable {
         var body = Data(#"{"ok":true}"#.utf8)
         if url.lastPathComponent == "feed" {
             let key = url.pathComponents.dropLast().last!
+            var feed = history(key)
             let isRefused = lock.withLock {
                 _requestedSpaces.append(key)
+                _unlockHeaders.append(request.value(forHTTPHeaderField: DeskProtocolConstants.localUnlockHeader))
+                feed = _feeds[key] ?? feed
                 return _fails
             }
             if isRefused { throw URLError(.dataNotAllowed) }
             while holdsAnswers { try await Task.sleep(for: .milliseconds(5)) }
-            var feed = history(key)
             if answersWithPrivateItem { feed[10] = item("\(key)-11", local: true) }
             body = try JSONEncoder().encode(
-                SpaceFeedResponse(ok: true, spaceKey: key, feed: feed, totalCount: 150, hasMore: false, updatedAt: 1)
+                SpaceFeedResponse(ok: true, spaceKey: answersAsSpace ?? key, feed: feed, totalCount: 150, hasMore: false, updatedAt: 1)
             )
         }
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)

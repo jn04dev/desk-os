@@ -224,6 +224,9 @@ public final class DeskStore {
     @ObservationIgnored private(set) var prefetchedFeedKeys: Set<String> = []
     /// The part of `prefetchedFeedKeys` that nobody has opened yet.
     @ObservationIgnored private var unopenedPrefetchedFeedKeys: Set<String> = []
+    /// Bumped for a Space key whenever what it stands for ends: the Space closed, another one took over the
+    /// key, or it turned private. A feed asked for before that must not be kept.
+    @ObservationIgnored private var spaceLifetimeGenerations: [String: UInt64] = [:]
 
     // Feature settings (persisted per device in UserDefaults)
     public private(set) var showSpacePreviewAndBranch: Bool = true
@@ -921,6 +924,7 @@ public final class DeskStore {
         feedPrefetchTask = nil
         prefetchedFeedKeys.removeAll()
         unopenedPrefetchedFeedKeys.removeAll()
+        spaceLifetimeGenerations.removeAll()
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
@@ -1971,6 +1975,7 @@ public final class DeskStore {
         defer {
             inFlightFeedHydrations.remove(spaceKey)
         }
+        let lifetime = spaceLifetimeGenerations[spaceKey]
         let pairingGen = await auth.currentPairingGeneration()
         let unlockGen = localUnlockGeneration
         do {
@@ -1978,6 +1983,7 @@ public final class DeskStore {
             guard isPaired,
                   await auth.currentPairingGeneration() == pairingGen,
                   unlockGen == localUnlockGeneration,
+                  lifetime == spaceLifetimeGenerations[spaceKey],
                   res.ok,
                   res.locked != true,
                   let liveSpace = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey })
@@ -2014,6 +2020,23 @@ public final class DeskStore {
             syncFeedSlices(from: snapshot, changedSpaceKeys: [spaceKey])
         } catch {
             // Non-fatal: WS select_space delta or next refresh will still hydrate the feed.
+        }
+    }
+
+    /// Call before `next` replaces `protocolSnapshot`. Forgets what was loaded for a key whose Space ends here.
+    private func endSpaceLifetimes(before next: DeskSnapshot) {
+        let nextByKey = Dictionary(next.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        for old in protocolSnapshot.spaces {
+            let new = nextByKey[old.spaceKey]
+            let isSameSpace = new?.workspaceId == old.workspaceId
+            guard !isSameSpace || (new?.isPrivateLocal == true && !old.isPrivateLocal) else { continue }
+            spaceLifetimeGenerations[old.spaceKey, default: 0] &+= 1
+            unopenedPrefetchedFeedKeys.remove(old.spaceKey)
+            if !isSameSpace {
+                prefetchedFeedKeys.remove(old.spaceKey)
+                hydratedFeedLRU.remove(old.spaceKey)
+                backgroundMergeMemo.removeValue(forKey: old.spaceKey)
+            }
         }
     }
 
@@ -2060,14 +2083,25 @@ public final class DeskStore {
 
     /// Returns whether the server answered.
     private func prefetchFeed(spaceKey: String) async -> Bool {
+        let lifetime = spaceLifetimeGenerations[spaceKey]
+        let revision = privateContentRevision
+        let storePairing = pairingGeneration
         let pairingGen = await auth.currentPairingGeneration()
-        guard let res = try? await api.fetchSpaceFeed(spaceKey: spaceKey, isPrefetch: true),
-              await auth.currentPairingGeneration() == pairingGen, isPaired
+        // Nobody asked for this Space, so the request must not open a private one: should it turn private on
+        // the way, the server refuses it.
+        guard let res = try? await api.fetchSpaceFeed(spaceKey: spaceKey, isPrefetch: true, allowLocalUnlockHeader: false),
+              await auth.currentPairingGeneration() == pairingGen, storePairing == pairingGeneration, isPaired,
+              !Task.isCancelled
         else { return false }
+        let live = protocolSnapshot.spaces.first { $0.spaceKey == spaceKey }
+        guard lifetime == spaceLifetimeGenerations[spaceKey], revision == privateContentRevision else {
+            // The answer is about a Space that is gone. One that took over its key may be loaded ahead itself.
+            if live?.isPrivateLocal == true { prefetchedFeedKeys.insert(spaceKey) }
+            return true
+        }
         prefetchedFeedKeys.insert(spaceKey)
-        guard res.ok, res.locked != true,
-              let space = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
-              space.isFeedTruncated, !space.isPrivateLocal,
+        guard res.ok, res.locked != true, res.spaceKey == spaceKey,
+              let space = live, space.isFeedTruncated, !space.isPrivateLocal,
               !res.feed.contains(where: \.local)
         else { return true }
         // Only into the cache: replacing `snapshot` here would re-render views for a Space nobody looks
@@ -3000,6 +3034,8 @@ public final class DeskStore {
         if localLockMode != nextLockMode {
             localLockMode = nextLockMode
         }
+
+        endSpaceLifetimes(before: wireSnap)
 
         // Preserve exact server wire snapshot so lazy hydration checks never confuse client LRU
         // restoration with server-authoritative full hydration.
