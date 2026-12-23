@@ -47,7 +47,6 @@ struct RootView: View {
             if paired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
             } else {
-                IOSInlineMarkdownCache.shared.removeAll()
                 FeedFinishedTextStore.shared.removeAll()
             }
         }

@@ -22,8 +22,7 @@ public struct BoundedLRUCacheStats: Equatable, Sendable {
 ///
 /// Backed by an index-based doubly-linked arena protected by `OSAllocatedUnfairLock` so lookups,
 /// insertions, promotions, and evictions run in O(1) with zero ARC reference cycles.
-/// Suitable for caching finished Feed texts in `DeskCore` and styled `AttributedString` runs in
-/// `DeskApp` / `DeskMacApp`.
+/// `FeedFinishedTextStore` keeps finished Feed texts in one.
 public final class BoundedLRUCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
     private struct Slot {
         var key: Key

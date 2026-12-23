@@ -16,7 +16,7 @@ import Foundation
 /// Link rules shared by the macOS and iOS selectable Feed text views.
 public enum FeedSelectableLinkRules {
     /// Parses one inline markdown piece (heading, paragraph or list item) the way the pre-1.5.2 Feed
-    /// `Text` path did (`MacInlineMarkdownCache` / `IOSInlineMarkdownCache`):
+    /// `Text` path did:
     /// `FileLinkParser.prepareInlineMarkdown` runs first, so `[label](file:///path with spaces.md)`
     /// stays a link and bare `/Users/...` file paths become links. Returns nil when the markdown
     /// parser rejects the text; callers then show it plain.

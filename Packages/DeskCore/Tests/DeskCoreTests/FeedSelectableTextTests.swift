@@ -296,6 +296,14 @@ struct FeedSelectableTextSourceGuardTests {
         }
     }
 
+    @Test("The Feed views keep no text cache of their own, which locking would not empty", arguments: [
+        "DeskMacApp/Views/MacFeedView.swift",
+        "DeskApp/Views/FeedTabView.swift",
+    ])
+    func feedViewsHaveNoTextCacheOfTheirOwn(path: String) throws {
+        #expect(!(try MacSourceGuard.strippedSource(path)).contains("BoundedLRUCache"))
+    }
+
     @Test("The renderer alone decides when a live reply leaves the native view", arguments: [
         ("MacRichMarkdownView", "DeskMacApp/Views/MacFeedView.swift"),
         ("RichMarkdownView", "DeskApp/Views/FeedTabView.swift"),

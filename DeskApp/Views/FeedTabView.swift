@@ -2181,27 +2181,9 @@ private struct FeedBubbleView: View, Equatable {
     }
 }
 
-struct InlineMarkdownCacheKey: Hashable, Sendable {
-    let text: String
-    let isDark: Bool
-}
-
-enum IOSInlineMarkdownCache {
-    static let shared = BoundedLRUCache<InlineMarkdownCacheKey, AttributedString>(
-        maxEntries: 1024,
-        maxTotalCost: 4 * 1024 * 1024
-    )
-
-    static func attributedString(for content: String, palette: DeskPalette) -> AttributedString {
-        let key = InlineMarkdownCacheKey(text: content, isDark: palette.isDark)
-        let byteCost = max(1, content.utf8.count)
-        return shared.getOrInsert(key, cost: byteCost) {
-            makeAttributedString(for: content, palette: palette)
-        }
-    }
-
-    /// Styles `content` without touching the cache. The streaming reply's open tail uses this: its
-    /// text changes on every update, so caching it would only evict settled rows (JND-113).
+/// Styles the inline Markdown of a growing reply's blocks. Not cached: each block is an `Equatable`
+/// view, so it is styled only when its text changes, and the text may belong to a private Space.
+enum IOSInlineMarkdown {
     static func makeAttributedString(for content: String, palette: DeskPalette) -> AttributedString {
         let prepared = FileLinkParser.prepareInlineMarkdown(content)
         guard var attributed = try? AttributedString(
@@ -2223,7 +2205,7 @@ enum IOSInlineMarkdownCache {
         return attributed
     }
 
-    /// Uncached styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
+    /// Styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
     /// order (heading or paragraph: one; list: one per item; other blocks: none).
     static func makeStyledPieces(for block: MarkdownBlock, palette: DeskPalette) -> [AttributedString] {
         switch block {
@@ -2341,7 +2323,7 @@ private struct MarkdownBlockView: View, Equatable {
 }
 
 /// Styles a block of the streaming reply's open tail once per update, outside the reveal, which runs
-/// again when it ends. Never cached: the text keeps changing.
+/// again when it ends.
 private struct MarkdownRevealingBlock: View {
     let block: MarkdownBlock
     let isFirst: Bool
@@ -2356,7 +2338,7 @@ private struct MarkdownRevealingBlock: View {
             isFirst: isFirst,
             isQuoted: isQuoted,
             reveal: reveal,
-            pieces: IOSInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
+            pieces: IOSInlineMarkdown.makeStyledPieces(for: block, palette: palette)
         )
     }
 }
@@ -2462,7 +2444,7 @@ private struct MarkdownRevealTextRenderer: TextRenderer {
     }
 }
 
-/// Draws one Markdown block. `styledPieces` (live tail) replaces the inline cache lookups;
+/// Draws one Markdown block. `styledPieces` (live tail) is its inline text, already styled;
 /// `revealFrame` (live tail) limits the drawn glyphs. Settled blocks pass `nil` for both.
 private struct MarkdownBlockContent: View {
     let block: MarkdownBlock
@@ -2595,7 +2577,7 @@ private struct MarkdownBlockContent: View {
         if let styledPieces, styledPieces.indices.contains(piece) {
             return Text(styledPieces[piece])
         }
-        return Text(IOSInlineMarkdownCache.attributedString(for: content, palette: palette))
+        return Text(IOSInlineMarkdown.makeAttributedString(for: content, palette: palette))
     }
 
     private func headingFont(for level: Int) -> Font {

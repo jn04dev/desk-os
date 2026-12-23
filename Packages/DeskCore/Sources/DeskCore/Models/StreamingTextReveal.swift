@@ -213,8 +213,8 @@ public struct MarkdownStreamRevealState: Equatable, Sendable {
 }
 
 /// Which feed entry is the reply an agent is streaming right now: the last entry of a working Space
-/// when it is an assistant message. Only that row parses incrementally, skips the shared Markdown
-/// cache and reveals new text; every other row is settled.
+/// when it is an assistant message. Only that row can grow on screen and reveal new text; every other
+/// row is settled.
 public enum FeedStreamingTail {
     public static func liveEntryID(in entries: [FeedDisplayEntry], isWorking: Bool) -> String? {
         guard isWorking, let last = entries.last, case .message(let item) = last, item.role == .assistant else {
