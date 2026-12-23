@@ -66,6 +66,10 @@ public final class DeskStore {
 
     public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
     public static let defaultLazyFeedRestFallbackDelay: TimeInterval = 0.4
+    /// How long nothing must have been opened before feeds are loaded ahead of time.
+    public static let defaultFeedPrefetchDelay: TimeInterval = 2
+    /// At most this many Spaces are loaded ahead and still unopened.
+    static let maxUnopenedPrefetchedFeeds = 3
     /// While no Desk window is visible, snapshots are applied at most this often (newest wins).
     public static let defaultHiddenSnapshotApplyInterval: TimeInterval = 1.0
 
@@ -201,6 +205,12 @@ public final class DeskStore {
     /// it changes (JND-120).
     public private(set) var isLowPowerMode: Bool = false
     @ObservationIgnored private var inFlightFeedHydrations: Set<String> = []
+    @ObservationIgnored private let feedPrefetchDelay: TimeInterval
+    @ObservationIgnored private var feedPrefetchTask: Task<Void, Never>?
+    /// Spaces loaded ahead since pairing: each one only once, so a busy Space is never polled.
+    @ObservationIgnored private(set) var prefetchedFeedKeys: Set<String> = []
+    /// The part of `prefetchedFeedKeys` that nobody has opened yet.
+    @ObservationIgnored private var unopenedPrefetchedFeedKeys: Set<String> = []
 
     // Feature settings (persisted per device in UserDefaults)
     public private(set) var showSpacePreviewAndBranch: Bool = true
@@ -316,6 +326,7 @@ public final class DeskStore {
         optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval,
         startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay,
         lazyFeedRestFallbackDelay: TimeInterval = DeskStore.defaultLazyFeedRestFallbackDelay,
+        feedPrefetchDelay: TimeInterval = DeskStore.defaultFeedPrefetchDelay,
         hydratedFeedLRUCapacity: Int = SpaceFeedLRUCache.defaultCapacity,
         hiddenSnapshotApplyInterval: TimeInterval = DeskStore.defaultHiddenSnapshotApplyInterval
     ) {
@@ -331,6 +342,7 @@ public final class DeskStore {
         self.optimisticSendTimeoutInterval = optimisticSendTimeoutInterval
         self.startupSnapshotFallbackDelay = startupSnapshotFallbackDelay
         self.lazyFeedRestFallbackDelay = lazyFeedRestFallbackDelay
+        self.feedPrefetchDelay = feedPrefetchDelay
         self.hydratedFeedLRU = SpaceFeedLRUCache(capacity: hydratedFeedLRUCapacity)
         self.viewedTracker = SpaceViewedTracker(defaults: defaults)
         self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
@@ -877,6 +889,10 @@ public final class DeskStore {
         localUnlockExpiryTask?.cancel()
         lazyFeedFallbackTask?.cancel()
         lazyFeedFallbackTask = nil
+        feedPrefetchTask?.cancel()
+        feedPrefetchTask = nil
+        prefetchedFeedKeys.removeAll()
+        unopenedPrefetchedFeedKeys.removeAll()
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
@@ -1744,6 +1760,7 @@ public final class DeskStore {
             selectedPaneId = space.primaryPaneId
         }
         defaults.set(space.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
+        showPrefetchedFeed(spaceKey: space.spaceKey)
         hydratedFeedLRU.touch(space.spaceKey)
         _ = feedSlice(for: space.spaceKey)
 
@@ -1782,6 +1799,11 @@ public final class DeskStore {
                 }
             }
         }
+
+        // Start the wait over, so nothing is loaded ahead while the user hops from Space to Space.
+        feedPrefetchTask?.cancel()
+        feedPrefetchTask = nil
+        scheduleFeedPrefetch()
     }
 
     private func isWireSpaceFeedTruncated(_ spaceKey: String) -> Bool {
@@ -1852,6 +1874,90 @@ public final class DeskStore {
         } catch {
             // Non-fatal: WS select_space delta or next refresh will still hydrate the feed.
         }
+    }
+
+    // MARK: Feed prefetch
+
+    /// The Space to load ahead next: one that waits for the user first, then the most recently active.
+    /// Private Spaces are never loaded ahead, not even while they are unlocked.
+    private var nextFeedPrefetchKey: String? {
+        guard isPaired, isSnapshotStreamConnected, appPresentation == .visible, !isLowPowerMode,
+              hydratedFeedLRU.hasRoom,
+              unopenedPrefetchedFeedKeys.count(where: { hydratedFeedLRU.entry(for: $0) != nil })
+                  < Self.maxUnopenedPrefetchedFeeds
+        else { return nil }
+        func waitsForUser(_ space: Space) -> Bool { space.isBlocked || space.openDecisionCount > 0 }
+        return protocolSnapshot.spaces
+            .filter {
+                $0.isFeedTruncated
+                    && $0.spaceKey != effectiveSelectedSpaceKey
+                    && !prefetchedFeedKeys.contains($0.spaceKey)
+                    && hydratedFeedLRU.entry(for: $0.spaceKey) == nil
+                    && !$0.isPrivateLocal
+            }
+            .max {
+                waitsForUser($0) == waitsForUser($1) ? $0.updatedAt < $1.updatedAt : waitsForUser($1)
+            }?
+            .spaceKey
+    }
+
+    /// Under `lazy-feeds-v1` a Space that was never opened has only its last three messages here. Loads
+    /// a few likely ones when nothing else is going on, one at a time, so that opening them is instant.
+    private func scheduleFeedPrefetch() {
+        guard feedPrefetchTask == nil, nextFeedPrefetchKey != nil else { return }
+        feedPrefetchTask = Task { [weak self, feedPrefetchDelay] in
+            try? await Task.sleep(for: .seconds(feedPrefetchDelay))
+            while !Task.isCancelled, let self, let spaceKey = self.nextFeedPrefetchKey {
+                // After a failure (on a metered network each one fails) the task stays set, so nothing
+                // is tried again before the next Space switch.
+                guard await self.prefetchFeed(spaceKey: spaceKey) else { return }
+            }
+            guard !Task.isCancelled else { return }
+            self?.feedPrefetchTask = nil
+        }
+    }
+
+    /// Returns whether the server answered.
+    private func prefetchFeed(spaceKey: String) async -> Bool {
+        let pairingGen = await auth.currentPairingGeneration()
+        guard let res = try? await api.fetchSpaceFeed(spaceKey: spaceKey, isPrefetch: true),
+              await auth.currentPairingGeneration() == pairingGen, isPaired
+        else { return false }
+        prefetchedFeedKeys.insert(spaceKey)
+        guard res.ok, res.locked != true,
+              let space = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+              space.isFeedTruncated, !space.isPrivateLocal,
+              !res.feed.contains(where: \.local)
+        else { return true }
+        // Only into the cache: replacing `snapshot` here would re-render views for a Space nobody looks
+        // at, and `protocolSnapshot` must stay exactly what the server sent.
+        hydratedFeedLRU.storePrefetched(
+            spaceKey: spaceKey,
+            feed: res.feed,
+            totalCount: res.totalCount,
+            updatedAt: res.updatedAt ?? space.updatedAt
+        )
+        unopenedPrefetchedFeedKeys.insert(spaceKey)
+        return true
+    }
+
+    /// Puts a prefetched feed on screen if no snapshot has been applied since it arrived.
+    private func showPrefetchedFeed(spaceKey: String) {
+        guard unopenedPrefetchedFeedKeys.remove(spaceKey) != nil,
+              let wire = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+              wire.isFeedTruncated,
+              !wire.isPrivateLocal,
+              let feed = hydratedFeedLRU.mergeBackgroundPreview(
+                  spaceKey: spaceKey,
+                  previewTail: wire.feed,
+                  totalCount: wire.feedTotalCount,
+                  updatedAt: wire.updatedAt,
+                  isPrivateLocal: false
+              ),
+              snapshot.spaces.first(where: { $0.spaceKey == spaceKey })?.feed != feed
+        else { return }
+        snapshot = snapshot.replacingFeed(forSpaceKey: spaceKey, feed: feed, totalCount: wire.feedTotalCount, truncated: true)
+        syncFeedSlices(from: snapshot, changedSpaceKeys: [spaceKey])
     }
 
     /// Selects a Space by its `spaceKey` (used by notification tap routing and cross-Space banners).
@@ -2926,6 +3032,7 @@ public final class DeskStore {
         )
         wakeAllStartupSnapshotWaiters()
         detectAndDispatchLocalAlerts(snap)
+        scheduleFeedPrefetch()
     }
 
     /// Updates feed slices for changed Spaces. Only the viewed Space's slice is regrouped now; other

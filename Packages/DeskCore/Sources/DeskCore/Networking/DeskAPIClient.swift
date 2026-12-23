@@ -908,16 +908,23 @@ public final class DeskAPIClient: Sendable {
 
     /// Fetches a single Space's full feed via `GET /api/spaces/:spaceKey/feed?limit=<limit>` (used by `lazy-feeds-v1`).
     /// Decodes `locked: true` responses cleanly on HTTP 403/423 so private remote boundaries fail closed.
-    public func fetchSpaceFeed(spaceKey: String, limit: Int = 150) async throws -> SpaceFeedResponse {
+    /// With `isPrefetch` the system refuses the request on cellular, a hotspot or in Low Data Mode.
+    public func fetchSpaceFeed(spaceKey: String, limit: Int = 150, isPrefetch: Bool = false) async throws -> SpaceFeedResponse {
         let encodedSpace = encodePathSegment(spaceKey)
         let clampedLimit = max(1, min(limit, 150))
-        let built = try await buildRequest(
+        var built = try await buildRequest(
             method: "GET",
             path: "/api/spaces/\(encodedSpace)/feed",
             queryItems: [URLQueryItem(name: "limit", value: String(clampedLimit))],
             requiresAuth: true,
             allowLocalUnlockHeader: true
         )
+        if isPrefetch {
+            #if !canImport(FoundationNetworking) // Linux has neither.
+            built.request.allowsExpensiveNetworkAccess = false
+            built.request.allowsConstrainedNetworkAccess = false
+            #endif
+        }
         let (data, http) = try await executeRaw(built, retrySessionOn401: true)
         if (200...299).contains(http.statusCode) {
             do {

@@ -445,6 +445,16 @@ public struct SpaceFeedLRUCache: Sendable, Equatable {
         evictIfNeeded()
     }
 
+    public var hasRoom: Bool { entries.count < capacity }
+
+    /// Stores the feed of a Space nobody has opened yet, as the least-recently used one: it never pushes
+    /// out a viewed Space (nothing is stored without room) and is the first to go when one needs room.
+    public mutating func storePrefetched(spaceKey: String, feed: [FeedItem], totalCount: Int?, updatedAt: Double) {
+        guard hasRoom, entries[spaceKey] == nil else { return }
+        entries[spaceKey] = Entry(feed: feed, totalCount: totalCount, updatedAt: updatedAt, isPrivateLocal: false)
+        recencyOrder.insert(spaceKey, at: 0)
+    }
+
     /// Marks an existing cached Space as most-recently used (e.g. when switching back to it).
     public mutating func touch(_ spaceKey: String) {
         guard entries[spaceKey] != nil else { return }
