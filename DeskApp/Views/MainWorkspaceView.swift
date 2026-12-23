@@ -9,11 +9,8 @@ struct MainWorkspaceView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
 
-    // Left slide-out navigation shelf state
-    @State private var isShelfOpen = false
-    @State private var shelfSection: NavigationShelfSection = .spaces
-    @GestureState private var edgeOpenDragX: CGFloat = 0
-    @GestureState private var shelfCloseDragX: CGFloat = 0
+    // Left slide-out navigation shelf. `body` must not read it: see `NavigationShelfState`.
+    @State private var shelf = NavigationShelfState()
 
     // Action & document sheets
     @State private var showSettings = false
@@ -54,16 +51,12 @@ struct MainWorkspaceView: View {
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MainWorkspaceView")
-        GeometryReader { geo in
-            let drawerWidth = min(320, max(276, geo.size.width * 0.84))
-            let closedOffset = -(drawerWidth + 2)
-            let activeDragX: CGFloat = isShelfOpen ? shelfCloseDragX : edgeOpenDragX
-            let isDragging = edgeOpenDragX != 0 || shelfCloseDragX != 0
-            let baseOffset: CGFloat = isShelfOpen ? 0 : closedOffset
-            let clampedOffset = min(0, max(closedOffset, baseOffset + activeDragX))
-            let openProgress = drawerWidth > 0 ? max(0, min(1, (clampedOffset - closedOffset) / -closedOffset)) : 0
-
-            ZStack(alignment: .leading) {
+        ShelfContainer(
+            shelf: shelf,
+            animation: shelfAnimation,
+            onEdgeDrag: { dismissKeyboard() },
+            onClose: { closeShelf() },
+            workspace: {
                 // Main Ultra-Minimalist Workspace Surface
                 VStack(spacing: 0) {
                     headerBar
@@ -132,24 +125,11 @@ struct MainWorkspaceView: View {
                     }
                 }
                 .background(palette.canvas)
-                .simultaneousGesture(edgeOpenDragGesture(drawerWidth: drawerWidth))
-
-                // Dimmed Scrim behind Open Shelf (smoothly fades in and out in lockstep with shelf)
-                Color.black
-                    .opacity((palette.isDark ? 0.56 : 0.32) * openProgress)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(isShelfOpen || isDragging)
-                    .onTapGesture {
-                        closeShelf()
-                    }
-                    .gesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
-                    .animation(isDragging ? nil : shelfAnimation, value: openProgress)
-                    .zIndex(10)
-
-                // Classic Left Slide-Out Navigation Shelf
+            },
+            drawer: {
                 NavigationShelfView(
                     store: store,
-                    selectedSection: $shelfSection,
+                    shelf: shelf,
                     onDismiss: { closeShelf() },
                     onSelectSpace: { space in
                         store.selectSpace(space)
@@ -167,23 +147,8 @@ struct MainWorkspaceView: View {
                     onOpenSettings: { showSettings = true },
                     onInspectRoadmap: { target in selectedRoadmapTarget = target }
                 )
-                .frame(width: drawerWidth)
-                .offset(x: reduceMotion ? 0 : clampedOffset)
-                .opacity(reduceMotion ? openProgress : 1)
-                .shadow(
-                    color: Color.black.opacity((palette.isDark ? 0.50 : 0.18) * openProgress),
-                    radius: 22,
-                    x: 8,
-                    y: 0
-                )
-                .animation(isDragging ? nil : shelfAnimation, value: clampedOffset)
-                .animation(isDragging ? nil : shelfAnimation, value: openProgress)
-                .allowsHitTesting(isShelfOpen || isDragging)
-                .accessibilityHidden(!isShelfOpen)
-                .simultaneousGesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
-                .zIndex(20)
             }
-        }
+        )
         .onChange(of: store.selectedTab) { _, nextTab in
             if nextTab != .feed {
                 dismissKeyboard()
@@ -337,86 +302,17 @@ struct MainWorkspaceView: View {
     private func openShelf(to section: NavigationShelfSection = .spaces) {
         dismissKeyboard()
         DeskHaptics.light()
-        shelfSection = section
+        shelf.section = section
         withAnimation(shelfAnimation) {
-            isShelfOpen = true
+            shelf.isOpen = true
         }
     }
 
     private func closeShelf() {
         DeskHaptics.light()
         withAnimation(shelfAnimation) {
-            isShelfOpen = false
+            shelf.isOpen = false
         }
-    }
-
-    private func edgeOpenDragGesture(drawerWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .updating($edgeOpenDragX) { value, state, _ in
-                guard !isShelfOpen, value.startLocation.x < 28 else {
-                    state = 0
-                    return
-                }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard dx > 0, abs(dx) > abs(dy) * 1.25 else {
-                    state = 0
-                    return
-                }
-                state = min(drawerWidth, dx)
-            }
-            .onChanged { value in
-                guard !isShelfOpen, value.startLocation.x < 28 else { return }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                if dx > 12, abs(dx) > abs(dy) * 1.25 {
-                    dismissKeyboard()
-                }
-            }
-            .onEnded { value in
-                guard !isShelfOpen, value.startLocation.x < 28 else { return }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard dx > 0, abs(dx) > abs(dy) * 1.25 else { return }
-                let predicted = value.predictedEndTranslation.width
-                let shouldOpen = dx > drawerWidth * 0.30 || predicted > drawerWidth * 0.45
-                if shouldOpen {
-                    DeskHaptics.light()
-                    withAnimation(shelfAnimation) {
-                        isShelfOpen = true
-                    }
-                }
-            }
-    }
-
-    private func shelfCloseDragGesture(drawerWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .updating($shelfCloseDragX) { value, state, _ in
-                guard isShelfOpen else {
-                    state = 0
-                    return
-                }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard dx < 0, abs(dx) > abs(dy) * 1.25 else {
-                    state = 0
-                    return
-                }
-                state = max(-drawerWidth, dx)
-            }
-            .onEnded { value in
-                guard isShelfOpen else { return }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard dx < 0, abs(dx) > abs(dy) * 1.25 else { return }
-                let predicted = value.predictedEndTranslation.width
-                let shouldClose = dx < -drawerWidth * 0.30 || predicted < -drawerWidth * 0.45
-                if shouldClose {
-                    withAnimation(shelfAnimation) {
-                        isShelfOpen = false
-                    }
-                }
-            }
     }
 
     private func dismissKeyboard() {
@@ -1036,5 +932,163 @@ private struct SessionMetadataStripView: View {
         case .warning: return palette.waiting.opacity(0.38)
         case .critical: return palette.blocked.opacity(0.42)
         }
+    }
+}
+
+/// Slides the navigation shelf over the workspace. The drag state, the offset and the width live here, and
+/// both children arrive already built, so a finger moving the shelf (or the keyboard changing the height)
+/// re-runs only this body and neither the Feed nor the shelf's pages.
+private struct ShelfContainer<Workspace: View, Drawer: View>: View {
+    let shelf: NavigationShelfState
+    let animation: Animation
+    let onEdgeDrag: () -> Void
+    let onClose: () -> Void
+    private let workspace: Workspace
+    private let drawer: Drawer
+
+    @Environment(\.deskPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var edgeOpenDragX: CGFloat = 0
+    @GestureState private var shelfCloseDragX: CGFloat = 0
+    /// Zero until the first layout; the closed shelf is outside the screen at every width.
+    @State private var width: CGFloat = 0
+
+    init(
+        shelf: NavigationShelfState,
+        animation: Animation,
+        onEdgeDrag: @escaping () -> Void,
+        onClose: @escaping () -> Void,
+        @ViewBuilder workspace: () -> Workspace,
+        @ViewBuilder drawer: () -> Drawer
+    ) {
+        self.shelf = shelf
+        self.animation = animation
+        self.onEdgeDrag = onEdgeDrag
+        self.onClose = onClose
+        self.workspace = workspace()
+        self.drawer = drawer()
+    }
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("ShelfContainer")
+        let drawerWidth = min(320, max(276, width * 0.84))
+        let closedOffset = -(drawerWidth + 2)
+        let activeDragX: CGFloat = shelf.isOpen ? shelfCloseDragX : edgeOpenDragX
+        let isDragging = edgeOpenDragX != 0 || shelfCloseDragX != 0
+        let baseOffset: CGFloat = shelf.isOpen ? 0 : closedOffset
+        let clampedOffset = min(0, max(closedOffset, baseOffset + activeDragX))
+        let openProgress = max(0, min(1, (clampedOffset - closedOffset) / -closedOffset))
+
+        ZStack(alignment: .leading) {
+            workspace
+                .simultaneousGesture(edgeOpenDragGesture(drawerWidth: drawerWidth))
+
+            // Dimmed Scrim behind Open Shelf (smoothly fades in and out in lockstep with shelf)
+            Color.black
+                .opacity((palette.isDark ? 0.56 : 0.32) * openProgress)
+                .ignoresSafeArea()
+                .allowsHitTesting(shelf.isOpen || isDragging)
+                .onTapGesture {
+                    onClose()
+                }
+                .gesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
+                .animation(isDragging ? nil : animation, value: openProgress)
+                .zIndex(10)
+
+            // Classic Left Slide-Out Navigation Shelf. It stays mounted while closed, so its pages keep
+            // their scroll position, drafts and filters.
+            drawer
+                .deskSurfaceCovered(when: !shelf.isOpen && !isDragging)
+                .frame(width: drawerWidth)
+                .offset(x: reduceMotion ? 0 : clampedOffset)
+                .opacity(reduceMotion ? openProgress : 1)
+                .shadow(
+                    color: Color.black.opacity((palette.isDark ? 0.50 : 0.18) * openProgress),
+                    radius: 22,
+                    x: 8,
+                    y: 0
+                )
+                .animation(isDragging ? nil : animation, value: clampedOffset)
+                .animation(isDragging ? nil : animation, value: openProgress)
+                .allowsHitTesting(shelf.isOpen || isDragging)
+                .accessibilityHidden(!shelf.isOpen)
+                .simultaneousGesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
+                .zIndex(20)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            width = newWidth
+        }
+    }
+
+    private func edgeOpenDragGesture(drawerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .updating($edgeOpenDragX) { value, state, _ in
+                guard !shelf.isOpen, value.startLocation.x < 28 else {
+                    state = 0
+                    return
+                }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx > 0, abs(dx) > abs(dy) * 1.25 else {
+                    state = 0
+                    return
+                }
+                state = min(drawerWidth, dx)
+            }
+            .onChanged { value in
+                guard !shelf.isOpen, value.startLocation.x < 28 else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if dx > 12, abs(dx) > abs(dy) * 1.25 {
+                    onEdgeDrag()
+                }
+            }
+            .onEnded { value in
+                guard !shelf.isOpen, value.startLocation.x < 28 else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx > 0, abs(dx) > abs(dy) * 1.25 else { return }
+                let predicted = value.predictedEndTranslation.width
+                let shouldOpen = dx > drawerWidth * 0.30 || predicted > drawerWidth * 0.45
+                if shouldOpen {
+                    DeskHaptics.light()
+                    withAnimation(animation) {
+                        shelf.isOpen = true
+                    }
+                }
+            }
+    }
+
+    private func shelfCloseDragGesture(drawerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .updating($shelfCloseDragX) { value, state, _ in
+                guard shelf.isOpen else {
+                    state = 0
+                    return
+                }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx < 0, abs(dx) > abs(dy) * 1.25 else {
+                    state = 0
+                    return
+                }
+                state = max(-drawerWidth, dx)
+            }
+            .onEnded { value in
+                guard shelf.isOpen else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dx < 0, abs(dx) > abs(dy) * 1.25 else { return }
+                let predicted = value.predictedEndTranslation.width
+                let shouldClose = dx < -drawerWidth * 0.30 || predicted < -drawerWidth * 0.45
+                if shouldClose {
+                    withAnimation(animation) {
+                        shelf.isOpen = false
+                    }
+                }
+            }
     }
 }

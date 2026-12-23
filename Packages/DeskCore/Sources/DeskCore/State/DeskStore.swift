@@ -3368,11 +3368,7 @@ public final class DeskStore {
     }
 
     /// Matches a queue item's `spaceId` or `spaceLabel` against active Spaces.
-    public func resolveReviewQueueSpace(for item: ReviewQueueItem) -> Space? {
-        Self.resolveReviewQueueSpace(for: item, in: snapshot.spaces)
-    }
-
-    private static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
+    nonisolated static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
         if let rawId = item.spaceId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawId.isEmpty {
             if let match = spaces.first(where: {
                 $0.spaceKey == rawId || $0.workspaceId == rawId || $0.label.caseInsensitiveCompare(rawId) == .orderedSame

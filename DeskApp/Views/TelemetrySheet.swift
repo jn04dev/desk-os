@@ -11,44 +11,30 @@ struct TelemetryContentView: View {
     let onRollover: (Space) -> Void
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
+    @State private var hiddenContent = HiddenContentCache<ShelfFleetContent>()
     @State private var showMinisDisclosure = false
     @State private var showQuotaDetails = false
     @State private var tokenWindowDays: Int = 30
 
-    private var telemetry: FleetTelemetry { store.telemetrySnapshot }
-
     var body: some View {
-        let baseSnapshot = store.snapshot
-        let liveSnapshot = DeskSnapshot(
-            schemaVersion: baseSnapshot.schemaVersion,
-            generatedAt: store.lastSnapshotGeneratedAt > 0 ? store.lastSnapshotGeneratedAt : baseSnapshot.generatedAt,
-            port: baseSnapshot.port,
-            portKind: baseSnapshot.portKind,
-            herdrOnline: baseSnapshot.herdrOnline,
-            herdrError: baseSnapshot.herdrError,
-            spaces: baseSnapshot.spaces,
-            decisions: baseSnapshot.decisions,
-            permissions: baseSnapshot.permissions,
-            rolloverCandidates: baseSnapshot.rolloverCandidates,
-            voice: baseSnapshot.voice,
-            telemetry: telemetry,
-            reviewQueue: baseSnapshot.reviewQueue,
-            security: baseSnapshot.security
-        )
-        let strip = FleetDashboardFormatter.healthStrip(snapshot: liveSnapshot)
-        let groups = FleetDashboardFormatter.reviewGroups(snapshot: baseSnapshot)
+        let _ = DeskBodyRunCounter.tick("TelemetryContentView")
+        // The closed shelf stays mounted: it keeps this content and stops following the store.
+        let content = hiddenContent.content(isShown: surfaceVisibility.isOnScreen, store: store) {
+            ShelfFleetContent(store: store)
+        }
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // 1. Top Health Strip
-                healthStripSection(strip: strip)
+                healthStripSection(content)
 
                 // 2. Fleet & Session Review (centerpiece)
-                sessionReviewSection(groups: groups)
+                sessionReviewSection(content)
 
                 // 3. Quotas & Burn (compact bottom section, Details collapsed by default)
                 IOSFleetQuotasSection(
-                    telemetry: telemetry,
+                    telemetry: content.telemetry,
                     showDetails: $showQuotaDetails,
                     tokenWindowDays: $tokenWindowDays
                 )
@@ -62,8 +48,9 @@ struct TelemetryContentView: View {
 
     // MARK: - Section 1: Top Health Strip
 
-    private func healthStripSection(strip: FleetHealthStripSummary) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func healthStripSection(_ content: ShelfFleetContent) -> some View {
+        let strip = content.healthStrip
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 sectionEyebrow("HEALTH")
                 Spacer()
@@ -122,7 +109,7 @@ struct TelemetryContentView: View {
             }
 
             if showMinisDisclosure {
-                minisDisclosureCard
+                minisDisclosureCard(machines: content.telemetry.machines)
                     .transition(.opacity)
             }
         }
@@ -170,14 +157,14 @@ struct TelemetryContentView: View {
         .overlay(Capsule().strokeBorder(border, lineWidth: 1))
     }
 
-    private var minisDisclosureCard: some View {
+    private func minisDisclosureCard(machines: [MachineTelemetry]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if telemetry.machines.isEmpty {
+            if machines.isEmpty {
                 Text("Waiting for machine telemetry...")
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.inkTertiary)
             } else {
-                ForEach(Array(telemetry.machines.enumerated()), id: \.element.id) { index, machine in
+                ForEach(Array(machines.enumerated()), id: \.element.id) { index, machine in
                     if index > 0 {
                         Rectangle()
                             .fill(palette.hairline)
@@ -197,12 +184,13 @@ struct TelemetryContentView: View {
 
     // MARK: - Section 2: Fleet & Session Review (Centerpiece)
 
-    private func sessionReviewSection(groups: [FleetSpaceReviewGroup]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func sessionReviewSection(_ content: ShelfFleetContent) -> some View {
+        let groups = content.reviewGroups
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 sectionEyebrow("FLEET & SESSION REVIEW")
                 Spacer()
-                Text("\(store.snapshot.spaces.count) Space\(store.snapshot.spaces.count == 1 ? "" : "s")")
+                Text("\(content.spaceCount) Space\(content.spaceCount == 1 ? "" : "s")")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
                     .foregroundStyle(palette.inkTertiary)
             }
@@ -245,7 +233,7 @@ struct TelemetryContentView: View {
                             ForEach(group.rows) { row in
                                 FleetSpaceReviewCard(
                                     row: row,
-                                    isRollingOver: store.isRollingOver,
+                                    isRollingOver: content.isRollingOver,
                                     onOpen: { onSelectSpace(row.space) },
                                     onRollover: { onRollover(row.space) }
                                 )

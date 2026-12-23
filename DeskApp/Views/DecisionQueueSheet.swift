@@ -12,49 +12,24 @@ struct DecisionQueueContentView: View {
     var onDismissShelf: () -> Void = {}
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
 
+    @State private var hiddenContent = HiddenContentCache<ShelfAgendaContent>()
     @State private var showHistory = false
     @State private var newTaskTitle = ""
     @State private var newTaskHighPriority = false
     @State private var isSubmittingTask = false
     @FocusState private var quickAddFocused: Bool
 
-    private var activePermissions: [PermissionPrompt] {
-        store.visiblePermissions
-    }
-
-    private var openDecisions: [DecisionCard] {
-        store.openDecisions
-    }
-
-    private var openReviewItems: [ReviewQueueItem] {
-        store.deduplicatedOpenReviewQueueItems
-    }
-
-    private var resolvedDecisions: [DecisionCard] {
-        store.resolvedDecisions
-    }
-
-    private var completedReviewItems: [ReviewQueueItem] {
-        store.deduplicatedCompletedReviewQueueItems
-    }
-
-    private var needsApprovalCount: Int {
-        store.unifiedQueueNeedsApprovalCount
-    }
-
-    private var historyCount: Int {
-        resolvedDecisions.count + completedReviewItems.count
-    }
-
-    private var isQueueClear: Bool {
-        activePermissions.isEmpty && openDecisions.isEmpty && openReviewItems.isEmpty
-    }
-
     var body: some View {
+        let _ = DeskBodyRunCounter.tick("DecisionQueueContentView")
+        // The closed shelf stays mounted: it keeps this content and stops following the store.
+        let content = hiddenContent.content(isShown: surfaceVisibility.isOnScreen, store: store) {
+            ShelfAgendaContent(store: store)
+        }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if isQueueClear {
+                if content.isClear {
                     VStack(spacing: 8) {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 26))
@@ -78,20 +53,20 @@ struct DecisionQueueContentView: View {
                 }
 
                 // MARK: Group 1 — Needs Approval / Decisions
-                if !activePermissions.isEmpty || !openDecisions.isEmpty {
+                if !content.permissions.isEmpty || !content.openDecisions.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         groupHeader(
                             title: "NEEDS APPROVAL / DECISIONS",
-                            count: needsApprovalCount,
-                            tint: activePermissions.isEmpty ? palette.accent : palette.blocked
+                            count: content.needsApprovalCount,
+                            tint: content.permissions.isEmpty ? palette.accent : palette.blocked
                         )
 
-                        ForEach(activePermissions) { perm in
+                        ForEach(content.permissions) { perm in
                             PermissionAlertCard(
                                 prompt: perm,
                                 showSpaceBadge: true,
                                 compact: true,
-                                showAgentOptionButtons: store.showAgentOptionButtons,
+                                showAgentOptionButtons: content.showAgentOptionButtons,
                                 onSelectSpace: {
                                     if let space = store.snapshot.spaces.first(where: { $0.spaceKey == perm.spaceKey }) {
                                         onSelectSpace(space)
@@ -115,7 +90,7 @@ struct DecisionQueueContentView: View {
                             )
                         }
 
-                        ForEach(openDecisions) { card in
+                        ForEach(content.openDecisions) { card in
                             DecisionCardRow(
                                 store: store,
                                 card: card,
@@ -133,14 +108,14 @@ struct DecisionQueueContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     groupHeader(
                         title: "REVIEW QUEUE",
-                        count: openReviewItems.count,
-                        tint: openReviewItems.contains(where: { $0.priority == .high }) ? palette.accent : palette.inkSecondary
+                        count: content.openReviewItems.count,
+                        tint: content.openReviewItems.contains(where: { $0.priority == .high }) ? palette.accent : palette.inkSecondary
                     )
 
                     quickAddRow
 
-                    if openReviewItems.isEmpty {
-                        if !isQueueClear {
+                    if content.openReviewItems.isEmpty {
+                        if !content.isClear {
                             Text("No review items or tasks queued.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.inkTertiary)
@@ -148,10 +123,11 @@ struct DecisionQueueContentView: View {
                                 .padding(.vertical, 2)
                         }
                     } else {
-                        ForEach(openReviewItems) { item in
+                        ForEach(content.openReviewItems) { item in
                             UnifiedReviewQueueRow(
                                 store: store,
                                 item: item,
+                                resolvedSpace: content.space(for: item),
                                 onSelectSpace: onSelectSpace,
                                 onDismissShelf: onDismissShelf
                             )
@@ -160,7 +136,7 @@ struct DecisionQueueContentView: View {
                 }
 
                 // MARK: Group 3 — History (collapsed by default)
-                if historyCount > 0 {
+                if content.historyCount > 0 {
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
                             DeskHaptics.light()
@@ -180,7 +156,7 @@ struct DecisionQueueContentView: View {
                                     .tracking(0.9)
                                     .foregroundStyle(palette.inkTertiary)
 
-                                Text("\(historyCount)")
+                                Text("\(content.historyCount)")
                                     .font(.system(size: 9.5, weight: .bold, design: .monospaced).monospacedDigit())
                                     .foregroundStyle(palette.inkSecondary)
                                     .padding(.horizontal, 6)
@@ -194,10 +170,10 @@ struct DecisionQueueContentView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(showHistory ? "Collapse History (\(historyCount))" : "Expand History (\(historyCount))")
+                        .accessibilityLabel(showHistory ? "Collapse History (\(content.historyCount))" : "Expand History (\(content.historyCount))")
 
                         if showHistory {
-                            ForEach(resolvedDecisions) { card in
+                            ForEach(content.resolvedDecisions) { card in
                                 DecisionCardRow(
                                     store: store,
                                     card: card,
@@ -209,10 +185,11 @@ struct DecisionQueueContentView: View {
                                 )
                             }
 
-                            ForEach(completedReviewItems) { item in
+                            ForEach(content.completedReviewItems) { item in
                                 UnifiedReviewQueueRow(
                                     store: store,
                                     item: item,
+                                    resolvedSpace: content.space(for: item),
                                     onSelectSpace: onSelectSpace,
                                     onDismissShelf: onDismissShelf
                                 )
@@ -544,6 +521,7 @@ private struct DecisionCardRow: View {
 private struct UnifiedReviewQueueRow: View {
     @Bindable var store: DeskStore
     let item: ReviewQueueItem
+    let resolvedSpace: Space?
     let onSelectSpace: (Space) -> Void
     let onDismissShelf: () -> Void
     @Environment(\.deskPalette) private var palette
@@ -577,7 +555,6 @@ private struct UnifiedReviewQueueRow: View {
     }
 
     var body: some View {
-        let resolvedSpace = store.resolveReviewQueueSpace(for: item)
         let spaceLabel = item.spaceLabel ?? resolvedSpace?.label
 
         VStack(alignment: .leading, spacing: 8) {
