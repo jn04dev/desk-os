@@ -68,6 +68,11 @@ struct MacRootView: View {
         .onChange(of: store.spaceKeys) { _, _ in
             router.syncSelectionFromStore(store)
         }
+        // Here and not in the workspace, which goes away on unpair together with the preview: the sidebars
+        // must come back then too.
+        .onChange(of: store.activeFilePreviewRequest != nil, initial: true) { _, isOpen in
+            router.filePreviewChanged(isOpen: isOpen)
+        }
         .onChange(of: store.isConnected) { _, connected in
             if connected && store.isPaired {
                 updater.scheduleStartupCheckIfNeeded()

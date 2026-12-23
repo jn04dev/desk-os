@@ -390,6 +390,7 @@ private struct MacFeedReadingRestoreModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(MacFeedSlideFollow(scrollController: scrollController))
             .scrollPosition($position)
             .onChange(of: scrollController.readingRestore) { _, restore in
                 guard let restore else { return }
@@ -601,7 +602,10 @@ struct MacFeedView: View, Equatable {
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, isCompactWidth ? 14 : 24)
+                                .modifier(MacFeedSlideColumn(
+                                    columnWidth: containerGeo.size.width,
+                                    sidePadding: isCompactWidth ? 14 : 24
+                                ))
                                 .padding(.vertical, 18)
 
                                 if renderState.space != nil {

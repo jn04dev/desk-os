@@ -10,6 +10,7 @@ struct MacSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
 
+    @AppStorage(AutoHideSidebarsSetting.key) private var autoHideSidebars = AutoHideSidebarsSetting.defaultValue
     @State private var confirmUnpair = false
     @State private var pairingDeviceLabel: String = "My iPhone"
     @State private var pendingForgetDevice: PairedDeviceSummary?
@@ -79,6 +80,12 @@ struct MacSettingsSheet: View {
                             set: { store.setShowAgentOptionButtons($0) }
                         )
                     )
+                    Toggle(isOn: $autoHideSidebars) {
+                        Text("Auto-Hide Sidebars on File Preview")
+                        Text("Temporarily hides open sidebars when opening a linked HTML, Markdown, or file preview, and restores them when you close it.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
                 }
 
                 Section("Voice") {

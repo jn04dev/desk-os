@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
 struct MacSplitFilePreviewPane: View {
     @Bindable var store: DeskStore
     let request: FilePreviewSheetRequest
+    /// The preview session this pane shows. The store's own one is gone as soon as the preview closes; the
+    /// pane keeps its page until it has slid away.
+    let sessionID: UUID?
     @Binding var isFullWidth: Bool
     let onClose: () -> Void
 
@@ -95,7 +98,7 @@ struct MacSplitFilePreviewPane: View {
     /// The page for the current session only: a page resolved in an earlier session (the pane can
     /// survive a close and reopen in one turn) is never handed to the new session's web view.
     private var sessionWebLoad: MacServerFileWebLoad? {
-        guard let webLoad, webLoad.sessionID == store.filePreviewSessionID else { return nil }
+        guard let webLoad, webLoad.sessionID == sessionID else { return nil }
         return webLoad
     }
 
@@ -326,7 +329,7 @@ struct MacSplitFilePreviewPane: View {
     /// navigate it in place (C1-19); it is hidden and parked while another kind of file shows.
     private var contentBody: some View {
         ZStack {
-            if let sessionID = mountedWebSessionID, sessionID == store.filePreviewSessionID {
+            if let sessionID, sessionID == mountedWebSessionID {
                 MacServerFileWebView(
                     load: sessionWebLoad,
                     onOpenLocalFile: { fileURL in

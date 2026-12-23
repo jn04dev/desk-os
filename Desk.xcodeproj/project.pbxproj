@@ -63,6 +63,7 @@
 		9B6A2CBD513B0E05A49A17DA /* MacBodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */; };
 		4C54FD639A99B12094657E32 /* MacComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */; };
 		36D41378B6775F356F513904 /* MacCrossSpaceBlockerBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */; };
+		D3176373C09433BCA1818599 /* MacEdgeSlide.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA9B39A93B928D24F348EEA9 /* MacEdgeSlide.swift */; };
 		0DDCA31018256B64F7C08C81 /* MacFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3FC34891B941649643BBB81 /* MacFeedView.swift */; };
 		BCF0B183DAB7D112CCD02E6E /* MacFeedWave1Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F0A2A5DEC5A34C542B73BDB /* MacFeedWave1Views.swift */; };
 		18539843286C6E03927363A1 /* MacFeedWidthHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFDF5684A1DC348FF5726630 /* MacFeedWidthHold.swift */; };
@@ -148,6 +149,7 @@
 		099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacBodyRunOverlay.swift"; path = "DeskMacApp/Views/MacBodyRunOverlay.swift"; sourceTree = "<group>"; };
 		0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacComposerTextView.swift"; path = "DeskMacApp/Views/MacComposerTextView.swift"; sourceTree = "<group>"; };
 		9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacCrossSpaceBlockerBanner.swift"; path = "DeskMacApp/Views/MacCrossSpaceBlockerBanner.swift"; sourceTree = "<group>"; };
+		BA9B39A93B928D24F348EEA9 /* MacEdgeSlide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacEdgeSlide.swift"; path = "DeskMacApp/Views/MacEdgeSlide.swift"; sourceTree = "<group>"; };
 		E3FC34891B941649643BBB81 /* MacFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFeedView.swift"; path = "DeskMacApp/Views/MacFeedView.swift"; sourceTree = "<group>"; };
 		6F0A2A5DEC5A34C542B73BDB /* MacFeedWave1Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFeedWave1Views.swift"; path = "DeskMacApp/Views/MacFeedWave1Views.swift"; sourceTree = "<group>"; };
 		EFDF5684A1DC348FF5726630 /* MacFeedWidthHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFeedWidthHold.swift"; path = "DeskMacApp/Views/MacFeedWidthHold.swift"; sourceTree = "<group>"; };
@@ -368,6 +370,7 @@
 				099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */,
 				0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */,
 				9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */,
+				BA9B39A93B928D24F348EEA9 /* MacEdgeSlide.swift */,
 				E3FC34891B941649643BBB81 /* MacFeedView.swift */,
 				6F0A2A5DEC5A34C542B73BDB /* MacFeedWave1Views.swift */,
 				EFDF5684A1DC348FF5726630 /* MacFeedWidthHold.swift */,
@@ -553,6 +556,7 @@
 				9B6A2CBD513B0E05A49A17DA /* MacBodyRunOverlay.swift in Sources */,
 				4C54FD639A99B12094657E32 /* MacComposerTextView.swift in Sources */,
 				36D41378B6775F356F513904 /* MacCrossSpaceBlockerBanner.swift in Sources */,
+				D3176373C09433BCA1818599 /* MacEdgeSlide.swift in Sources */,
 				0DDCA31018256B64F7C08C81 /* MacFeedView.swift in Sources */,
 				BCF0B183DAB7D112CCD02E6E /* MacFeedWave1Views.swift in Sources */,
 				18539843286C6E03927363A1 /* MacFeedWidthHold.swift in Sources */,

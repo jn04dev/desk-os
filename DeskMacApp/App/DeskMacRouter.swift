@@ -18,8 +18,7 @@ final class DeskMacRouter {
     var showSettings: Bool = false
     var showBookmarks: Bool = false
     var showCreateSpace: Bool = false
-    var isAgendaRailExpanded: Bool = true
-    var isSidebarExpanded: Bool = true
+    private(set) var sidebars = WorkspaceSidebars()
     var isAgendaNeedsYouExpanded: Bool = true
 
     var renamingSpace: Space?
@@ -34,6 +33,27 @@ final class DeskMacRouter {
     var roadmapExpandedProjectIds: Set<String> = []
     var roadmapExpandedMilestoneIds: Set<String> = []
     var roadmapExpandedParentIds: Set<String> = []
+
+    /// The Spaces sidebar. Setting it is the user's choice, which an open file preview respects.
+    var isSidebarExpanded: Bool {
+        get { sidebars.isExpanded(.spaces) }
+        set { sidebars.setExpanded(newValue, .spaces) }
+    }
+
+    /// The Agenda rail. Setting it is the user's choice, which an open file preview respects.
+    var isAgendaRailExpanded: Bool {
+        get { sidebars.isExpanded(.agenda) }
+        set { sidebars.setExpanded(newValue, .agenda) }
+    }
+
+    /// Whether the split file preview is open. The workspace slides it by this and not by the store's request:
+    /// it changes in the same update as the sidebars, so all of them start in the same frame.
+    var isFilePreviewOpen: Bool { sidebars.isPreviewOpen }
+
+    /// Hides the sidebars for a file preview, or brings back the ones the last preview hid.
+    func filePreviewChanged(isOpen: Bool) {
+        sidebars.filePreviewChanged(isOpen: isOpen, autoHides: AutoHideSidebarsSetting.isOn(in: .standard))
+    }
 
     /// Opens the rail on Needs You with no text filter, so the rows shown match the "Needs N" count.
     func revealAgendaNeedsYou() {

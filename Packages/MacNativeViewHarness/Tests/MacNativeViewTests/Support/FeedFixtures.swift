@@ -77,26 +77,31 @@ enum FeedFixtures {
     }
 }
 
-/// The Feed column: message bubbles in a scroll view, with the Agenda rail's 305 pt trailing lane
-/// reserved while the rail is open (`AgendaRailLanePolicy`, as `MacWorkspaceView` applies it).
+/// The Feed column: message bubbles in a scroll view, beside the Agenda rail's 305 pt lane while the rail is
+/// open, placed by the app's own `MacEdgeSlideLayout`.
 struct FeedColumnView: View {
     let messages: [String]
     let rail: RailState
     let openURL: OpenURLAction
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(messages.enumerated()), id: \.offset) { _, text in
-                    FeedBubble(text: text).equatable()
+        MacEdgeSlideLayout(
+            edge: .trailing,
+            panelWidth: CGFloat(SidebarSlidePolicy.agendaRailWidth),
+            progress: rail.reservesLane ? 1 : 0
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(messages.enumerated()), id: \.offset) { _, text in
+                        FeedBubble(text: text).equatable()
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 18)
+            Color.clear
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.trailing, AgendaRailLanePolicy.feedTrailingInset(reservesLane: rail.reservesLane))
         .environment(\.openURL, openURL)
     }
 }
