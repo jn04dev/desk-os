@@ -272,7 +272,8 @@ struct MacWorkspaceView: View {
         .task(id: isOpen) {
             guard !isOpen, lastFilePreview != nil else { return }
             try? await Task.sleep(for: .seconds(SidebarSlidePolicy.duration(reduceMotion: reduceMotion) ?? 0))
-            guard !Task.isCancelled else { return }
+            // A file opened at this very moment is not the one that was leaving.
+            guard !Task.isCancelled, openFilePreview == nil else { return }
             lastFilePreview = nil
             isFilePreviewFullWidth = false
         }
