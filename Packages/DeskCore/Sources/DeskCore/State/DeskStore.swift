@@ -74,6 +74,9 @@ public final class DeskStore {
     public private(set) var isUpdatingSecuritySettings: Bool = false
     public private(set) var isSceneBackgrounded: Bool = false
     public private(set) var isLocalUnlocked: Bool = false
+    /// Bumped after private content was redacted (any lock path) or dropped (unpair). Hidden views that hold
+    /// a copy of what they last showed observe it (`HiddenContentCache`).
+    public private(set) var privateContentRevision: UInt64 = 0
     public private(set) var localUnlockExpiresAt: Date?
     public private(set) var isUnlockingLocal: Bool = false
     public private(set) var localUnlockGeneration: UInt64 = 0
@@ -916,6 +919,7 @@ public final class DeskStore {
             slice.reset(showTurnReceipts: showTurnReceipts)
         }
         feedSlicesBySpace.removeAll()
+        privateContentRevision &+= 1
         staleSliceKeys.removeAll()
         backgroundMergeMemo.removeAll()
         MarkdownBlockCache.shared.removeAll()
@@ -1374,6 +1378,7 @@ public final class DeskStore {
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
         syncFeedSlices(from: snapshot, eager: true)
+        privateContentRevision &+= 1
     }
 
     private func scrubPrivateLocalStateInMemory(preRedactionSpaces: [Space]) {

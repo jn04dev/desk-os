@@ -9,6 +9,7 @@ private final class FeedTabRuntimeCache {
     var isComposerFocused: Bool = false
     var openURLAction: OpenURLAction?
     var rowActions: FeedRowActions?
+    let hiddenState = HiddenContentCache<FeedRenderState>()
 }
 
 @MainActor
@@ -168,7 +169,11 @@ struct FeedTabView: View {
         let _ = DeskBodyRunCounter.tick("FeedTabView")
         let _ = DeskSignpost.event(DeskSignpost.feedBody)
         let cachedOpenURL = resolvedOpenURLAction()
-        let state = FeedRenderState(slice: store.currentFeedSlice)
+        // Behind Terminal or Files the Feed stays mounted for its scroll position and keeps this state, so
+        // updates do not run it. The first run after it shows again catches up, before `onChange(of: isActive)`.
+        let state = runtimeCache.hiddenState.content(isShown: isActive, store: store) {
+            FeedRenderState(slice: store.currentFeedSlice)
+        }
         let liveStatusMode = FeedLiveStatusMode(state)
         // Stable per-calendar-day reference so SwiftUI skips re-rendering unchanged bubbles on each poll tick.
         let renderNow = Calendar.current.startOfDay(for: Date())
@@ -285,11 +290,13 @@ struct FeedTabView: View {
                 }
             }
             .background {
-                FeedBookmarkObserver(
-                    store: store,
-                    spaceKey: state.spaceKey,
-                    bookmarkedEntryIDs: $bookmarkedEntryIDs
-                )
+                if isActive {
+                    FeedBookmarkObserver(
+                        store: store,
+                        spaceKey: state.spaceKey,
+                        bookmarkedEntryIDs: $bookmarkedEntryIDs
+                    )
+                }
             }
             .onAppear {
                 runtimeCache.isActive = isActive
@@ -362,7 +369,7 @@ struct FeedTabView: View {
             }
             }
 
-            FeedQueuedPromptsSection(store: store, editing: $editQueuedPayload)
+            FeedQueuedPromptsSection(store: store, isActive: isActive, editing: $editQueuedPayload)
             FeedComposerSection(
                 store: store,
                 isActive: isActive,
@@ -801,11 +808,19 @@ private struct FeedEntriesListView: View, Equatable {
 /// with every update.
 private struct FeedQueuedPromptsSection: View {
     let store: DeskStore
+    let isActive: Bool
     @Binding var editing: EditQueuedPromptPayload?
+    @State private var hiddenQueue = HiddenContentCache<(space: Space, prompts: [QueuedPromptItem])?>()
 
     var body: some View {
-        let slice = store.currentFeedSlice
-        if let prompts = slice?.queuedPrompts, !prompts.isEmpty, let space = slice?.space {
+        let queue = hiddenQueue.content(isShown: isActive, store: store) {
+            guard let slice = store.currentFeedSlice,
+                  !slice.queuedPrompts.isEmpty,
+                  let space = slice.space
+            else { return nil }
+            return (space: space, prompts: slice.queuedPrompts)
+        }
+        if let (space, prompts) = queue {
             QueuedPromptsStripView(
                 space: space,
                 prompts: prompts,
@@ -829,13 +844,16 @@ private struct FeedComposerSection: View {
     let runtimeCache: FeedTabRuntimeCache
 
     @Environment(\.deskPalette) private var palette
+    @State private var hiddenInputs = HiddenContentCache<FeedComposerInputs>()
     @State private var isSending = false
     @State private var voiceEligibilityWarning: VoiceEligibility?
     @FocusState private var composerFocused: Bool
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("FeedComposerSection")
-        let inputs = FeedComposerInputs(store: store)
+        let inputs = hiddenInputs.content(isShown: isActive, store: store) {
+            FeedComposerInputs(store: store)
+        }
         VStack(spacing: 0) {
             // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
             // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.

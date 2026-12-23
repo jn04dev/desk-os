@@ -140,4 +140,60 @@ struct FeedRenderStateTests {
         #expect(vault.isPrivateLocal)
         #expect(vault.voiceEligibility == .privateLocal)
     }
+    // MARK: - Hidden behind Terminal or Files
+
+    @Test("A streamed reply runs the visible Feed on every update and the hidden one never")
+    func hiddenFeedIsStill() {
+        let store = F.viewingAlpha()
+        let feed = HiddenContentCache<FeedRenderState>()
+        let composer = HiddenContentCache<FeedComposerInputs>()
+        func body(isShown: Bool) -> FeedRenderState {
+            _ = composer.content(isShown: isShown, store: store) { FeedComposerInputs(store: store) }
+            return feed.content(isShown: isShown, store: store) { FeedRenderState(slice: store.currentFeedSlice) }
+        }
+        #expect(HiddenContentCacheTests.bodyRuns(updates: 20, store: store) { _ = body(isShown: true) } == 20)
+        let whenHidden = body(isShown: false)
+        #expect(HiddenContentCacheTests.bodyRuns(updates: 20, store: store) { _ = body(isShown: false) } == 0)
+        store.handleSnapshotEvent(.snapshot(F.fleet(alphaTail: "newest", generatedAt: 3_000)))
+
+        // Shown again: the first run has the newest row and a new tail, which moves a follower to the bottom.
+        let shown = body(isShown: true)
+        #expect(!shown.hasSameList(as: whenHidden))
+        #expect(shown.tailSignature != whenHidden.tailSignature)
+        #expect(shown.tailSignature == store.currentFeedSlice?.tailSignature)
+    }
+
+    /// Follow and unread state after returning to the Feed, with every hidden change handled as it came
+    /// (`stepwise`, before the hidden Feed kept still) or as one change on return, in either `onChange` order.
+    @Test("Catching up in one step leaves the reader where handling every change did", arguments: [true, false], [true, false])
+    func catchUpMatchesStepwise(isFollowing: Bool, getsNewRows: Bool) {
+        let slice = SpaceFeedSlice(spaceKey: "alpha")
+        Self.update(slice, F.space("alpha", number: 1, status: .idle, feed: F.feed("alpha")))
+        var signatures = [slice.tailSignature]
+        for n in 1...5 {
+            let feed = getsNewRows ? F.feed("alpha", count: 20 + n) : F.feed("alpha")
+            Self.update(slice, F.space("alpha", number: 1, status: n.isMultiple(of: 2) ? .idle : .working, feed: feed))
+            signatures.append(slice.tailSignature)
+        }
+
+        var stepwise = FeedScrollFollowState(isFollowingBottom: isFollowing)
+        for (old, new) in zip(signatures, signatures.dropFirst()) {
+            _ = stepwise.handleTailChange(from: old, to: new, hasVisibleContent: true)
+        }
+        let expectedRepin = stepwise.handleBecameActive()
+
+        for tailFirst in [true, false] {
+            var caughtUp = FeedScrollFollowState(isFollowingBottom: isFollowing)
+            var repin = FeedTailUpdateEffect.none
+            if !tailFirst { repin = caughtUp.handleBecameActive() }
+            let tail = caughtUp.handleTailChange(from: signatures[0], to: signatures[5], hasVisibleContent: true)
+            if tailFirst { repin = caughtUp.handleBecameActive() }
+            #expect(repin == expectedRepin)
+            #expect(caughtUp.isFollowingBottom == stepwise.isFollowingBottom)
+            #expect(caughtUp.hasUnreadBelow == stepwise.hasUnreadBelow)
+            // Never an animated scroll, and none at all for a reader who scrolled up.
+            #expect(tail == (isFollowing ? .scrollToBottom(isExplicitUserAction: false) : .none))
+        }
+        #expect(stepwise.hasUnreadBelow == (!isFollowing && getsNewRows))
+    }
 }

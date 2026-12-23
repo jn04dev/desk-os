@@ -32,4 +32,15 @@ struct IOSFeedIsolationGuardTests {
         #expect(composer.contains("FeedComposerInputs(store: store)"))
         #expect(composer.contains("@FocusState"))
     }
+
+    @Test("Behind Terminal or Files, every part of the Feed keeps what it last showed")
+    func hiddenFeedKeepsItsContent() throws {
+        let feed = try MacSourceGuard.structSource(named: "FeedTabView", in: Self.feedFile)
+        #expect(feed.contains("hiddenState.content(isShown: isActive, store: store)"))
+        #expect(feed.range(of: #"if isActive \{\s*FeedBookmarkObserver\("#, options: .regularExpression) != nil)
+        for (view, cache) in [("FeedComposerSection", "hiddenInputs"), ("FeedQueuedPromptsSection", "hiddenQueue")] {
+            let source = try MacSourceGuard.structSource(named: view, in: Self.feedFile)
+            #expect(source.contains("\(cache).content(isShown: isActive, store: store)"), "\(view)")
+        }
+    }
 }
