@@ -54,6 +54,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active, store.isPaired {
                 Task {
+                    await store.wakeLiveSync()
                     if store.isSnapshotStreamConnected {
                         // Tiny WS refresh probe tests suspended-socket liveness without a redundant HTTP GET.
                         await store.snapshotStream.requestRefresh()

@@ -11,7 +11,15 @@ public protocol DeskWebSocketTaskProtocol: Sendable {
     func sendData(_ data: Data) async throws
     func receive() async throws -> WebSocketIncomingMessage
     func close(code: Int, reason: String?)
+    /// Drops the connection without a closing handshake, for a peer that no longer answers.
+    func abort()
     var closeCodeValue: Int { get }
+}
+
+public extension DeskWebSocketTaskProtocol {
+    func abort() {
+        close(code: 1001, reason: nil)
+    }
 }
 
 public protocol DeskWebSocketFactory: Sendable {
@@ -55,6 +63,10 @@ public final class URLSessionWebSocketTaskAdapter: DeskWebSocketTaskProtocol, @u
         task.cancel(with: closeCode, reason: reason?.data(using: .utf8))
     }
 
+    public func abort() {
+        task.cancel()
+    }
+
     public var closeCodeValue: Int {
         task.closeCode.rawValue
     }
@@ -89,6 +101,11 @@ public enum SnapshotStreamEvent: Sendable, Equatable {
 }
 
 public actor SnapshotStreamClient {
+    /// How long a connection may stay silent after `wake()` before it is given up. A connection still
+    /// being set up gets longer: its first message is the full snapshot, slow to arrive on a weak link.
+    private static let wakeReplyTimeout: Duration = .seconds(3)
+    private static let wakeConnectTimeout: Duration = .seconds(8)
+
     private let api: DeskAPIClient
     private let wsFactory: DeskWebSocketFactory
     private let decoder = JSONDecoder()
@@ -96,6 +113,10 @@ public actor SnapshotStreamClient {
     private var generation: UInt64 = 0
     private var activeTask: DeskWebSocketTaskProtocol?
     private var runLoopTask: Task<Void, Never>?
+    private var retryWait: Task<Void, Never>?
+    private var backoff = ReconnectBackoff(base: 1, factor: 2, cap: 15)
+    /// Arrival of the newest message on `activeTask`; nil until its first one.
+    private var lastMessageAt: ContinuousClock.Instant?
     private var isRunning = false
     private var lastSnapshot: DeskSnapshot?
     private var lastSeq: Int?
@@ -117,6 +138,7 @@ public actor SnapshotStreamClient {
             self.activeSpaceKey = key
         }
         isRunning = true
+        backoff.reset()
         runLoopTask = Task { [weak self] in
             await self?.connectionLoop(generation: myGen, onEvent: onEvent)
         }
@@ -128,6 +150,34 @@ public actor SnapshotStreamClient {
         onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void
     ) {
         start(activeSpaceKey: activeSpaceKey, onEvent: onEvent)
+    }
+
+    /// Ends the wait before the next connect attempt. Never disturbs a connection or an attempt under way.
+    public func retryNow() {
+        backoff.reset()
+        retryWait?.cancel()
+    }
+
+    /// The app came to the foreground, the Mac woke or the network returned. Reconnects now if the loop is
+    /// waiting, and makes a connection from before prove itself: after a sleep or a network change it can
+    /// look open for minutes although nothing arrives any more.
+    public func wake() {
+        retryNow()
+        guard let ws = activeTask else { return }
+        let wokenAt = ContinuousClock.now
+        let timeout = lastMessageAt == nil ? Self.wakeConnectTimeout : Self.wakeReplyTimeout
+        // Not awaited: on a dead connection the send itself can hang.
+        Task { try? await ws.sendText(#"{"type":"ping"}"#) }
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.abort(ws, ifSilentSince: wokenAt)
+        }
+    }
+
+    private func abort(_ ws: DeskWebSocketTaskProtocol, ifSilentSince instant: ContinuousClock.Instant) {
+        guard let activeTask, (activeTask as AnyObject) === (ws as AnyObject) else { return }
+        if let lastMessageAt, lastMessageAt >= instant { return }
+        ws.abort()
     }
 
     public func requestRefresh() async {
@@ -169,9 +219,17 @@ public actor SnapshotStreamClient {
         isRunning && generation == gen && !Task.isCancelled
     }
 
-    private func connectionLoop(generation myGen: UInt64, onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) async {
-        var backoffSeconds: Double = 1.0
+    private func waitBeforeRetry(seconds: Double) async {
+        let wait = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+        retryWait = wait
+        await withTaskCancellationHandler {
+            await wait.value
+        } onCancel: {
+            wait.cancel()
+        }
+    }
 
+    private func connectionLoop(generation myGen: UInt64, onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) async {
         while isCurrent(myGen) {
             lastSnapshot = nil
             lastSeq = nil
@@ -190,16 +248,18 @@ public actor SnapshotStreamClient {
                     allowLocalUnlockHeader: true
                 )
             } catch {
-                if isCurrent(myGen) {
-                    onEvent(.disconnected(error: error.localizedDescription))
-                }
-                return
+                guard isCurrent(myGen) else { return }
+                onEvent(.disconnected(error: error.localizedDescription))
+                guard ReconnectBackoff.isRetryable(error) else { return }
+                await waitBeforeRetry(seconds: backoff.delayAfterFailure())
+                continue
             }
 
             guard isCurrent(myGen) else { return }
 
             let ws = wsFactory.makeTask(with: request)
             activeTask = ws
+            lastMessageAt = nil
             ws.resume()
 
             let pingTask = Task {
@@ -210,14 +270,15 @@ public actor SnapshotStreamClient {
                 }
             }
 
-            var receivedAtLeastOne = false
+            var connectedAt: ContinuousClock.Instant?
+            var unlockExpired = false
             while isCurrent(myGen) {
                 do {
                     let message = try await ws.receive()
                     guard isCurrent(myGen) else { break }
-                    if !receivedAtLeastOne {
-                        receivedAtLeastOne = true
-                        backoffSeconds = 1.0
+                    lastMessageAt = .now
+                    if connectedAt == nil {
+                        connectedAt = .now
                         onEvent(.connected)
                     }
                     if case .text(let jsonStr) = message, let data = jsonStr.data(using: .utf8) {
@@ -259,7 +320,8 @@ public actor SnapshotStreamClient {
                     }
                     if code == 4403 {
                         onEvent(.localUnlockExpired)
-                        backoffSeconds = 0.25
+                        backoff.reset()
+                        unlockExpired = true
                         break
                     }
                     onEvent(.disconnected(error: error.localizedDescription))
@@ -276,8 +338,14 @@ public actor SnapshotStreamClient {
             }
 
             guard isCurrent(myGen) else { break }
-            try? await Task.sleep(for: .seconds(backoffSeconds))
-            backoffSeconds = min(15.0, max(1.0, backoffSeconds * 2.0))
+            let retryDelay = if unlockExpired {
+                0.25
+            } else if let connectedAt {
+                backoff.delayAfterDrop(connectedSeconds: connectedAt.duration(to: .now) / .seconds(1))
+            } else {
+                backoff.delayAfterFailure()
+            }
+            await waitBeforeRetry(seconds: retryDelay)
         }
     }
 }
@@ -507,7 +575,7 @@ public actor TerminalStreamClient {
         onIncrementalUpdate: (@Sendable (TerminalIncrementalUpdate) -> Void)?,
         onEvent: @escaping @Sendable (TerminalStreamEvent) -> Void
     ) async {
-        var backoff: Double = 0.8
+        var backoff = ReconnectBackoff(base: 0.8, factor: 1.8, cap: 8)
         let encodedPane = DeskURLPolicy.encodePathSegment(paneId)
         let streamPairingGen = await api.auth.currentPairingGeneration()
         guard isCurrent(myGen, paneId: paneId) else { return }
@@ -536,10 +604,11 @@ public actor TerminalStreamClient {
                     forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
                 )
             } catch {
-                if isCurrent(myGen, paneId: paneId) {
-                    onEvent(.disconnected(error: error.localizedDescription))
-                }
-                return
+                guard isCurrent(myGen, paneId: paneId) else { return }
+                onEvent(.disconnected(error: error.localizedDescription))
+                guard ReconnectBackoff.isRetryable(error) else { return }
+                try? await Task.sleep(for: .seconds(backoff.delayAfterFailure()))
+                continue
             }
 
             let currentPairingGen = await api.auth.currentPairingGeneration()
@@ -562,16 +631,15 @@ public actor TerminalStreamClient {
                 }
             }
 
-            var opened = false
+            var connectedAt: ContinuousClock.Instant?
             var diffBuffer = TerminalLineDiffBuffer()
             var resyncInFlight = false
             while isCurrent(myGen, paneId: paneId) {
                 do {
                     let msg = try await ws.receive()
                     guard isCurrent(myGen, paneId: paneId) else { break }
-                    if !opened {
-                        opened = true
-                        backoff = 0.8
+                    if connectedAt == nil {
+                        connectedAt = .now
                         onEvent(.connected(paneId: paneId))
                     }
                     if case .text(let str) = msg, let data = str.data(using: .utf8) {
@@ -642,8 +710,12 @@ public actor TerminalStreamClient {
             }
 
             guard isCurrent(myGen, paneId: paneId) else { break }
-            try? await Task.sleep(for: .seconds(backoff))
-            backoff = min(8.0, backoff * 1.8)
+            let retryDelay = if let connectedAt {
+                backoff.delayAfterDrop(connectedSeconds: connectedAt.duration(to: .now) / .seconds(1))
+            } else {
+                backoff.delayAfterFailure()
+            }
+            try? await Task.sleep(for: .seconds(retryDelay))
         }
     }
 }
