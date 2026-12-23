@@ -12,11 +12,20 @@ enum NavigationShelfSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Whether the shelf is open and on which section. Its own observable object, so opening the shelf or
+/// switching its section does not run `MainWorkspaceView.body` and the Feed behind it.
+@MainActor
+@Observable
+final class NavigationShelfState {
+    var isOpen = false
+    var section: NavigationShelfSection = .spaces
+}
+
 /// Lean 4-destination left slide-out navigation shelf (`Spaces`, `Queue`, `Roadmap`, `Fleet`)
 /// with anchored Settings, Bookmarks, and Theme controls.
 struct NavigationShelfView: View {
     @Bindable var store: DeskStore
-    @Binding var selectedSection: NavigationShelfSection
+    let shelf: NavigationShelfState
     let onDismiss: () -> Void
     let onSelectSpace: (Space) -> Void
     let onCreateSpace: () -> Void
@@ -30,6 +39,11 @@ struct NavigationShelfView: View {
     @Environment(\.deskPalette) private var palette
     @State private var isReorderingSpaces = false
     @State private var dropTargetWorkspaceId: String?
+
+    private var selectedSection: NavigationShelfSection {
+        get { shelf.section }
+        nonmutating set { shelf.section = newValue }
+    }
 
     // Stored chrome facts (never `store.snapshot`): Space feed updates do not re-run the shelf.
     private var openDecisionCount: Int { store.chrome.queue.openDecisionCount }
