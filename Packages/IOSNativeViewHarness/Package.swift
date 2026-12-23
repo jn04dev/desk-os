@@ -2,9 +2,10 @@
 import PackageDescription
 
 // Native-view regression harness for iOS (JND-135). `IOSNativeViews` compiles the app's real
-// `IOSSelectableRichTextView.swift` (a symlink into `DeskApp/Views`, never a copy) with a recording
-// clipboard stub in place of the app's `DeskIOSClipboard`. The tests host it in a `UIWindow` on an
-// iOS Simulator and check link attributes, link taps, the long-press link menu and plain-text copy.
+// `IOSSelectableRichTextView.swift` and `MotionDecorationView.swift` (symlinks into `DeskApp/Views`, never
+// copies) with a recording clipboard stub in place of the app's `DeskIOSClipboard`. The tests host them in
+// a `UIWindow` on an iOS Simulator and check link attributes, link taps, the long-press link menu,
+// plain-text copy, and when the Core Animation decorations run.
 // CI runs it with `xcodebuild test` on an iOS Simulator; it needs no Xcode project and no SwiftTerm.
 let package = Package(
     name: "IOSNativeViewHarness",

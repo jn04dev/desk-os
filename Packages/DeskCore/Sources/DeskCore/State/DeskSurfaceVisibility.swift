@@ -70,9 +70,9 @@ extension DeskAppPresentation {
 ///
 /// Motion policy (JND-120): a repeating decoration runs only while its surface is on screen, Reduce Motion
 /// is off and Low Power Mode is off. A visible but unfocused window (tiled beside another app) keeps its
-/// motion on purpose: that is exactly where the user glances to see an agent is still working, and on
-/// macOS the decorations run in Core Animation's render server, so they cost the app no CPU. Focus is
-/// therefore not an input here.
+/// motion on purpose: that is exactly where the user glances to see an agent is still working, and the
+/// decorations run in Core Animation's render server, so they cost the app no CPU. Focus is therefore not
+/// an input here.
 public struct DeskSurfaceVisibility: Sendable, Equatable {
     public var presentation: DeskAppPresentation
     public var isCovered: Bool

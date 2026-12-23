@@ -38,14 +38,15 @@ struct MainWorkspaceView: View {
     private var needsApprovalCount: Int { store.chrome.queue.needsApprovalCount }
     private var queueBadgeCount: Int { store.chrome.queue.badgeCount }
     private var hasBlockedSpace: Bool { store.chrome.queue.hasBlockedSpace }
-    /// Header pulses (working halo, urgent queue badge, blocked dot) run only while the app is visible
-    /// and Reduce Motion is off, and each only while its own condition holds. They are mounted only then
-    /// (`DeskRepeatingPulse`), so the repeatForever animation really stops otherwise.
+    /// Header pulses (working halo, urgent queue badge, blocked dot) run only while the app is visible,
+    /// Reduce Motion and Low Power Mode are off, and each only while its own condition holds.
     private var allowsHeaderPulse: Bool {
         surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
     }
 
-    private static let headerPulseAnimation: Animation = .easeInOut(duration: 1.4).repeatForever(autoreverses: true)
+    private static let workingHaloPulse = MotionPulse(restOpacity: 0, fromOpacity: 0.12, toOpacity: 0.34, period: 1.4)
+    private static let queueBadgePulse = MotionPulse(restOpacity: 1, fromOpacity: 1, toOpacity: 1, toScale: 1.08, period: 1.4)
+    private static let blockedDotPulse = MotionPulse(restOpacity: 1, fromOpacity: 1, toOpacity: 1, toScale: 1.15, period: 1.4)
 
     private var shelfAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.28, bounce: 0.0)
@@ -445,13 +446,13 @@ struct MainWorkspaceView: View {
                 VStack(spacing: 1.5) {
                     HStack(spacing: 7) {
                         ZStack {
-                            if isWorking && allowsHeaderPulse {
-                                DeskRepeatingPulse(animation: Self.headerPulseAnimation) { pulse in
-                                    Circle()
-                                        .fill(palette.working.opacity(pulse ? 0.34 : 0.12))
-                                        .frame(width: 15, height: 15)
-                                }
-                            }
+                            MotionDecorationView(
+                                decoration: .pulsingDisc(diameter: 15, pulse: Self.workingHaloPulse),
+                                color: palette.working,
+                                isAnimated: isWorking && allowsHeaderPulse
+                            )
+                            .frame(width: 15, height: 15)
+                            .allowsHitTesting(false)
                             Circle()
                                 .fill(palette.color(for: currentSpace?.status ?? .idle))
                                 .frame(width: 8, height: 8)
@@ -506,37 +507,26 @@ struct MainWorkspaceView: View {
                         if queueBadgeCount > 0 {
                             let isPermOnly = waitingPermissionCount > 0 && openDecisionCount == 0
                             let isUrgent = needsApprovalCount > 0
-                            let badge = Text("\(queueBadgeCount)")
+                            Text("\(queueBadgeCount)")
                                 .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                                 .foregroundStyle(isPermOnly ? .white : .black)
                                 .padding(.horizontal, 5)
                                 .frame(minWidth: 17, minHeight: 17)
-                                .background(isPermOnly ? palette.blocked : palette.accent, in: Capsule())
-                                .overlay(Capsule().strokeBorder(palette.canvas, lineWidth: 1.5))
-                            Group {
-                                if isUrgent && allowsHeaderPulse {
-                                    DeskRepeatingPulse(animation: Self.headerPulseAnimation) { pulse in
-                                        badge.scaleEffect(pulse ? 1.08 : 1.0)
-                                    }
-                                } else {
-                                    badge
+                                .background {
+                                    pulsingRimmedPill(
+                                        fill: isPermOnly ? palette.blocked : palette.accent,
+                                        pulse: Self.queueBadgePulse,
+                                        isAnimated: isUrgent && allowsHeaderPulse
+                                    )
                                 }
-                            }
-                            .offset(x: 4, y: -3)
+                                .offset(x: 4, y: -3)
                         } else if hasBlockedSpace {
-                            let dot = Circle()
-                                .fill(palette.blocked)
-                                .frame(width: 9, height: 9)
-                                .overlay(Circle().strokeBorder(palette.canvas, lineWidth: 1.5))
-                            Group {
-                                if allowsHeaderPulse {
-                                    DeskRepeatingPulse(animation: Self.headerPulseAnimation) { pulse in
-                                        dot.scaleEffect(pulse ? 1.15 : 1.0)
-                                    }
-                                } else {
-                                    dot
-                                }
-                            }
+                            pulsingRimmedPill(
+                                fill: palette.blocked,
+                                pulse: Self.blockedDotPulse,
+                                isAnimated: allowsHeaderPulse
+                            )
+                            .frame(width: 9, height: 9)
                             .offset(x: 1, y: -1)
                         }
                     }
@@ -658,6 +648,17 @@ struct MainWorkspaceView: View {
         .padding(.top, 6)
         .padding(.bottom, 8)
         .background(palette.canvas)
+    }
+
+    /// A capsule with a 1.5 pt canvas-coloured rim that grows and shrinks as one shape: both layers scale
+    /// about the same centre with the same pulse.
+    private func pulsingRimmedPill(fill: Color, pulse: MotionPulse, isAnimated: Bool) -> some View {
+        ZStack {
+            MotionDecorationView(decoration: .pulsingPill(pulse: pulse), color: palette.canvas, isAnimated: isAnimated)
+            MotionDecorationView(decoration: .pulsingPill(pulse: pulse), color: fill, isAnimated: isAnimated)
+                .padding(1.5)
+        }
+        .allowsHitTesting(false)
     }
 
     private var shelfButtonAccessibilityLabel: String {
