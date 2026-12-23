@@ -1052,10 +1052,11 @@ public final class DeskStore {
         guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
         guard snapshotApplySequence == sequenceBeforeStart else { return }
 
+        let basis = snapshotRequestBasis
         do {
             let initial = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
             guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
-            if snapshotApplySequence == sequenceBeforeStart {
+            if snapshotRequestBasis == basis {
                 applySnapshot(initial, fromREST: true)
                 isConnected = true
             }
@@ -1106,12 +1107,32 @@ public final class DeskStore {
         }
     }
 
+    /// What a snapshot request was made under. Its answer is out of date once any of this has changed: it may
+    /// show private content that was locked away since, or be older than what the socket has brought.
+    private struct SnapshotRequestBasis: Equatable {
+        let pairingGeneration: UInt64
+        let localAccessEpoch: UInt64
+        let securityPolicyEpoch: UInt64
+        let snapshotApplySequence: UInt64
+    }
+
+    private var snapshotRequestBasis: SnapshotRequestBasis {
+        SnapshotRequestBasis(
+            pairingGeneration: pairingGeneration,
+            localAccessEpoch: localAccessEpoch,
+            securityPolicyEpoch: securityPolicyEpoch,
+            snapshotApplySequence: snapshotApplySequence
+        )
+    }
+
     public func refreshNow() async {
         guard isPaired else { return }
+        let basis = snapshotRequestBasis
         let refreshGen = await auth.currentPairingGeneration()
         do {
             let fresh = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
-            guard isPaired, await auth.currentPairingGeneration() == refreshGen else { return }
+            // The basis is compared last: nothing can change between that and the apply.
+            guard isPaired, await auth.currentPairingGeneration() == refreshGen, snapshotRequestBasis == basis else { return }
             applySnapshot(fresh, fromREST: true)
             connectionError = nil
             isConnected = true
@@ -1120,6 +1141,7 @@ public final class DeskStore {
                 await snapshotStream.retryNow()
             }
         } catch {
+            guard basis.pairingGeneration == pairingGeneration else { return }
             connectionError = error.localizedDescription
         }
     }
@@ -2844,8 +2866,10 @@ public final class DeskStore {
         switch event {
         case .localUnlockExpired, .deviceRevoked:
             // These revoke private local access: a snapshot held back while hidden was taken in under
-            // the old access, so drop it instead of applying it ahead of the lock.
+            // the old access, so drop it instead of applying it ahead of the lock. The lock itself runs in a
+            // task; a snapshot request answered before that is out of date already.
             discardPendingHiddenSnapshot()
+            localAccessEpoch &+= 1
         case .connected, .disconnected:
             // A snapshot held back while hidden must land before any later event (A-03 ordering).
             flushPendingHiddenSnapshot()
