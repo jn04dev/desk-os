@@ -296,6 +296,31 @@ struct FeedSelectableTextSourceGuardTests {
         }
     }
 
+    @Test("The renderer alone decides when a live reply leaves the native view", arguments: [
+        ("MacRichMarkdownView", "DeskMacApp/Views/MacFeedView.swift"),
+        ("RichMarkdownView", "DeskApp/Views/FeedTabView.swift"),
+    ])
+    func liveRepliesKeepTheNativeViewUntilTheyGrow(name: String, path: String) throws {
+        let body = try MacSourceGuard.structSource(named: name, in: path)
+        #expect(body.contains("if let frame = renderer.growingFrame(for: text, isLive: isStreaming)"))
+        #expect(!body.contains("if !isStreaming") && !body.contains("if isStreaming"), "\(name) must not swap views when a reply settles")
+    }
+
+    @Test("Revealed text is styled once per update and redrawn at a capped rate", arguments: [
+        ("Mac", "DeskMacApp/Views/MacFeedView.swift"),
+        ("", "DeskApp/Views/FeedTabView.swift"),
+    ])
+    func revealStylesOnceAndCapsItsRate(prefix: String, path: String) throws {
+        // The timeline's view runs again when the reveal ends; styling there would do it twice.
+        let timeline = try MacSourceGuard.structSource(named: "\(prefix)MarkdownRevealTimeline", in: path)
+        #expect(timeline.contains("settleTick"))
+        #expect(!timeline.contains("makeStyledPieces("))
+        #expect(timeline.contains("minimumInterval: StreamingTextReveal.frameInterval, paused:"))
+        let block = try MacSourceGuard.structSource(named: "\(prefix)MarkdownRevealingBlock", in: path)
+        #expect(block.contains("makeStyledPieces("))
+        #expect(!block.contains("settleTick"))
+    }
+
     @Test("macOS link clicks go to the SwiftUI openURL action (Desk's handler), never NSWorkspace")
     func macLinkClicksRouteToDesk() throws {
         let source = try MacSourceGuard.strippedSource(Self.macPath)

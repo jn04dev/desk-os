@@ -532,6 +532,50 @@ struct StreamingMarkdownRendererTests {
         #expect(renderer.revision == 0)
     }
 
+    @Test("A reply that arrives whole keeps the native view from its first appearance to settled")
+    func wholeReplyNeverSwitchesViews() {
+        let renderer = StreamingMarkdownRenderer()
+        for isLive in [true, true, false, true, false] {
+            #expect(renderer.growingFrame(for: Self.reply, isLive: isLive) == nil)
+        }
+        // A rewritten text (a cut preview replaced by the full reply) is a new whole text.
+        #expect(renderer.growingFrame(for: "Cut previ…", isLive: true) == nil)
+        #expect(renderer.growingFrame(for: "Cut preview, now complete", isLive: true) == nil)
+        #expect(!renderer.isParsing)
+    }
+
+    @Test("A reply that grows on screen draws blocks and reveals only the new text, until it settles")
+    func growingReplySwitchesToBlocks() async throws {
+        let clock = Clock()
+        let renderer = StreamingMarkdownRenderer(now: { clock.now })
+        #expect(renderer.growingFrame(for: "Hello", isLive: true) == nil)
+
+        // The blocks take over showing exactly what is on screen, then the new text is revealed.
+        let grown = "Hello world\n\n- more"
+        #expect(renderer.growingFrame(for: grown, isLive: true)?.blocks == MarkdownBlockParser.parse("Hello"))
+        await renderer.waitUntilIdle()
+        let frame = try #require(renderer.growingFrame(for: grown, isLive: true))
+        #expect(frame.blocks == MarkdownBlockParser.parse(grown))
+        #expect(frame.reveal?.reveal.revealedLength(at: clock.now) == "Hello".count)
+        #expect(frame.reveal?.isAnimating(at: clock.now) == true)
+
+        #expect(renderer.growingFrame(for: grown, isLive: false) == nil)
+        // Live again without new text (the next turn starts): still whole. Then it grows again.
+        #expect(renderer.growingFrame(for: grown, isLive: true) == nil)
+        #expect(renderer.growingFrame(for: grown + " text", isLive: true)?.blocks == MarkdownBlockParser.parse(grown))
+    }
+
+    @Test("Growth that arrives together with the live flag is revealed; an empty reply starts with blocks")
+    func growthFromSettledAndFromEmpty() {
+        let settled = StreamingMarkdownRenderer()
+        #expect(settled.growingFrame(for: "One", isLive: false) == nil)
+        #expect(settled.growingFrame(for: "One two", isLive: true) != nil)
+
+        let empty = StreamingMarkdownRenderer()
+        #expect(empty.growingFrame(for: "", isLive: true)?.blocks.isEmpty == true)
+        #expect(empty.growingFrame(for: "First words", isLive: true) != nil)
+    }
+
     @Test("New text reaches the renderer from body alone: an empty first appearance still updates")
     func liveFrameAloneDrivesUpdates() async {
         let renderer = StreamingMarkdownRenderer()

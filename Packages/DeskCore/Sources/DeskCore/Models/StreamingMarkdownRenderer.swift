@@ -13,13 +13,14 @@ public struct StreamingMarkdownFrame: Equatable, Sendable {
     }
 }
 
-/// Markdown source of the **live** feed row, the reply an agent is streaming (JND-113, audit B-01,
-/// B-02, D-04, A-08). Settled rows draw a native text view from `FeedFinishedTextStore` instead.
+/// Markdown source of a **live** feed row whose text grows, the reply an agent is streaming (JND-113,
+/// audit B-01, B-02, D-04, A-08). Every other row draws a native text view from
+/// `FeedFinishedTextStore` instead; `growingFrame(for:isLive:)` decides.
 ///
-/// The row's first appearance parses synchronously (no blank flash); after that each new text
-/// (`submit(_:)`) is parsed incrementally by a `StreamingMarkdownDocument` off the main actor, latest
-/// wins: while a parse runs, only the newest pending text is kept. Results are published on the main
-/// actor together with the reveal state for the ~150 ms chunk reveal.
+/// The text on screen when it first grows is parsed synchronously (no blank flash); after that each
+/// new text (`submit(_:)`) is parsed incrementally by a `StreamingMarkdownDocument` off the main
+/// actor, latest wins: while a parse runs, only the newest pending text is kept. Results are published
+/// on the main actor together with the reveal state for the ~150 ms chunk reveal.
 ///
 /// Only `revision` is observable, and only the live path reads it, so a settled row never
 /// subscribes to anything here.
@@ -39,18 +40,41 @@ public final class StreamingMarkdownRenderer {
     @ObservationIgnored private var latestRequestedText: String?
     @ObservationIgnored private var pendingText: String?
     @ObservationIgnored private var generation: UInt64 = 0
+    /// The text the row's native text view last showed.
+    @ObservationIgnored private var shownWhole: String?
     @ObservationIgnored private let now: @MainActor () -> TimeInterval
 
     public init(now: @escaping @MainActor () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }) {
         self.now = now
     }
 
-    /// Frame for the live row, called from the row's `body`. The first call parses `text`
-    /// synchronously; later calls return the latest published blocks and, when `text` is newer
-    /// than anything requested so far, start its background parse. Driving this from `body`
-    /// rather than a view's `onChange` means no text is ever missed, whatever the view tree
-    /// looked like when it arrived (an empty reply, or a switch from plain text to blocks).
-    public func liveFrame(for text: String) -> StreamingMarkdownFrame {
+    /// The blocks to draw for a reply that grows in place, or nil while the row's native text view
+    /// shows `text` whole. Called from the row's `body`.
+    ///
+    /// Blocks look different from the native view, so a row changes height when it goes from one to
+    /// the other. Most replies arrive whole: those keep the native view from the moment they appear,
+    /// and nothing changes when they settle. Only new text appended to the text on screen needs
+    /// blocks, to reveal it. (An empty reply has nothing on screen yet, so it starts with them.)
+    public func growingFrame(for text: String, isLive live: Bool) -> StreamingMarkdownFrame? {
+        if !live {
+            settle()
+        } else if isLive || text.isEmpty {
+            return liveFrame(for: text)
+        } else if let shown = shownWhole, text.utf8.count > shown.utf8.count, text.utf8.starts(with: shown.utf8) {
+            // Start from the text on screen, so only the new part is revealed.
+            _ = liveFrame(for: shown)
+            return liveFrame(for: text)
+        }
+        shownWhole = text
+        return nil
+    }
+
+    /// Frame for the live row. The first call parses `text` synchronously; later calls return the
+    /// latest published blocks and, when `text` is newer than anything requested so far, start its
+    /// background parse. Driving this from `body` rather than a view's `onChange` means no text is
+    /// ever missed, whatever the view tree looked like when it arrived (an empty reply, or a switch
+    /// from plain text to blocks).
+    func liveFrame(for text: String) -> StreamingMarkdownFrame {
         _ = revision
         if !isLive {
             isLive = true
@@ -121,7 +145,7 @@ public final class StreamingMarkdownRenderer {
     }
 
     /// The row settled: lets go of its parsed text and drops any result still on its way.
-    public func settle() {
+    func settle() {
         guard isLive else { return }
         isLive = false
         generation &+= 1

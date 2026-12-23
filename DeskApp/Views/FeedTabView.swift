@@ -2239,10 +2239,11 @@ enum IOSInlineMarkdownCache {
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with dedicated SF Mono code cards.
 ///
-/// A settled row is one native text view (`IOSSelectableRichTextView`). The live row (`isStreaming`: the
-/// reply an agent is streaming) gets its blocks from a `StreamingMarkdownRenderer`, which parses only
-/// the open tail, off the main actor. Each block is its own `Equatable` view, so blocks that did not
-/// change are not rebuilt, and only the open tail's last blocks reveal new text over ~150 ms (JND-113).
+/// A row is one native text view (`IOSSelectableRichTextView`) unless it is live (`isStreaming`: the reply
+/// an agent is streaming) and its text grows on screen. Then it draws blocks from a
+/// `StreamingMarkdownRenderer`, which parses only the open tail, off the main actor. Each block is its
+/// own `Equatable` view, so blocks that did not change are not rebuilt, and only the open tail's last
+/// blocks reveal new text over ~150 ms (JND-113).
 struct RichMarkdownView: View, Equatable {
     let text: String
     var isStreaming: Bool = false
@@ -2256,8 +2257,22 @@ struct RichMarkdownView: View, Equatable {
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("RichMarkdownView")
-        if !isStreaming {
-            let _ = renderer.settle()
+        if let frame = renderer.growingFrame(for: text, isLive: isStreaming) {
+            // New live text reaches the renderer through `growingFrame` itself, so nothing here depends
+            // on which branch below is showing.
+            if frame.blocks.isEmpty {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Text(trimmed)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.inkPrimary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                RichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
+                    .equatable()
+            }
+        } else {
             IOSSelectableRichTextView(
                 text: text,
                 isLocal: isLocal,
@@ -2267,22 +2282,6 @@ struct RichMarkdownView: View, Equatable {
                 linkColor: UIColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
-        } else {
-        let frame = renderer.liveFrame(for: text)
-        // New live text reaches the renderer through `liveFrame(for:)` itself, so nothing here
-        // depends on which branch below is showing.
-        if frame.blocks.isEmpty {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                Text(trimmed)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.inkPrimary)
-                    .textSelection(.enabled)
-            }
-        } else {
-            RichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
-                .equatable()
-        }
         }
     }
 }
@@ -2341,28 +2340,47 @@ private struct MarkdownBlockView: View, Equatable {
     }
 }
 
-/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
-/// view's `TimelineView` content re-renders at frame rate while a reveal runs, and it only changes
-/// which glyphs are drawn (`MarkdownRevealTextRenderer`), never the layout, so the row's height
-/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
-/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+/// Styles a block of the streaming reply's open tail once per update, outside the reveal, which runs
+/// again when it ends. Never cached: the text keeps changing.
 private struct MarkdownRevealingBlock: View {
     let block: MarkdownBlock
     let isFirst: Bool
     let isQuoted: Bool
     let reveal: MarkdownBlockReveal
     @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MarkdownRevealingBlock")
+        MarkdownRevealTimeline(
+            block: block,
+            isFirst: isFirst,
+            isQuoted: isQuoted,
+            reveal: reveal,
+            pieces: IOSInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
+        )
+    }
+}
+
+/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
+/// view's `TimelineView` content re-renders while a reveal runs, and it only changes
+/// which glyphs are drawn (`MarkdownRevealTextRenderer`), never the layout, so the row's height
+/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
+/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+private struct MarkdownRevealTimeline: View {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let reveal: MarkdownBlockReveal
+    let pieces: [AttributedString]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped when the reveal ends so the timeline pauses.
     @State private var settleTick: UInt = 0
 
     var body: some View {
-        let _ = DeskBodyRunCounter.tick("MarkdownRevealingBlock")
+        let _ = DeskBodyRunCounter.tick("MarkdownRevealTimeline")
         let _ = settleTick
-        // Styled once per update, outside the timeline, and never cached (the text keeps changing).
-        let pieces = IOSInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
         let isAnimating = !reduceMotion && reveal.isAnimating(at: Date().timeIntervalSinceReferenceDate)
-        TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+        TimelineView(.animation(minimumInterval: StreamingTextReveal.frameInterval, paused: !isAnimating)) { context in
             let visibleUnits: Int? = isAnimating
                 ? reveal.visibleUnits(at: context.date.timeIntervalSinceReferenceDate)
                 : nil

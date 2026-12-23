@@ -2550,10 +2550,11 @@ enum MacInlineMarkdownCache {
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with SF Mono code cards and 1-click Copy on macOS.
 ///
-/// A settled row is one native text view (`MacSelectableRichTextView`). The live row (`isStreaming`: the
-/// reply an agent is streaming) gets its blocks from a `StreamingMarkdownRenderer`, which parses only
-/// the open tail, off the main actor. Each block is its own `Equatable` view, so blocks that did not
-/// change are not rebuilt, and only the open tail's last blocks reveal new text over ~150 ms (JND-113).
+/// A row is one native text view (`MacSelectableRichTextView`) unless it is live (`isStreaming`: the reply
+/// an agent is streaming) and its text grows on screen. Then it draws blocks from a
+/// `StreamingMarkdownRenderer`, which parses only the open tail, off the main actor. Each block is its
+/// own `Equatable` view, so blocks that did not change are not rebuilt, and only the open tail's last
+/// blocks reveal new text over ~150 ms (JND-113).
 struct MacRichMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
@@ -2563,8 +2564,22 @@ struct MacRichMarkdownView: View {
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacRichMarkdownView")
-        if !isStreaming {
-            let _ = renderer.settle()
+        if let frame = renderer.growingFrame(for: text, isLive: isStreaming) {
+            // New live text reaches the renderer through `growingFrame` itself, so nothing here depends
+            // on which branch below is showing.
+            if frame.blocks.isEmpty {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Text(trimmed)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.inkPrimary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
+                    .equatable()
+            }
+        } else {
             MacSelectableRichTextView(
                 text: text,
                 isLocal: isLocal,
@@ -2574,22 +2589,6 @@ struct MacRichMarkdownView: View {
                 linkColor: NSColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
-        } else {
-        let frame = renderer.liveFrame(for: text)
-        // New live text reaches the renderer through `liveFrame(for:)` itself, so nothing here
-        // depends on which branch below is showing.
-        if frame.blocks.isEmpty {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                Text(trimmed)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(palette.inkPrimary)
-                    .textSelection(.enabled)
-            }
-        } else {
-            MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
-                .equatable()
-        }
         }
     }
 }
@@ -2648,28 +2647,47 @@ private struct MacMarkdownBlockView: View, Equatable {
     }
 }
 
-/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
-/// view's `TimelineView` content re-renders at frame rate while a reveal runs, and it only changes
-/// which glyphs are drawn (`MacMarkdownRevealTextRenderer`), never the layout, so the row's height
-/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
-/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+/// Styles a block of the streaming reply's open tail once per update, outside the reveal, which runs
+/// again when it ends. Never cached: the text keeps changing.
 private struct MacMarkdownRevealingBlock: View {
     let block: MarkdownBlock
     let isFirst: Bool
     let isQuoted: Bool
     let reveal: MarkdownBlockReveal
     @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacMarkdownRevealingBlock")
+        MacMarkdownRevealTimeline(
+            block: block,
+            isFirst: isFirst,
+            isQuoted: isQuoted,
+            reveal: reveal,
+            pieces: MacInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
+        )
+    }
+}
+
+/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
+/// view's `TimelineView` content re-renders while a reveal runs, and it only changes
+/// which glyphs are drawn (`MacMarkdownRevealTextRenderer`), never the layout, so the row's height
+/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
+/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+private struct MacMarkdownRevealTimeline: View {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let reveal: MarkdownBlockReveal
+    let pieces: [AttributedString]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped when the reveal ends so the timeline pauses.
     @State private var settleTick: UInt = 0
 
     var body: some View {
-        let _ = DeskBodyRunCounter.tick("MacMarkdownRevealingBlock")
+        let _ = DeskBodyRunCounter.tick("MacMarkdownRevealTimeline")
         let _ = settleTick
-        // Styled once per update, outside the timeline, and never cached (the text keeps changing).
-        let pieces = MacInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
         let isAnimating = !reduceMotion && reveal.isAnimating(at: Date().timeIntervalSinceReferenceDate)
-        TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+        TimelineView(.animation(minimumInterval: StreamingTextReveal.frameInterval, paused: !isAnimating)) { context in
             let visibleUnits: Int? = isAnimating
                 ? reveal.visibleUnits(at: context.date.timeIntervalSinceReferenceDate)
                 : nil
