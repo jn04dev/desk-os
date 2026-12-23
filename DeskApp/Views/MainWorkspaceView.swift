@@ -997,6 +997,7 @@ private struct ShelfContainer<Workspace: View, Drawer: View>: View {
             // Classic Left Slide-Out Navigation Shelf. It stays mounted while closed, so its pages keep
             // their scroll position, drafts and filters.
             drawer
+                .deskSurfaceCovered(when: !shelf.isOpen && !isDragging)
                 .frame(width: drawerWidth)
                 .offset(x: reduceMotion ? 0 : clampedOffset)
                 .opacity(reduceMotion ? openProgress : 1)

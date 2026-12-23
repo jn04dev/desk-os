@@ -30,5 +30,23 @@ struct IOSShelfIsolationGuardTests {
         // Only the width: the height changes with every keyboard frame.
         #expect(container.contains("proxy.size.width"))
         #expect(!container.contains("size.height"))
+        #expect(container.contains(".deskSurfaceCovered(when: !shelf.isOpen && !isDragging)"))
+    }
+
+    @Test("Closed Agenda and Fleet pages draw kept content; Roadmap skips workspace changes")
+    func closedPagesAreStill() throws {
+        for (page, file) in [
+            ("DecisionQueueContentView", "DeskApp/Views/DecisionQueueSheet.swift"),
+            ("TelemetryContentView", "DeskApp/Views/TelemetrySheet.swift"),
+        ] {
+            let source = try MacSourceGuard.structSource(named: page, in: file)
+            #expect(source.contains("hiddenContent.content(isShown: surfaceVisibility.isOnScreen, store: store)"), "\(page)")
+        }
+        let shelf = try MacSourceGuard.structSource(named: "NavigationShelfView", in: "DeskApp/Views/NavigationShelfView.swift")
+        #expect(shelf.range(of: #"RoadmapContentView\([^)]*\)\s*\.equatable\(\)"#, options: .regularExpression) != nil)
+        // The row resolves nothing itself: that made every closed row observe the whole snapshot.
+        let row = try MacSourceGuard.structSource(named: "UnifiedReviewQueueRow", in: "DeskApp/Views/DecisionQueueSheet.swift")
+        #expect(!row.contains("store.snapshot"))
+        #expect(!row.contains("resolveReviewQueueSpace"))
     }
 }

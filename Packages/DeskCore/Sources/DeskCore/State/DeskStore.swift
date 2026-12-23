@@ -74,6 +74,9 @@ public final class DeskStore {
     public private(set) var isUpdatingSecuritySettings: Bool = false
     public private(set) var isSceneBackgrounded: Bool = false
     public private(set) var isLocalUnlocked: Bool = false
+    /// Bumped after private content was redacted (any lock path) or dropped (unpair). Hidden views that hold
+    /// a copy of what they last showed observe it (`HiddenContentCache`).
+    public private(set) var privateContentRevision: UInt64 = 0
     public private(set) var localUnlockExpiresAt: Date?
     public private(set) var isUnlockingLocal: Bool = false
     public private(set) var localUnlockGeneration: UInt64 = 0
@@ -916,6 +919,7 @@ public final class DeskStore {
             slice.reset(showTurnReceipts: showTurnReceipts)
         }
         feedSlicesBySpace.removeAll()
+        privateContentRevision &+= 1
         staleSliceKeys.removeAll()
         backgroundMergeMemo.removeAll()
         MarkdownBlockCache.shared.removeAll()
@@ -1374,6 +1378,7 @@ public final class DeskStore {
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
         syncFeedSlices(from: snapshot, eager: true)
+        privateContentRevision &+= 1
     }
 
     private func scrubPrivateLocalStateInMemory(preRedactionSpaces: [Space]) {
@@ -3363,11 +3368,7 @@ public final class DeskStore {
     }
 
     /// Matches a queue item's `spaceId` or `spaceLabel` against active Spaces.
-    public func resolveReviewQueueSpace(for item: ReviewQueueItem) -> Space? {
-        Self.resolveReviewQueueSpace(for: item, in: snapshot.spaces)
-    }
-
-    private static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
+    nonisolated static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
         if let rawId = item.spaceId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawId.isEmpty {
             if let match = spaces.first(where: {
                 $0.spaceKey == rawId || $0.workspaceId == rawId || $0.label.caseInsensitiveCompare(rawId) == .orderedSame

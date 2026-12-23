@@ -1,9 +1,10 @@
 import DeskCore
 import SwiftUI
 
-/// Mobile-first Lanes-only Linear Roadmap embedded inside the iOS navigation shelf.
-struct RoadmapContentView: View {
-    @Bindable var store: DeskStore
+/// Mobile-first Lanes-only Linear Roadmap embedded inside the iOS navigation shelf. Equatable, because its
+/// body lays out every issue: a workspace change behind the shelf must not run it.
+struct RoadmapContentView: View, Equatable {
+    let store: DeskStore
     let onInspect: (LinearRoadmapInspectTarget) -> Void
 
     @Environment(\.deskPalette) private var palette
@@ -16,6 +17,10 @@ struct RoadmapContentView: View {
     @State private var expandedParentIds: Set<String> = []
 
     private var roadmap: LinearRoadmapSnapshot? { store.linearRoadmap }
+
+    nonisolated static func == (lhs: RoadmapContentView, rhs: RoadmapContentView) -> Bool {
+        lhs.store === rhs.store
+    }
 
     var body: some View {
         let filteredProjects: [LinearFilteredProject] = {

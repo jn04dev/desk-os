@@ -80,6 +80,7 @@ struct NavigationShelfView: View {
                         store: store,
                         onInspect: onInspectRoadmap
                     )
+                    .equatable()
                 case .fleet:
                     TelemetryContentView(
                         store: store,
