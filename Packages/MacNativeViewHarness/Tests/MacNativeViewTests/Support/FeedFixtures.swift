@@ -106,6 +106,29 @@ final class RailState {
     var reservesLane = true
 }
 
+/// The Feed column inside the app's width hold, nested as in `MacWorkspaceView`, with the rail closed.
+struct HeldFeedColumnView: View {
+    let messages: [String]
+    let drag: DragState
+    let openURL: OpenURLAction
+
+    var body: some View {
+        MacFeedWidthHold(isDividerMoving: drag.isDividerMoving, isVisible: true) {
+            FeedColumnView(messages: messages, rail: drag.rail, openURL: openURL)
+        }
+    }
+}
+
+@MainActor @Observable
+final class DragState {
+    var isDividerMoving = false
+    let rail = RailState()
+
+    init() {
+        rail.reservesLane = false
+    }
+}
+
 /// A settled Feed message: an `Equatable` row (as the Feed's rows are), so SwiftUI only re-proposes
 /// sizes when the column width changes and never rebuilds the text view.
 struct FeedBubble: View, Equatable {

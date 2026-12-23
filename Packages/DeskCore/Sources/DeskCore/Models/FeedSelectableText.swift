@@ -252,3 +252,32 @@ public enum AgendaRailLanePolicy {
         reservesLane ? laneWidth : 0
     }
 }
+
+/// The width the macOS Feed uses while a divider or the window edge is dragged.
+///
+/// Each new width lays out every message again, so the Feed keeps the width it had and takes the lane's
+/// once the drag ends. It can not keep a width the lane no longer has room for: the ends of the lines
+/// would be cut off. It then steps below the lane's width, with room for the next part of the drag.
+public struct FeedWidthHold: Equatable, Sendable {
+    /// How far below a narrowing lane the Feed goes at once.
+    public static let narrowingStep: Double = 48
+
+    private var held: Double?
+
+    public init() {}
+
+    /// The Feed's width for its lane's current width. Asking again with the same values changes nothing.
+    /// A Feed that is not visible has no text to cut off and just waits for the end of the drag.
+    public mutating func width(lane: Double, isResizing: Bool, isVisible: Bool) -> Double {
+        let width: Double
+        if let held, isResizing, held <= lane || !isVisible {
+            width = held
+        } else if held != nil, isResizing {
+            width = max(1, lane - Self.narrowingStep)
+        } else {
+            width = lane
+        }
+        held = width
+        return width
+    }
+}
