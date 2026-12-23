@@ -32,6 +32,7 @@
 		9404CE32C19102FCE17D728B /* FilesTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 391FEDD28247F505E216AFA1 /* FilesTabView.swift */; };
 		12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */; };
 		F46501A4A2D1117FCC9BBF8A /* MainWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */; };
+		EA1FB68E365DCE9A8AA1D33E /* MotionDecorationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A101405936DA6112DD28AA49 /* MotionDecorationView.swift */; };
 		F363235F23755433EB47D320 /* NavigationShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71175FD21F7D510E4C02DFF9 /* NavigationShelfView.swift */; };
 		3A5E52F678C89373EAEA5DF1 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B634DA48D50D69BEBE79DFD5 /* PairingView.swift */; };
 		01AA815C71FCAC64ADF7BB44 /* QRCodeScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2A01835787446DE046E8CDB /* QRCodeScannerView.swift */; };
@@ -116,6 +117,7 @@
 		391FEDD28247F505E216AFA1 /* FilesTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilesTabView.swift"; path = "DeskApp/Views/FilesTabView.swift"; sourceTree = "<group>"; };
 		61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSSelectableRichTextView.swift"; path = "DeskApp/Views/IOSSelectableRichTextView.swift"; sourceTree = "<group>"; };
 		B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainWorkspaceView.swift"; path = "DeskApp/Views/MainWorkspaceView.swift"; sourceTree = "<group>"; };
+		A101405936DA6112DD28AA49 /* MotionDecorationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MotionDecorationView.swift"; path = "DeskApp/Views/MotionDecorationView.swift"; sourceTree = "<group>"; };
 		71175FD21F7D510E4C02DFF9 /* NavigationShelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NavigationShelfView.swift"; path = "DeskApp/Views/NavigationShelfView.swift"; sourceTree = "<group>"; };
 		B634DA48D50D69BEBE79DFD5 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PairingView.swift"; path = "DeskApp/Views/PairingView.swift"; sourceTree = "<group>"; };
 		B2A01835787446DE046E8CDB /* QRCodeScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QRCodeScannerView.swift"; path = "DeskApp/Views/QRCodeScannerView.swift"; sourceTree = "<group>"; };
@@ -293,6 +295,7 @@
 				391FEDD28247F505E216AFA1 /* FilesTabView.swift */,
 				61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */,
 				B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */,
+				A101405936DA6112DD28AA49 /* MotionDecorationView.swift */,
 				71175FD21F7D510E4C02DFF9 /* NavigationShelfView.swift */,
 				B634DA48D50D69BEBE79DFD5 /* PairingView.swift */,
 				B2A01835787446DE046E8CDB /* QRCodeScannerView.swift */,
@@ -512,6 +515,7 @@
 				9404CE32C19102FCE17D728B /* FilesTabView.swift in Sources */,
 				12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */,
 				F46501A4A2D1117FCC9BBF8A /* MainWorkspaceView.swift in Sources */,
+				EA1FB68E365DCE9A8AA1D33E /* MotionDecorationView.swift in Sources */,
 				F363235F23755433EB47D320 /* NavigationShelfView.swift in Sources */,
 				3A5E52F678C89373EAEA5DF1 /* PairingView.swift in Sources */,
 				01AA815C71FCAC64ADF7BB44 /* QRCodeScannerView.swift in Sources */,

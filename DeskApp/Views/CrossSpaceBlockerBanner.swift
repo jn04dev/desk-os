@@ -84,20 +84,27 @@ struct CrossSpaceBlockerBanner: View {
 
     // MARK: - Header Row
 
+    private static let haloPulse = MotionPulse(
+        restOpacity: 0,
+        fromOpacity: 0.10,
+        toOpacity: 0.34,
+        fromScale: 0.92,
+        toScale: 1.16,
+        period: 1.15
+    )
+
     private func headerRow(for item: CrossSpaceBlockerItem) -> some View {
         HStack(spacing: 6) {
             ZStack {
-                // D-09: the halo pulses only while the app is visible and Reduce Motion is off.
-                // Otherwise the pulsing view is removed, which stops its animation, and no halo is
-                // drawn (the Reduce Motion look).
-                if surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion) {
-                    DeskRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                        Circle()
-                            .fill(palette.blocked.opacity(pulse ? 0.34 : 0.10))
-                            .frame(width: 22, height: 22)
-                            .scaleEffect(pulse ? 1.16 : 0.92)
-                    }
-                }
+                // D-09: the halo pulses only while the app is visible, Reduce Motion and Low Power Mode
+                // are off. Otherwise no halo is drawn (the Reduce Motion look).
+                MotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 22, pulse: Self.haloPulse),
+                    color: palette.blocked,
+                    isAnimated: surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+                )
+                .frame(width: 22, height: 22)
+                .allowsHitTesting(false)
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(palette.blocked)

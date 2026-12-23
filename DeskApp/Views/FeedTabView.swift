@@ -1592,8 +1592,23 @@ private struct FeedOptimisticBubbleView: View {
     var referenceDate: Date = Date()
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var borderPulse = false
+
+    private var shouldPulse: Bool {
+        send.phase == .sending && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+    }
+
+    private var borderPulse: MotionPulse {
+        MotionPulse(
+            restOpacity: send.phase == .sending ? 0.24 : 0.34,
+            fromOpacity: 0.24,
+            toOpacity: 0.56,
+            period: 0.9
+        )
+    }
+
+    private static let dotPulse = MotionPulse(restOpacity: 0.35, fromOpacity: 0.35, toOpacity: 1.0, period: 0.9)
 
     private var timestampText: String {
         FeedTimestampFormatter.format(date: send.sentAt, now: referenceDate)
@@ -1630,21 +1645,12 @@ private struct FeedOptimisticBubbleView: View {
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        palette.accent.opacity(
-                            send.phase == .sending
-                                ? (borderPulse ? 0.56 : 0.24)
-                                : 0.34
-                        ),
-                        lineWidth: 1
-                    )
-                    .animation(
-                        (!reduceMotion && send.phase == .sending)
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MotionDecorationView(
+                    decoration: .pulsingBorder(cornerRadius: 14, lineWidth: 1, pulse: borderPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .allowsHitTesting(false)
             )
             .opacity(send.phase == .sending ? 0.92 : 1.0)
             .animation(.easeOut(duration: 0.22), value: send.phase)
@@ -1660,14 +1666,6 @@ private struct FeedOptimisticBubbleView: View {
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
                     appeared = true
                 }
-                if send.phase == .sending {
-                    borderPulse = true
-                }
-            }
-        }
-        .onChange(of: send.phase) { _, next in
-            if next != .sending {
-                borderPulse = false
             }
         }
         .accessibilityElement(children: .combine)
@@ -1682,16 +1680,13 @@ private struct FeedOptimisticBubbleView: View {
     private var deliveryStatusChip: some View {
         HStack(spacing: 4) {
             if send.phase == .sending {
-                Circle()
-                    .fill(palette.accent)
-                    .frame(width: 5, height: 5)
-                    .opacity(borderPulse ? 1.0 : 0.35)
-                    .animation(
-                        (!reduceMotion && send.phase == .sending)
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 5, pulse: Self.dotPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .frame(width: 5, height: 5)
+                .allowsHitTesting(false)
                 Text("Sending")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.inkSecondary)
@@ -1716,12 +1711,11 @@ private struct FeedLiveStatusCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var shimmerSweep = false
     @State private var isScrolledIntoView = true
 
     /// D-09: the dots, border pulse and shimmer run only while the Feed tab shows, the card is scrolled
-    /// into view, the app is visible and Reduce Motion is off. Otherwise the animated views are removed
-    /// (which really stops them) and the static card shows.
+    /// into view, the app is visible, Reduce Motion and Low Power Mode are off. Otherwise the static card
+    /// shows.
     private var shouldAnimate: Bool {
         isScrolledIntoView && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
     }
@@ -1757,14 +1751,25 @@ private struct FeedLiveStatusCard: View {
         }
     }
 
-    private var showsShimmer: Bool {
+    /// The sweep belongs to Sending / Waiting; Working shows the dots instead.
+    private var hasShimmer: Bool {
         switch mode {
         case .sending, .waitingForReply:
-            return shouldAnimate
+            return true
         case .working:
             return false
         }
     }
+
+    private static let borderPulse = MotionPulse(restOpacity: 0.28, fromOpacity: 0.28, toOpacity: 0.56, period: 1.15)
+    private static let dotPulse = MotionPulse(
+        restOpacity: 0.35,
+        fromOpacity: 0.35,
+        toOpacity: 1.0,
+        fromOffsetY: 1.0,
+        toOffsetY: -3.0,
+        period: 0.6
+    )
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("FeedLiveStatusCard")
@@ -1792,46 +1797,23 @@ private struct FeedLiveStatusCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(accentColor.opacity(palette.isDark ? 0.10 : 0.08))
                 .overlay {
-                    if showsShimmer {
-                        GeometryReader { geo in
-                            let bandWidth = max(64, geo.size.width * 0.42)
-                            LinearGradient(
-                                colors: [.clear, accentColor.opacity(palette.isDark ? 0.18 : 0.14), .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: bandWidth)
-                            .offset(x: shimmerSweep ? geo.size.width : -bandWidth)
-                            .animation(
-                                .linear(duration: 1.55).repeatForever(autoreverses: false),
-                                value: shimmerSweep
-                            )
-                            .onAppear {
-                                shimmerSweep = false
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    shimmerSweep = true
-                                }
-                            }
-                            .onDisappear {
-                                shimmerSweep = false
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    if hasShimmer {
+                        MotionDecorationView(
+                            decoration: .shimmer(cornerRadius: 14, minimumBandWidth: 64, bandFraction: 0.42, period: 1.55),
+                            color: accentColor.opacity(palette.isDark ? 0.18 : 0.14),
+                            isAnimated: shouldAnimate
+                        )
                         .allowsHitTesting(false)
                     }
                 }
         }
         .overlay {
-            if shouldAnimate {
-                DeskRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(accentColor.opacity(pulse ? 0.56 : 0.28), lineWidth: 1)
-                }
-            } else {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
-            }
+            MotionDecorationView(
+                decoration: .pulsingBorder(cornerRadius: 14, lineWidth: 1, pulse: Self.borderPulse),
+                color: accentColor,
+                isAnimated: shouldAnimate
+            )
+            .allowsHitTesting(false)
         }
         .animation(.easeInOut(duration: 0.24), value: mode)
         .opacity(appeared ? 1 : 0)
@@ -1843,11 +1825,6 @@ private struct FeedLiveStatusCard: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     appeared = true
                 }
-            }
-        }
-        .onChange(of: shouldAnimate) { _, active in
-            if !active {
-                shimmerSweep = false
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
@@ -1866,21 +1843,12 @@ private struct FeedLiveStatusCard: View {
                 .fill(accentColor)
                 .frame(width: 9, height: 9)
         } else {
-            HStack(spacing: 3.5) {
-                ForEach(0..<3, id: \.self) { index in
-                    DeskRepeatingPulse(
-                        animation: .easeInOut(duration: 0.6)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.16)
-                    ) { pulse in
-                        Circle()
-                            .fill(accentColor)
-                            .frame(width: 5.5, height: 5.5)
-                            .opacity(pulse ? 1.0 : 0.35)
-                            .offset(y: pulse ? -3.0 : 1.0)
-                    }
-                }
-            }
+            MotionDecorationView(
+                decoration: .bouncingDots(count: 3, diameter: 5.5, spacing: 3.5, stagger: 0.16, pulse: Self.dotPulse),
+                color: accentColor,
+                isAnimated: true
+            )
+            .allowsHitTesting(false)
         }
     }
 }
