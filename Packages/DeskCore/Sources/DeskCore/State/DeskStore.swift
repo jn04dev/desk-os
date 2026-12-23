@@ -66,6 +66,8 @@ public final class DeskStore {
 
     public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
     public static let defaultLazyFeedRestFallbackDelay: TimeInterval = 0.4
+    /// A prompt the server still reports this long after it was answered gets its card back.
+    public static let defaultAnsweredPromptHideInterval: TimeInterval = 5
     /// While no Desk window is visible, snapshots are applied at most this often (newest wins).
     public static let defaultHiddenSnapshotApplyInterval: TimeInterval = 1.0
 
@@ -235,6 +237,7 @@ public final class DeskStore {
     public private(set) var rollingOverSpaceLabel: String?
     public private(set) var composerDrafts = FeedDraftStore()
     internal private(set) var optimisticSendsBySpace: [String: [OptimisticFeedSend]] = [:]
+    private var answeredPrompts = AnsweredPrompts()
 
     // Linear Roadmap & Personal Nightly Goal Staging
     public private(set) var linearRoadmap: LinearRoadmapSnapshot?
@@ -281,6 +284,7 @@ public final class DeskStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let nowProvider: () -> Date
     @ObservationIgnored private let optimisticSendTimeoutInterval: TimeInterval
+    @ObservationIgnored private let answeredPromptHideInterval: TimeInterval
     @ObservationIgnored private let startupSnapshotFallbackDelay: TimeInterval
     @ObservationIgnored private let lazyFeedRestFallbackDelay: TimeInterval
     /// Minimum spacing between snapshot applies while `appPresentation == .hidden` (A-10 / D-14).
@@ -296,6 +300,8 @@ public final class DeskStore {
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
     @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var answeredPromptExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastAnswerTap: (promptId: String, at: ContinuousClock.Instant)?
 
     private enum DefaultsKeys {
         static let lastSpaceKey = "desk.ios.lastSpaceKey"
@@ -314,6 +320,7 @@ public final class DeskStore {
         defaults: UserDefaults = .standard,
         nowProvider: @escaping () -> Date = { Date() },
         optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval,
+        answeredPromptHideInterval: TimeInterval = DeskStore.defaultAnsweredPromptHideInterval,
         startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay,
         lazyFeedRestFallbackDelay: TimeInterval = DeskStore.defaultLazyFeedRestFallbackDelay,
         hydratedFeedLRUCapacity: Int = SpaceFeedLRUCache.defaultCapacity,
@@ -329,6 +336,7 @@ public final class DeskStore {
         self.defaults = defaults
         self.nowProvider = nowProvider
         self.optimisticSendTimeoutInterval = optimisticSendTimeoutInterval
+        self.answeredPromptHideInterval = answeredPromptHideInterval
         self.startupSnapshotFallbackDelay = startupSnapshotFallbackDelay
         self.lazyFeedRestFallbackDelay = lazyFeedRestFallbackDelay
         self.hydratedFeedLRU = SpaceFeedLRUCache(capacity: hydratedFeedLRUCapacity)
@@ -492,6 +500,7 @@ public final class DeskStore {
     public var visiblePermissions: [PermissionPrompt] {
         let privateKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
         return snapshot.permissions.filter { perm in
+            if answeredPrompts.contains(perm) { return false }
             let isLocal = perm.local || privateKeys.contains(perm.spaceKey)
             if isLocal && !canAccessLocalSpaces {
                 return false
@@ -518,7 +527,7 @@ public final class DeskStore {
     /// Unified cross-Space blocker summary for pinned banners across iOS and macOS.
     public var crossSpaceBlockers: CrossSpaceBlockerSummary {
         CrossSpaceBlockerEvaluator.summarize(
-            snapshot: snapshot,
+            snapshot: answeredPrompts.hiding(from: snapshot),
             currentSpaceKey: currentSpace?.spaceKey,
             canAccessLocalSpaces: canAccessLocalSpaces
         )
@@ -527,7 +536,7 @@ public final class DeskStore {
     /// Visible active permission prompts ordered by oldest waiting first (fail-closed on `local: true`).
     public var activeBlockedPrompts: [PermissionPrompt] {
         CrossSpaceBlockerEvaluator.activeBlockedPrompts(
-            snapshot: snapshot,
+            snapshot: answeredPrompts.hiding(from: snapshot),
             canAccessLocalSpaces: canAccessLocalSpaces
         )
     }
@@ -535,7 +544,7 @@ public final class DeskStore {
     /// Visible active permission prompts belonging to Spaces other than the currently selected Space.
     public var otherSpaceBlockedPermissions: [PermissionPrompt] {
         CrossSpaceBlockerEvaluator.otherSpaceBlockedPermissions(
-            snapshot: snapshot,
+            snapshot: answeredPrompts.hiding(from: snapshot),
             currentSpaceKey: currentSpace?.spaceKey,
             canAccessLocalSpaces: canAccessLocalSpaces
         )
@@ -2144,6 +2153,7 @@ public final class DeskStore {
             showToast("Unlock private local Spaces first.", isError: true)
             return false
         }
+        guard hideOnTap(prompt) else { return false }
         let unlockGen = localUnlockGeneration
         isBusyAction = true
         defer { isBusyAction = false }
@@ -2155,12 +2165,14 @@ public final class DeskStore {
             )
             let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
             if res.delivered && res.stillBlocked != true {
+                hideAnsweredPrompt(prompt)
                 if stillAuthorizedForLocal {
                     showToast("Selected \(option.key) (\(option.label)) in \(prompt.spaceLabel)")
                 }
                 await refreshIfWebSocketDisconnected()
                 return true
             }
+            showAnsweredPrompt(prompt)
             if stillAuthorizedForLocal {
                 let fallback = res.stillBlocked == true
                     ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
@@ -2173,6 +2185,7 @@ public final class DeskStore {
             }
             return false
         } catch {
+            showAnsweredPrompt(prompt)
             if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -2217,6 +2230,9 @@ public final class DeskStore {
             showToast("Unlock private local Spaces first.", isError: true)
             return false
         }
+        // A typed reply keeps its card until it is sent, so a failure cannot lose the text.
+        let isTypedReply = !["allow_once", "allow_always", "deny"].contains(responseText ?? "") && keys == nil
+        guard isTypedReply || hideOnTap(prompt) else { return false }
         let unlockGen = localUnlockGeneration
         isBusyAction = true
         defer { isBusyAction = false }
@@ -2229,6 +2245,7 @@ public final class DeskStore {
             )
             let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
             if res.delivered && res.stillBlocked != true {
+                hideAnsweredPrompt(prompt)
                 if stillAuthorizedForLocal {
                     let message: String
                     switch responseText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -2246,6 +2263,7 @@ public final class DeskStore {
                 await refreshIfWebSocketDisconnected()
                 return true
             }
+            showAnsweredPrompt(prompt)
             if stillAuthorizedForLocal {
                 let fallback = res.stillBlocked == true
                     ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
@@ -2258,6 +2276,7 @@ public final class DeskStore {
             }
             return false
         } catch {
+            showAnsweredPrompt(prompt)
             if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
                 showToast(error.localizedDescription, isError: true)
             }
@@ -2878,6 +2897,7 @@ public final class DeskStore {
             }
         }
         reconcileOptimisticSends(against: snap, now: nowProvider())
+        reconcileAnsweredPrompts(against: snap)
         voice.enforceLocalPrivacyGuard(snapshot: snap)
 
         // Complete deferred selection of a newly created Space once it lands via WebSocket.
@@ -2992,7 +3012,7 @@ public final class DeskStore {
 
     private func chromeInputs(privateSpaceKeys: Set<String>?) -> DeskChromeState.Inputs {
         DeskChromeState.Inputs(
-            snapshot: untrackedSnapshot,
+            snapshot: answeredPrompts.hiding(from: untrackedSnapshot),
             canAccessLocalSpaces: canAccessLocalSpaces,
             selectedSpaceKey: selectedSpaceKey,
             viewedTracker: viewedTracker,
@@ -3056,6 +3076,49 @@ public final class DeskStore {
         }
         for blocked in batch.newBlockers {
             notifier?.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
+        }
+    }
+
+    // MARK: - Answered Prompt Cards
+
+    /// Hides `prompt` everywhere as its answer is sent. Returns `false` for a tap that must be ignored.
+    private func hideOnTap(_ prompt: PermissionPrompt) -> Bool {
+        let now = ContinuousClock.now
+        if let last = lastAnswerTap, last.promptId != prompt.id, now - last.at < AnsweredPrompts.doubleTapInterval {
+            return false
+        }
+        lastAnswerTap = (prompt.id, now)
+        hideAnsweredPrompt(prompt)
+        return true
+    }
+
+    private func hideAnsweredPrompt(_ prompt: PermissionPrompt) {
+        guard snapshot.permissions.contains(where: { $0.id == prompt.id }) else { return }
+        answeredPromptExpiryTasks.removeValue(forKey: prompt.id)?.cancel()
+        let interval = answeredPromptHideInterval
+        answeredPromptExpiryTasks[prompt.id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(interval))
+            guard !Task.isCancelled else { return }
+            self?.showAnsweredPrompt(prompt)
+        }
+        guard !answeredPrompts.contains(prompt) else { return }
+        answeredPrompts.insert(prompt)
+        refreshChrome(changedSpaceKeys: [])
+    }
+
+    private func showAnsweredPrompt(_ prompt: PermissionPrompt) {
+        answeredPromptExpiryTasks.removeValue(forKey: prompt.id)?.cancel()
+        guard answeredPrompts.contains(prompt) else { return }
+        answeredPrompts.remove(prompt)
+        refreshChrome(changedSpaceKeys: [])
+    }
+
+    /// Forgets answered prompts the server no longer reports.
+    private func reconcileAnsweredPrompts(against snap: DeskSnapshot) {
+        guard !answeredPrompts.isEmpty else { return }
+        for prompt in answeredPrompts.gone(from: snap.permissions) {
+            answeredPromptExpiryTasks.removeValue(forKey: prompt.id)?.cancel()
+            answeredPrompts.remove(prompt)
         }
     }
 
