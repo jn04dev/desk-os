@@ -186,13 +186,14 @@ public enum FeedSelectableTextSizing {
 ///
 /// Keyed by the exact width: a width SwiftUI has not asked about before (the Feed column widening
 /// when the Agenda rail closes, or narrowing when it opens) always re-measures. It belongs to one
-/// fixed text (`FeedFinishedText`), so other text never sees these sizes. A handful of widths is kept
-/// so switching back and forth does not lay the text out again.
+/// fixed text (`FeedFinishedText`), so other text never sees these sizes. Enough widths are kept for the steps
+/// of the sidebar slides (`FeedSlideColumn`), so only the first slide lays the text out at each of them.
 public struct FeedTextHeightCache: Sendable {
+    public static let defaultCapacity = 64
     public let capacity: Int
     private var entries: [(width: Double?, size: FeedTextSize)] = []
 
-    public init(capacity: Int = 4) {
+    public init(capacity: Int = defaultCapacity) {
         self.capacity = max(1, capacity)
     }
 
@@ -213,38 +214,6 @@ public struct FeedTextHeightCache: Sendable {
     }
 }
 
-/// When the macOS Feed gives the Agenda rail its lane and when it takes the lane back.
-///
-/// The rail slides over the Feed's trailing edge and the Feed keeps a 305 pt trailing inset while the
-/// rail is open, so no Feed text sits under it. Opening reserves the lane at once (the rail then
-/// slides into empty space). Closing must not release the lane until the slide has finished: the
-/// native Feed text views would otherwise widen under the still-visible rail for the whole slide.
-public enum AgendaRailLanePolicy {
-    /// The rail (304 pt) plus its 1 pt hairline.
-    public static let laneWidth: Double = 305
-    /// Duration of the rail's slide in and out (`.easeOut(duration:)`).
-    public static let slideDuration: Double = 0.16
-    /// Margin after the slide before the Feed takes the lane back.
-    public static let releaseMargin: Double = 0.03
-
-    /// Seconds to wait before the Feed's lane follows the rail's new state.
-    public static func laneChangeDelay(railExpanded: Bool) -> Double {
-        railExpanded ? 0 : slideDuration + releaseMargin
-    }
-
-    /// Whether the Feed keeps the rail's lane: while the rail is open, and after it closes until its
-    /// slide-out has finished. Read straight from the rail flag, so opening reserves the lane in the
-    /// same frame and closing never drops it a frame early.
-    public static func feedReservesLane(railExpanded: Bool, slideOutFinished: Bool) -> Bool {
-        railExpanded || !slideOutFinished
-    }
-
-    /// The Feed's trailing inset for the current lane state.
-    public static func feedTrailingInset(reservesLane: Bool) -> Double {
-        reservesLane ? laneWidth : 0
-    }
-}
-
 /// The width the macOS Feed uses while a divider or the window edge is dragged.
 ///
 /// Each new width lays out every message again, so the Feed keeps the width it had and takes the lane's
@@ -257,6 +226,12 @@ public struct FeedWidthHold: Equatable, Sendable {
     private var held: Double?
 
     public init() {}
+
+    /// Whether the Feed keeps its width although its lane is changing: always during a drag, and during a
+    /// slide when nobody sees the Feed. A visible Feed goes with the slide, frame by frame.
+    public static func holds(isDragging: Bool, isSliding: Bool, isVisible: Bool) -> Bool {
+        isDragging || (isSliding && !isVisible)
+    }
 
     /// The Feed's width for its lane's current width. Asking again with the same values changes nothing.
     /// A Feed that is not visible has no text to cut off and just waits for the end of the drag.

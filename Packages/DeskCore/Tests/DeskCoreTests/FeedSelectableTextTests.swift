@@ -250,27 +250,9 @@ struct FeedSelectableTextTests {
         _ = cache.size(width: 300, measure: measure)
         #expect(calls == 4, "the oldest width was evicted and is measured again")
     }
-
-    // MARK: - Agenda rail lane
-
-    @Test("Opening the rail reserves its lane at once; closing releases it only after the slide")
-    func railLaneTiming() {
-        #expect(AgendaRailLanePolicy.laneChangeDelay(railExpanded: true) == 0)
-        #expect(AgendaRailLanePolicy.laneChangeDelay(railExpanded: false) > AgendaRailLanePolicy.slideDuration)
-        #expect(AgendaRailLanePolicy.feedTrailingInset(reservesLane: true) == 305)
-        #expect(AgendaRailLanePolicy.feedTrailingInset(reservesLane: false) == 0)
-
-        // Open: reserved whatever the slide-out flag says.
-        #expect(AgendaRailLanePolicy.feedReservesLane(railExpanded: true, slideOutFinished: false))
-        #expect(AgendaRailLanePolicy.feedReservesLane(railExpanded: true, slideOutFinished: true))
-        // Just closed, rail still sliding: the Feed keeps the lane.
-        #expect(AgendaRailLanePolicy.feedReservesLane(railExpanded: false, slideOutFinished: false))
-        // Slide finished: the Feed takes the full width.
-        #expect(!AgendaRailLanePolicy.feedReservesLane(railExpanded: false, slideOutFinished: true))
-    }
 }
 
-/// Source guards for the native selectable views and the Mac rail lane. They pin the wiring that makes
+/// Source guards for the native selectable views. They pin the wiring that makes
 /// links open in Desk and text reflow; the views themselves run in the native-view harness packages
 /// (`Packages/MacNativeViewHarness`, `Packages/IOSNativeViewHarness`, JND-135).
 @Suite("Selectable Feed text source guards (JND-132)")
@@ -386,6 +368,7 @@ struct FeedSelectableTextSourceGuardTests {
         let links = [
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSelectableRichTextView.swift": Self.macPath,
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacFeedWidthHold.swift": "DeskMacApp/Views/MacFeedWidthHold.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacEdgeSlide.swift": "DeskMacApp/Views/MacEdgeSlide.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSSelectableRichTextView.swift": Self.iosPath,
         ]
         for (link, target) in links {
@@ -409,12 +392,5 @@ struct FeedSelectableTextSourceGuardTests {
         #expect(source.contains("clipsToBounds = true"))
         #expect(source.contains("isVerticallyResizable = false"))
         #expect(source.contains("override func setFrameSize"))
-    }
-
-    @Test("The Mac Feed's rail inset follows the lane policy, not the rail flag directly")
-    func feedRailInsetUsesLanePolicy() throws {
-        let source = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacWorkspaceView.swift")
-        #expect(source.contains("AgendaRailLanePolicy.feedTrailingInset("))
-        #expect(source.range(of: #"\.padding\(\.trailing,\s*router\.isAgendaRailExpanded"#, options: .regularExpression) == nil)
     }
 }

@@ -415,12 +415,12 @@ struct AgendaRailIsolationTests {
         #expect(!rail.contains("Button(\"Allow\")"), "Allow must not be a bare instant Button")
     }
 
-    @Test("Workspace rail and Spaces sidebar toggles do not animate the feed width")
+    @Test("Workspace keeps its panels mounted and toggles them through the router")
     func workspaceUsesStableFeedContainer() throws {
         let workspace = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacWorkspaceView.swift")
         #expect(!workspace.contains("NavigationSplitView"))
-        #expect(workspace.contains("offset(x: isViewingSpace && router.isAgendaRailExpanded ? 0 : 305)"))
         #expect(!workspace.contains("if router.isAgendaRailExpanded {"))
         #expect(workspace.contains("isSidebarExpanded.toggle()"))
+        #expect(workspace.contains("isAgendaRailExpanded.toggle()"))
     }
 }

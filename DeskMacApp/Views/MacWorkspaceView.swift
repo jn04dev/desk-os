@@ -7,6 +7,27 @@ private final class MacWorkspaceActionCache {
     var openURLAction: OpenURLAction?
 }
 
+/// What the split preview pane shows.
+private struct MacShownFilePreview: Equatable {
+    let request: FilePreviewSheetRequest
+    let sessionID: UUID?
+    let privateContentRevision: UInt64
+}
+
+/// A panel that is closed, or on its way out: still mounted, but not there for the mouse, the keyboard,
+/// VoiceOver or anything that only runs while it can be seen.
+private struct MacClosedPanel: ViewModifier {
+    let isClosed: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(!isClosed)
+            .disabled(isClosed)
+            .accessibilityHidden(isClosed)
+            .deskSurfaceCovered(when: isClosed)
+    }
+}
+
 struct MacWorkspaceView: View {
     @Bindable var store: DeskStore
     @Bindable var router: DeskMacRouter
@@ -14,16 +35,15 @@ struct MacWorkspaceView: View {
     let notificationManager: MacNotificationManager
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sidebarWidth: CGFloat = 245
     @State private var filePreviewSplitFraction: CGFloat = 0.5
     /// While the sidebar or split divider is dragged; the Feed keeps its width until then (`MacFeedWidthHold`).
     @State private var isDividerMoving = false
     @State private var isFilePreviewFullWidth = false
     @State private var actionCache = MacWorkspaceActionCache()
-    /// True once a collapsed Agenda rail has finished sliding away (JND-132); until then the Feed
-    /// keeps the rail's lane, so no Feed text widens under the moving rail. Starts true so a rail that
-    /// is already closed at launch reserves nothing; the rail task resets it whenever the rail opens.
-    @State private var railSlideOutFinished = true
+    /// The last file preview, kept on screen while it slides away after closing.
+    @State private var lastFilePreview: MacShownFilePreview?
 
     private func resolvedFeedOpenURLAction() -> OpenURLAction {
         if let existing = actionCache.openURLAction {
@@ -47,13 +67,11 @@ struct MacWorkspaceView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if router.isSidebarExpanded {
-                MacSidebarView(store: store, router: router)
-                    .frame(width: sidebarWidth)
-                MacSidebarResizeDivider(width: $sidebarWidth, isMoving: $isDividerMoving)
-            }
-
+        MacEdgeSlide(
+            edge: .leading,
+            panelWidth: sidebarWidth + MacSidebarResizeDivider.hitWidth,
+            isOpen: router.isSidebarExpanded
+        ) {
             VStack(spacing: 0) {
                 MacOperationsTopHeaderBar(
                     store: store,
@@ -71,12 +89,14 @@ struct MacWorkspaceView: View {
                 MacActiveVoiceBarHost(store: store)
             }
             .background(palette.canvas)
-            .onChange(of: store.activeFilePreviewRequest == nil) { _, isClosed in
-                if isClosed {
-                    isFilePreviewFullWidth = false
-                }
-            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } panel: {
+            HStack(spacing: 0) {
+                MacSidebarView(store: store, router: router)
+                    .frame(width: sidebarWidth)
+                MacSidebarResizeDivider(width: $sidebarWidth, isMoving: $isDividerMoving)
+            }
+            .modifier(MacClosedPanel(isClosed: !router.isSidebarExpanded))
         }
         .sheet(isPresented: $router.showSettings) {
             MacSettingsSheet(store: store, updater: updater, notificationManager: notificationManager)
@@ -164,69 +184,97 @@ struct MacWorkspaceView: View {
         }
     }
 
-    /// Docked 50/50 resizable split-screen container:
-    /// Uses a single always-mounted `GeometryReader` + `ZStack` so `detailContent` stays child #0 with
-    /// stable view identity across split open/close, Split <-> Full Width toggles, and Space switches —
-    /// keeping Feed scroll position, composer drafts, and SwiftTerm PTY completely intact.
+    /// The open file preview, or the closed one while it slides away. A privacy lock takes it off the screen
+    /// at once.
+    private var shownFilePreview: MacShownFilePreview? {
+        if let open = openFilePreview { return open }
+        guard let last = lastFilePreview, last.privateContentRevision == store.privateContentRevision else { return nil }
+        return last
+    }
+
+    private var openFilePreview: MacShownFilePreview? {
+        store.activeFilePreviewRequest.map {
+            MacShownFilePreview(
+                request: $0,
+                sessionID: store.filePreviewSessionID,
+                privateContentRevision: store.privateContentRevision
+            )
+        }
+    }
+
+    /// Docked 50/50 resizable split-screen container. `detailContent` stays mounted in the same place across
+    /// split open/close, Split <-> Full Width toggles, and Space switches, keeping Feed scroll position,
+    /// composer drafts, and SwiftTerm PTY completely intact.
     private var splitAwareDetailContainer: some View {
-        let previewRequest = store.activeFilePreviewRequest
-        let isFull = previewRequest != nil && isFilePreviewFullWidth
+        let isOpen = router.isFilePreviewOpen
+        let isFull = isOpen && isFilePreviewFullWidth
 
         return GeometryReader { geo in
-            let totalW = max(1, geo.size.width)
             let dividerW = MacSplitResizeDivider.hitWidth
-            let usableW = max(1, totalW - dividerW)
-            let minLeft: CGFloat = totalW >= 710 ? 340 : max(180, usableW * 0.35)
-            let minRight: CGFloat = totalW >= 710 ? 360 : max(200, usableW * 0.40)
-            let rawLeft = usableW * filePreviewSplitFraction
-            let clampedLeft = min(max(minLeft, rawLeft), max(minLeft, usableW - minRight))
-            let rightW = max(1, usableW - clampedLeft)
+            let split = SplitPreviewWidths(
+                containerWidth: Double(geo.size.width),
+                fraction: Double(filePreviewSplitFraction),
+                dividerWidth: Double(dividerW)
+            )
+            let laneW = CGFloat(split.preview) + dividerW
 
-            ZStack(alignment: .leading) {
-                // Keep a real width (`clampedLeft`) even in Full Width mode so hidden SwiftTerm never
-                // resizes the shared PTY to 0 columns, while disabling focus, hit testing, and accessibility.
+            // Keep the Feed's split width even in Full Width mode so hidden SwiftTerm never resizes the
+            // shared PTY to 0 columns, while disabling focus, hit testing, and accessibility.
+            MacEdgeSlide(
+                edge: .trailing,
+                panelWidth: isFilePreviewFullWidth ? max(laneW, geo.size.width) : laneW,
+                laneWidth: laneW,
+                isOpen: isOpen
+            ) {
                 detailContent
-                    .frame(width: previewRequest != nil ? clampedLeft : totalW, height: geo.size.height)
                     .clipped()
                     .opacity(isFull ? 0 : 1)
                     .disabled(isFull)
                     .allowsHitTesting(!isFull)
                     .accessibilityHidden(isFull)
                     .deskSurfaceCovered(when: isFull)
-
-                if let previewRequest {
-                    if !isFull {
-                        MacSplitResizeDivider(
-                            totalWidth: totalW,
-                            minLeftWidth: minLeft,
-                            minRightWidth: minRight,
-                            splitFraction: $filePreviewSplitFraction,
-                            isMoving: $isDividerMoving
-                        )
-                        .frame(height: geo.size.height)
-                        .offset(x: clampedLeft)
-                    }
-
-                    MacSplitFilePreviewPane(
-                        store: store,
-                        request: previewRequest,
-                        isFullWidth: $isFilePreviewFullWidth,
-                        onClose: {
-                            isFilePreviewFullWidth = false
-                            store.closeFilePreview()
+            } panel: {
+                if let preview = shownFilePreview {
+                    HStack(spacing: 0) {
+                        if !isFilePreviewFullWidth {
+                            MacSplitResizeDivider(
+                                totalWidth: geo.size.width,
+                                minLeftWidth: CGFloat(split.minimumContent),
+                                minRightWidth: CGFloat(split.minimumPreview),
+                                splitFraction: $filePreviewSplitFraction,
+                                isMoving: $isDividerMoving
+                            )
                         }
-                    )
-                    .frame(width: isFull ? totalW : rightW, height: geo.size.height)
-                    .offset(x: isFull ? 0 : clampedLeft + dividerW)
+                        MacSplitFilePreviewPane(
+                            store: store,
+                            request: preview.request,
+                            sessionID: preview.sessionID,
+                            isFullWidth: $isFilePreviewFullWidth,
+                            onClose: { store.closeFilePreview() }
+                        )
+                    }
+                    .modifier(MacClosedPanel(isClosed: !isOpen))
                 }
             }
-            .frame(width: totalW, height: geo.size.height, alignment: .leading)
             .coordinateSpace(name: "macSplitContainer")
         }
         .onChange(of: isFilePreviewFullWidth) { _, expanded in
             if expanded {
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
+        }
+        .onChange(of: openFilePreview, initial: true) { previous, open in
+            guard let open else { return }
+            // Every preview opens split, also when the last one is still leaving in Full Width.
+            if previous == nil { isFilePreviewFullWidth = false }
+            lastFilePreview = open
+        }
+        .task(id: isOpen) {
+            guard !isOpen, lastFilePreview != nil else { return }
+            try? await Task.sleep(for: .seconds(SidebarSlidePolicy.duration(reduceMotion: reduceMotion) ?? 0))
+            guard !Task.isCancelled else { return }
+            lastFilePreview = nil
+            isFilePreviewFullWidth = false
         }
     }
 
@@ -249,38 +297,26 @@ struct MacWorkspaceView: View {
         ZStack {
             // Keep the feed and rail mounted across Roadmap switches so Feed scroll position and
             // unsent drafts are preserved seamlessly. Hidden chrome keeps the same width.
-            // The rail lane changes in one unanimated pass. The rail itself owns the smooth motion,
-            // so markdown bubbles never reflow on every animation frame.
-            // Opening reserves the lane at once; closing releases it only after the slide (JND-132).
-            spaceWorkspaceColumn
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.trailing, CGFloat(AgendaRailLanePolicy.feedTrailingInset(
-                    reservesLane: AgendaRailLanePolicy.feedReservesLane(
-                        railExpanded: router.isAgendaRailExpanded,
-                        slideOutFinished: railSlideOutFinished
-                    )
-                )))
-                .opacity(isViewingSpace ? 1 : 0)
-                .allowsHitTesting(isViewingSpace)
-                .disabled(!isViewingSpace)
-                .accessibilityHidden(!isViewingSpace)
-                .deskSurfaceCovered(when: !isViewingSpace)
-                .zIndex(isViewingSpace ? 1 : 0)
-
-            HStack(spacing: 0) {
-                Rectangle().fill(palette.hairline).frame(width: 1)
-                MacAgendaRail(store: store, router: router)
-                    .frame(width: 304)
+            MacEdgeSlide(
+                edge: .trailing,
+                panelWidth: CGFloat(SidebarSlidePolicy.agendaRailWidth),
+                isOpen: router.isAgendaRailExpanded
+            ) {
+                spaceWorkspaceColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } panel: {
+                HStack(spacing: 0) {
+                    Rectangle().fill(palette.hairline).frame(width: 1)
+                    MacAgendaRail(store: store, router: router)
+                }
+                .background(palette.surface)
+                .modifier(MacClosedPanel(isClosed: !router.isAgendaRailExpanded))
             }
-            .background(palette.surface)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            .offset(x: isViewingSpace && router.isAgendaRailExpanded ? 0 : 305)
-            .animation(.easeOut(duration: AgendaRailLanePolicy.slideDuration), value: router.isAgendaRailExpanded)
-            .allowsHitTesting(isViewingSpace && router.isAgendaRailExpanded)
-            .disabled(!isViewingSpace || !router.isAgendaRailExpanded)
-            .accessibilityHidden(!isViewingSpace || !router.isAgendaRailExpanded)
-            .deskSurfaceCovered(when: !isViewingSpace || !router.isAgendaRailExpanded)
-            .zIndex(3)
+            .opacity(isViewingSpace ? 1 : 0)
+            .allowsHitTesting(isViewingSpace)
+            .disabled(!isViewingSpace)
+            .accessibilityHidden(!isViewingSpace)
+            .deskSurfaceCovered(when: !isViewingSpace)
 
             switch router.destination {
             case .roadmap:
@@ -289,16 +325,6 @@ struct MacWorkspaceView: View {
             case .space, .none:
                 EmptyView()
             }
-        }
-        .task(id: router.isAgendaRailExpanded) {
-            guard !router.isAgendaRailExpanded else {
-                railSlideOutFinished = false
-                return
-            }
-            let delay = AgendaRailLanePolicy.laneChangeDelay(railExpanded: false)
-            try? await Task.sleep(for: .milliseconds(Int((delay * 1000).rounded())))
-            guard !Task.isCancelled, !router.isAgendaRailExpanded else { return }
-            railSlideOutFinished = true
         }
     }
 
@@ -1075,6 +1101,8 @@ private struct MacSpaceTopBar: View {
 }
 
 private struct MacSidebarResizeDivider: View {
+    static let hitWidth: CGFloat = 5
+
     @Binding var width: CGFloat
     @Binding var isMoving: Bool
     @State private var dragStart: CGFloat?
@@ -1084,7 +1112,7 @@ private struct MacSidebarResizeDivider: View {
     var body: some View {
         Rectangle()
             .fill(Color.clear)
-            .frame(width: 5)
+            .frame(width: Self.hitWidth)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 1)

@@ -741,8 +741,9 @@ private struct MacAgendaDetailSheet: View {
                             Button(isExternalLink(linkPath) ? "Open Link" : "Open Preview") {
                                 if isExternalLink(linkPath), let url = URL(string: linkPath) {
                                     NSWorkspace.shared.open(url)
-                                } else {
-                                    _ = store.openReviewQueueLink(linkPath)
+                                } else if store.openReviewQueueLink(linkPath) {
+                                    // The preview opens behind this sheet, and may hide the rail that shows it.
+                                    close()
                                 }
                             }
                             .buttonStyle(.bordered)
