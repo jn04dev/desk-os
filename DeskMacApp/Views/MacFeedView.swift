@@ -7,10 +7,10 @@ import SwiftUI
 /// properties from `DeskStore` / `SpaceFeedSlice` while keeping `ScrollView` layout height & offset intact.
 @MainActor
 private final class MacFeedFreezeCache {
-    var lastState = MacFeedRenderState.empty
-    var lastComposerDraft: String = ""
-    var lastIsVoiceOpen: Bool = false
-    var lastVoiceTargetSpaceKey: String?
+    /// What the Feed keeps showing while Terminal or another pane covers it. Dropped when private content locks.
+    let renderState = HiddenContentCache<MacFeedRenderState>()
+    let composer = HiddenContentCache<(draft: String, isVoiceOpen: Bool, voiceTargetSpaceKey: String?)>()
+    var hasBeenShown: Bool = false
     var isActive: Bool = false
     var actionBridge: MacFeedRowActionBridge?
 }
@@ -495,43 +495,34 @@ struct MacFeedView: View, Equatable {
 
     private func resolvedRenderState() -> MacFeedRenderState {
         freezeCache.isActive = isActive
-        guard isActive else {
-            return freezeCache.lastState
+        if isActive { freezeCache.hasBeenShown = true }
+        return freezeCache.renderState.content(isShown: isActive, store: store) {
+            // Until it is first shown, the Feed builds no rows.
+            freezeCache.hasBeenShown ? .from(slice: store.currentFeedSlice) : .empty
         }
-        let live = MacFeedRenderState.from(slice: store.currentFeedSlice)
-        freezeCache.lastState = live
-        return live
     }
 
     private func resolvedComposerContext(for renderState: MacFeedRenderState) -> (draft: String, isVoiceOpen: Bool, voiceTargetSpaceKey: String?) {
-        guard isActive else {
+        freezeCache.composer.content(isShown: isActive, store: store) {
+            guard freezeCache.hasBeenShown else { return (draft: "", isVoiceOpen: false, voiceTargetSpaceKey: nil) }
             return (
-                freezeCache.lastComposerDraft,
-                freezeCache.lastIsVoiceOpen,
-                freezeCache.lastVoiceTargetSpaceKey
+                draft: store.composerDraft(for: renderState.space?.spaceKey),
+                isVoiceOpen: store.voice.isOpen,
+                voiceTargetSpaceKey: store.voice.targetSpaceKey
             )
         }
-        let draft = store.composerDraft(for: renderState.space?.spaceKey)
-        let isVoiceOpen = store.voice.isOpen
-        let voiceTarget = store.voice.targetSpaceKey
-        freezeCache.lastComposerDraft = draft
-        freezeCache.lastIsVoiceOpen = isVoiceOpen
-        freezeCache.lastVoiceTargetSpaceKey = voiceTarget
-        return (draft, isVoiceOpen, voiceTarget)
     }
 
     private func resolvedActionBridge() -> MacFeedRowActionBridge {
         if let existing = freezeCache.actionBridge {
-            existing.onPresentSendToSpace = { payload in
-                sendToSpacePayload = payload
-            }
             return existing
         }
         let created = MacFeedRowActionBridge(
             store: store,
             router: router,
-            onPresentSendToSpace: { payload in
-                sendToSpacePayload = payload
+            // Only the binding: capturing the view would keep `freezeCache` and its Feed copy alive for good.
+            onPresentSendToSpace: { [presented = $sendToSpacePayload] payload in
+                presented.wrappedValue = payload
             }
         )
         freezeCache.actionBridge = created
