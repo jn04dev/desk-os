@@ -409,13 +409,16 @@ public final class DeskAPIClient: Sendable {
     }
 
     /// Builds a WebSocket upgrade `URLRequest` for `/api/ws`, `/api/terminal/:paneId/ws`, or `/api/voicews`.
+    /// The server ends a socket when the session token that opened it expires (`sessionExpired`);
+    /// `forceRefreshSession` gets a new token first, which then lasts its full 15 minutes.
     public func makeWebSocketRequest(
         path: String,
         queryItems: [URLQueryItem] = [],
         voiceTicket: String? = nil,
         allowLocalUnlockHeader: Bool = true,
         expectedPairingGeneration: UInt64? = nil,
-        extraHeaders: [String: String] = [:]
+        extraHeaders: [String: String] = [:],
+        forceRefreshSession: Bool = false
     ) async throws -> URLRequest {
         let snapshot = await auth.currentRequestSnapshot()
         if let expectedPairingGeneration, snapshot.generation != expectedPairingGeneration {
@@ -441,7 +444,7 @@ public final class DeskAPIClient: Sendable {
             let effectiveToken: String
             if !isLoopback,
                let sessionToken = try await resolveDeviceSessionTokenIfApplicable(
-                   forceRefresh: false,
+                   forceRefresh: forceRefreshSession,
                    expectedGeneration: snapshot.generation,
                    expectedBaseURL: baseURL,
                    expectedDevice: snapshot.device

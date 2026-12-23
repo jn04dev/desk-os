@@ -90,6 +90,40 @@ public final class URLSessionWebSocketFactory: DeskWebSocketFactory, @unchecked 
     }
 }
 
+/// Close codes `desk-server` ends a socket with.
+enum DeskCloseCode {
+    /// The pairing itself is gone.
+    static let deviceRevoked = 4401
+    /// Private Spaces were locked.
+    static let localUnlockExpired = 4403
+    /// The session token that opened the socket has expired. The pairing stands: a new token is enough.
+    static let sessionExpired = 4408
+}
+
+/// What a stream does about `DeskCloseCode.sessionExpired`: connect again at once, with a new token.
+struct SessionRenewal {
+    static let retrySeconds = 0.25
+    /// A new token lasts 15 minutes. One that is refused this soon will not be helped by yet another.
+    static let minimumLifetime: Duration = .seconds(30)
+
+    /// Whether the next request has to get a new session token. Stays set until one has been obtained.
+    private(set) var isDue = false
+    private var renewedAt: ContinuousClock.Instant?
+
+    /// The request that was due has been made.
+    mutating func didPrepareRequest() {
+        guard isDue else { return }
+        isDue = false
+        renewedAt = .now
+    }
+
+    /// Returns whether to connect again at once; if not, the usual backoff applies.
+    mutating func sessionExpired() -> Bool {
+        isDue = true
+        return renewedAt.map { $0.duration(to: .now) >= Self.minimumLifetime } ?? true
+    }
+}
+
 // MARK: - Live Snapshot Stream (/api/ws)
 
 public enum SnapshotStreamEvent: Sendable, Equatable {
@@ -230,6 +264,7 @@ public actor SnapshotStreamClient {
     }
 
     private func connectionLoop(generation myGen: UInt64, onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) async {
+        var renewal = SessionRenewal()
         while isCurrent(myGen) {
             lastSnapshot = nil
             lastSeq = nil
@@ -245,8 +280,10 @@ public actor SnapshotStreamClient {
                 request = try await api.makeWebSocketRequest(
                     path: "/api/ws",
                     queryItems: queryItems,
-                    allowLocalUnlockHeader: true
+                    allowLocalUnlockHeader: true,
+                    forceRefreshSession: renewal.isDue
                 )
+                renewal.didPrepareRequest()
             } catch {
                 guard isCurrent(myGen) else { return }
                 onEvent(.disconnected(error: error.localizedDescription))
@@ -271,7 +308,7 @@ public actor SnapshotStreamClient {
             }
 
             var connectedAt: ContinuousClock.Instant?
-            var unlockExpired = false
+            var retriesAtOnce = false
             while isCurrent(myGen) {
                 do {
                     let message = try await ws.receive()
@@ -310,7 +347,7 @@ public actor SnapshotStreamClient {
                     pingTask.cancel()
                     guard isCurrent(myGen) else { break }
                     let code = ws.closeCodeValue
-                    if code == 4401 {
+                    if code == DeskCloseCode.deviceRevoked {
                         isRunning = false
                         activeTask = nil
                         lastSnapshot = nil
@@ -318,10 +355,17 @@ public actor SnapshotStreamClient {
                         onEvent(.deviceRevoked)
                         return
                     }
-                    if code == 4403 {
+                    if code == DeskCloseCode.localUnlockExpired {
                         onEvent(.localUnlockExpired)
                         backoff.reset()
-                        unlockExpired = true
+                        retriesAtOnce = true
+                        break
+                    }
+                    if code == DeskCloseCode.sessionExpired, renewal.sessionExpired() {
+                        // Happens every 15 minutes and is over in a moment, so it is not reported as a
+                        // disconnect. A new connection that fails is.
+                        backoff.reset()
+                        retriesAtOnce = true
                         break
                     }
                     onEvent(.disconnected(error: error.localizedDescription))
@@ -338,8 +382,10 @@ public actor SnapshotStreamClient {
             }
 
             guard isCurrent(myGen) else { break }
-            let retryDelay = if unlockExpired {
-                0.25
+            let retryDelay = if retriesAtOnce {
+                SessionRenewal.retrySeconds
+            } else if renewal.isDue {
+                backoff.delayAfterFailure()
             } else if let connectedAt {
                 backoff.delayAfterDrop(connectedSeconds: connectedAt.duration(to: .now) / .seconds(1))
             } else {
@@ -576,6 +622,7 @@ public actor TerminalStreamClient {
         onEvent: @escaping @Sendable (TerminalStreamEvent) -> Void
     ) async {
         var backoff = ReconnectBackoff(base: 0.8, factor: 1.8, cap: 8)
+        var renewal = SessionRenewal()
         let encodedPane = DeskURLPolicy.encodePathSegment(paneId)
         let streamPairingGen = await api.auth.currentPairingGeneration()
         guard isCurrent(myGen, paneId: paneId) else { return }
@@ -597,8 +644,10 @@ public actor TerminalStreamClient {
                         URLQueryItem(name: "caps", value: DeskProtocolConstants.terminalDiffCapability),
                     ],
                     allowLocalUnlockHeader: true,
-                    expectedPairingGeneration: streamPairingGen
+                    expectedPairingGeneration: streamPairingGen,
+                    forceRefreshSession: renewal.isDue
                 )
+                renewal.didPrepareRequest()
                 request.setValue(
                     DeskProtocolConstants.terminalDiffCapability,
                     forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
@@ -634,6 +683,7 @@ public actor TerminalStreamClient {
             var connectedAt: ContinuousClock.Instant?
             var diffBuffer = TerminalLineDiffBuffer()
             var resyncInFlight = false
+            var retriesAtOnce = false
             while isCurrent(myGen, paneId: paneId) {
                 do {
                     let msg = try await ws.receive()
@@ -684,19 +734,25 @@ public actor TerminalStreamClient {
                     pingTask.cancel()
                     guard isCurrent(myGen, paneId: paneId) else { break }
                     let code = ws.closeCodeValue
-                    if code == 4403 {
+                    if code == DeskCloseCode.localUnlockExpired {
                         activeTask = nil
                         activePaneId = nil
                         ws.close(code: 1000, reason: "local unlock required")
                         onEvent(.localUnlockRequired)
                         return
                     }
-                    if code == 4401 {
+                    if code == DeskCloseCode.deviceRevoked {
                         activeTask = nil
                         activePaneId = nil
                         ws.close(code: 1000, reason: "device revoked")
                         onEvent(.disconnected(error: "Device revoked or expired"))
                         return
+                    }
+                    if code == DeskCloseCode.sessionExpired, renewal.sessionExpired() {
+                        // As for the snapshot stream: not worth reporting.
+                        backoff.reset()
+                        retriesAtOnce = true
+                        break
                     }
                     onEvent(.disconnected(error: error.localizedDescription))
                     break
@@ -710,7 +766,11 @@ public actor TerminalStreamClient {
             }
 
             guard isCurrent(myGen, paneId: paneId) else { break }
-            let retryDelay = if let connectedAt {
+            let retryDelay = if retriesAtOnce {
+                SessionRenewal.retrySeconds
+            } else if renewal.isDue {
+                backoff.delayAfterFailure()
+            } else if let connectedAt {
                 backoff.delayAfterDrop(connectedSeconds: connectedAt.duration(to: .now) / .seconds(1))
             } else {
                 backoff.delayAfterFailure()

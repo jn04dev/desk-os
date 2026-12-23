@@ -451,7 +451,9 @@ public final class VoiceSessionController {
                 queryItems: wsQueryItems,
                 voiceTicket: ticket,
                 allowLocalUnlockHeader: false,
-                extraHeaders: wsExtraHeaders
+                extraHeaders: wsExtraHeaders,
+                // A call cannot renew its token on the way, so it starts with one that has just been issued.
+                forceRefreshSession: true
             )
             guard sessionGeneration == myGen, isOpen else { return }
 
@@ -742,8 +744,8 @@ public final class VoiceSessionController {
                 switch event {
                 case .server(let serverEvent):
                     self.applyServerEvent(serverEvent)
-                case .socketClosed(let message):
-                    self.handleSocketClosed(message: message)
+                case .socketClosed(let code):
+                    self.handleSocketClosed(code: code)
                 case .sync:
                     self.applyPumpSync()
                 }
@@ -1166,10 +1168,12 @@ public final class VoiceSessionController {
         }
     }
 
-    private func handleSocketClosed(message: String) {
+    private func handleSocketClosed(code: Int) {
         guard isOpen else { return }
         hangUp()
-        errorMessage = "Live Voice disconnected: The connection ended. Start Live Voice again to continue."
+        errorMessage = code == DeskCloseCode.sessionExpired
+            ? "Live Voice session expired. Start Live Voice again to reconnect."
+            : "Live Voice disconnected: The connection ended. Start Live Voice again to continue."
     }
 
     private func sendCommand(_ command: VoiceCommand) {

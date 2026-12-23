@@ -138,6 +138,129 @@ struct StreamReconnectTests {
         await terminal.disconnect()
     }
 
+    // MARK: Expired session (close code 4408)
+
+    @Test("An expired session reconnects the snapshot stream at once, with a new token and without a word")
+    func snapshotStreamRenewsItsSession() async throws {
+        let network = ScriptedNetwork()
+        let events = EventLog()
+        let stream = try await Self.makeSnapshotStream(network: network, hasDeviceKey: true)
+        await stream.start(activeSpaceKey: "alpha") { events.append($0) }
+        try await network.waitForSockets(1)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let closedAt = ContinuousClock.now
+        network.closeNewest(code: 4408)
+        try await network.waitForSockets(2)
+        #expect(closedAt.duration(to: .now) < .milliseconds(1000))
+        #expect(network.bearers == ["Bearer sess-reconnect-000001", "Bearer sess-reconnect-000002"])
+        #expect(!events.all.contains { event in
+            switch event {
+            case .disconnected, .deviceRevoked: true
+            default: false
+            }
+        })
+
+        // An ordinary drop keeps the token.
+        try await Task.sleep(for: .milliseconds(100))
+        network.dropNewest()
+        try await network.waitForSockets(3)
+        #expect(network.bearers.last == "Bearer sess-reconnect-000002")
+        await stream.stop()
+    }
+
+    @Test("An expired session reconnects the terminal at once, with a new token and without a word")
+    func terminalStreamRenewsItsSession() async throws {
+        let network = ScriptedNetwork()
+        let api = try await Self.makeAPI(transport: TokenTransport(failure: nil), hasDeviceKey: true)
+        let terminal = TerminalStreamClient(api: api, wsFactory: network)
+        let disconnects = Counter()
+        await terminal.connect(paneId: "w1:p1") { if case .disconnected = $0 { disconnects.add() } }
+        try await network.waitForSockets(1)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let closedAt = ContinuousClock.now
+        network.closeNewest(code: 4408)
+        try await network.waitForSockets(2)
+        #expect(closedAt.duration(to: .now) < .milliseconds(1000))
+        #expect(network.bearers == ["Bearer sess-reconnect-000001", "Bearer sess-reconnect-000002"])
+        #expect(disconnects.value == 0)
+        await terminal.disconnect()
+    }
+
+    @Test("If getting the new token fails, the next attempt gets one, instead of using the expired one")
+    func renewalSurvivesAFailedRequest() async throws {
+        let network = ScriptedNetwork()
+        let transport = TokenTransport(failure: nil)
+        let stream = try await Self.makeSnapshotStream(network: network, transport: transport, hasDeviceKey: true)
+        await stream.start(activeSpaceKey: "alpha") { _ in }
+        try await network.waitForSockets(1)
+        try await Task.sleep(for: .milliseconds(100))
+        transport.failNextRequest()
+        network.closeNewest(code: 4408)
+        try await network.waitForSockets(2)
+        #expect(network.bearers == ["Bearer sess-reconnect-000001", "Bearer sess-reconnect-000002"])
+        await stream.stop()
+    }
+
+    @Test("A server that ends every session at once is not asked for a new one in a tight loop")
+    func renewalBacksOff() async throws {
+        let network = ScriptedNetwork()
+        network.closesAtOnceWith = 4408
+        let stream = try await Self.makeSnapshotStream(network: network, hasDeviceKey: true)
+        await stream.start(activeSpaceKey: "alpha") { _ in }
+        try await network.waitForSockets(3)
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(network.socketCount <= 5)
+        await stream.stop()
+    }
+
+    @MainActor
+    @Test("An expired session keeps the pairing; a revoked device loses it")
+    func onlyRevocationUnpairs() async throws {
+        let network = ScriptedNetwork()
+        let store = DeskStore(
+            auth: try await Self.makeAuth(hasDeviceKey: true),
+            transport: TokenTransport(failure: nil),
+            wsFactory: network,
+            audioEngine: MockAudioDuplexEngine(),
+            defaults: UserDefaults(suiteName: "stream-renewal-\(UUID().uuidString)")!,
+            startupSnapshotFallbackDelay: 0.05
+        )
+        await store.bootstrap()
+        try await network.waitForSockets(1)
+        network.closeNewest(code: 4408)
+        try await network.waitForSockets(2)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.isPaired)
+
+        network.closeNewest(code: 4401)
+        #expect(await pollUntil { !store.isPaired })
+        await store.snapshotStream.stop()
+    }
+
+    @MainActor
+    @Test("A call starts with a new session token, and says so when its session expires")
+    func voiceSession() async throws {
+        for (code, message) in [
+            (4408, "Live Voice session expired. Start Live Voice again to reconnect."),
+            (1006, "Live Voice disconnected: The connection ended. Start Live Voice again to continue."),
+        ] {
+            let network = ScriptedNetwork()
+            let api = try await Self.makeAPI(transport: TokenTransport(failure: nil), hasDeviceKey: true)
+            let voice = VoiceSessionController(api: api, wsFactory: network, audioEngine: MockAudioDuplexEngine())
+            // The request for the voice ticket already gets the first token.
+            await voice.start(space: nil)
+            #expect(voice.isOpen)
+            #expect(network.bearers == ["Bearer sess-reconnect-000002"])
+
+            network.closeNewest(code: code)
+            #expect(await pollUntil { !voice.isOpen })
+            #expect(voice.errorMessage == message)
+            #expect(await api.auth.isPaired())
+        }
+    }
+
     // MARK: Store
 
     @MainActor
@@ -203,6 +326,13 @@ struct StreamReconnectTests {
     }
 }
 
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
 private final class EventLog: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [SnapshotStreamEvent] = []
@@ -215,7 +345,16 @@ private final class ScriptedNetwork: DeskWebSocketFactory, @unchecked Sendable {
     private let lock = NSLock()
     private var sockets: [ScriptedSocket] = []
     private var up = true
+    private var recordedBearers: [String?] = []
+    private var immediateCloseCode: Int?
 
+    /// The `Authorization` header of each attempt.
+    var bearers: [String?] { lock.withLock { recordedBearers } }
+    /// If set, every socket is closed with this code as soon as it has connected.
+    var closesAtOnceWith: Int? {
+        get { lock.withLock { immediateCloseCode } }
+        set { lock.withLock { immediateCloseCode = newValue } }
+    }
     var isUp: Bool {
         get { lock.withLock { up } }
         set { lock.withLock { up = newValue } }
@@ -224,12 +363,16 @@ private final class ScriptedNetwork: DeskWebSocketFactory, @unchecked Sendable {
     var newest: ScriptedSocket? { lock.withLock { sockets.last } }
 
     func makeTask(with request: URLRequest) -> DeskWebSocketTaskProtocol {
-        let socket = ScriptedSocket(connects: isUp)
-        lock.withLock { sockets.append(socket) }
+        let socket = ScriptedSocket(connects: isUp, closesAtOnceWith: closesAtOnceWith)
+        lock.withLock {
+            sockets.append(socket)
+            recordedBearers.append(request.value(forHTTPHeaderField: "Authorization"))
+        }
         return socket
     }
 
-    func dropNewest() { newest?.close(code: 1006, reason: nil) }
+    func dropNewest() { closeNewest(code: 1006) }
+    func closeNewest(code: Int) { newest?.close(code: code, reason: nil) }
 
     struct TimedOut: Error {}
 
@@ -245,10 +388,14 @@ private final class ScriptedNetwork: DeskWebSocketFactory, @unchecked Sendable {
 private final class ScriptedSocket: DeskWebSocketTaskProtocol, @unchecked Sendable {
     private let task = MockWebSocketTask()
     private let connects: Bool
+    private let immediateCloseCode: Int?
     private let lock = NSLock()
     private var silent = false
 
-    init(connects: Bool) { self.connects = connects }
+    init(connects: Bool, closesAtOnceWith code: Int?) {
+        self.connects = connects
+        immediateCloseCode = code
+    }
 
     var isSilent: Bool {
         get { lock.withLock { silent } }
@@ -259,6 +406,7 @@ private final class ScriptedSocket: DeskWebSocketTaskProtocol, @unchecked Sendab
     func resume() {
         if connects {
             task.pushIncoming(.text(#"{"type":"pong","at":1}"#))
+            if let immediateCloseCode { task.close(code: immediateCloseCode, reason: nil) }
         } else {
             task.close(code: 1006, reason: nil)
         }
@@ -273,14 +421,18 @@ private final class ScriptedSocket: DeskWebSocketTaskProtocol, @unchecked Sendab
     func close(code: Int, reason: String?) { task.close(code: code, reason: reason) }
 }
 
-/// Answers the device session handshake and the snapshot request; can fail the first request.
+/// Answers the device session handshake, with a new token each time, and the snapshot and voice requests;
+/// can fail one request.
 private final class TokenTransport: HTTPTransport, @unchecked Sendable {
     enum Failure { case networkLost, refused }
 
     private let lock = NSLock()
     private var failure: Failure?
+    private var tokenCount = 0
 
     init(failure: Failure?) { self.failure = failure }
+
+    func failNextRequest() { lock.withLock { failure = .networkLost } }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let failure = lock.withLock { () -> Failure? in
@@ -289,7 +441,7 @@ private final class TokenTransport: HTTPTransport, @unchecked Sendable {
         }
         let path = request.url!.path
         var status = 200
-        var body = #"{"ok":true,"token":"sess-reconnect-0123456789","expiresAt":99999999999999}"#
+        var body = #"{"ok":true}"#
         switch failure {
         case .networkLost: throw URLError(.networkConnectionLost)
         case .refused: (status, body) = (401, #"{"error":"refused"}"#)
@@ -297,6 +449,11 @@ private final class TokenTransport: HTTPTransport, @unchecked Sendable {
         }
         if path.hasSuffix("/challenge") {
             body = failure == nil ? #"{"ok":true,"challengeId":"c1","nonce":"n1","expiresAt":99999999999999}"# : body
+        } else if path.hasSuffix("/session"), failure == nil {
+            let number = lock.withLock { tokenCount += 1; return tokenCount }
+            body = #"{"ok":true,"token":"sess-reconnect-00000\#(number)","expiresAt":99999999999999}"#
+        } else if path == "/api/voice" {
+            body = #"{"ok":true,"ticket":"abcdef0123456789abcdef0123456789","sessionId":"s-start"}"#
         } else if path.hasSuffix("/snapshot") {
             body = String(decoding: try JSONEncoder().encode(DeskSnapshot.empty), as: UTF8.self)
         }
