@@ -90,6 +90,10 @@ public final class DeskStore {
     public private(set) var hasDeviceHardwareKey: Bool = false
     public private(set) var hasBiometricHardwareKey: Bool = false
     public private(set) var protocolVersionWarning: String?
+    /// Bumped whenever a pairing begins or ends (when `unpair()` starts and again once it is done), so that
+    /// work begun under one pairing never changes state under another.
+    @ObservationIgnored private(set) var pairingGeneration: UInt64 = 0
+    @ObservationIgnored private var privateContentHolders: [ObjectIdentifier: WeakPrivateContentHolder] = [:]
     @ObservationIgnored private var securitySettingsGeneration: UInt64 = 0
     @ObservationIgnored private var securityPolicyEpoch: UInt64 = 0
     @ObservationIgnored private var snapshotApplySequence: UInt64 = 0
@@ -315,6 +319,10 @@ public final class DeskStore {
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var answeredPromptExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastAnswerTap: (promptId: String, at: ContinuousClock.Instant)?
+
+    private struct WeakPrivateContentHolder {
+        weak var holder: (any PrivateContentHolder)?
+    }
 
     private enum DefaultsKeys {
         static let lastSpaceKey = "desk.ios.lastSpaceKey"
@@ -819,6 +827,7 @@ public final class DeskStore {
         )
 
         isPaired = true
+        pairingGeneration &+= 1
         serverURLString = validatedServer.absoluteString
         pairedDevice = resp.device
         localLockMode = .off
@@ -874,6 +883,7 @@ public final class DeskStore {
         )
 
         isPaired = true
+        pairingGeneration &+= 1
         serverURLString = validatedServer.absoluteString
         pairedDevice = localDevice
         localLockMode = .off
@@ -892,6 +902,7 @@ public final class DeskStore {
     }
 
     public func unpair() async {
+        pairingGeneration &+= 1
         voice.hangUp()
         await snapshotStream.stop()
         await terminalStream.disconnect()
@@ -914,6 +925,8 @@ public final class DeskStore {
         discardPendingHiddenSnapshot()
         try? await auth.unpair()
         isPaired = false
+        pairingGeneration &+= 1
+        localAccessEpoch &+= 1
         isConnected = false
         isSnapshotStreamConnected = false
         hasAppliedInitialSnapshot = false
@@ -947,7 +960,7 @@ public final class DeskStore {
         privateContentRevision &+= 1
         staleSliceKeys.removeAll()
         backgroundMergeMemo.removeAll()
-        FeedFinishedTextStore.shared.removeAll()
+        dropPrivateContentCopies()
         wakeAllStartupSnapshotWaiters()
         selectedSpaceKey = nil
         selectedPaneId = nil
@@ -1220,7 +1233,10 @@ public final class DeskStore {
             localLockMode = updatedMode
             localUnlockGeneration &+= 1
 
-            let tighteningFromOff = replacedMode == .off && updatedMode != .off && !isLocalLoopbackSession
+            // A snapshot can bring the new mode before this reply does. It locks by itself, but whatever came
+            // in since then is redacted here too, unless private Spaces were unlocked under the new mode.
+            let wasOff = replacedMode == .off || (previousMode == .off && !wasUnlocked)
+            let tighteningFromOff = wasOff && updatedMode != .off && !isLocalLoopbackSession
             let tightenedToBackgroundAfterBackground =
                 updatedMode == .background && (isSceneBackgrounded || backgroundedSinceLocalUnlock) && wasUnlocked && !isLocalLoopbackSession
 
@@ -1432,8 +1448,68 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
         }
-        FeedFinishedTextStore.shared.removeAll()
+        dropPrivateContentCopies()
         DeskArtifactExporter.cleanupAll()
+    }
+
+    /// Called by every `HiddenContentCache` that reads from this store. Held weakly.
+    func registerPrivateContentHolder(_ holder: any PrivateContentHolder) {
+        privateContentHolders = privateContentHolders.filter { $0.value.holder != nil }
+        privateContentHolders[ObjectIdentifier(holder)] = WeakPrivateContentHolder(holder: holder)
+    }
+
+    /// Empties the copies of private content that views keep outside this store, at once rather than when
+    /// their bodies next run.
+    private func dropPrivateContentCopies() {
+        for entry in privateContentHolders.values {
+            entry.holder?.dropPrivateContent()
+        }
+        FeedFinishedTextStore.shared.removeAll()
+    }
+
+    /// Whether `incoming` says that the server took away private access this app still has: the lock policy
+    /// was tightened elsewhere, or a Space whose content is here now comes with placeholders.
+    private func isServerTightening(_ incoming: DeskSnapshot) -> Bool {
+        // The server never hides anything from the Mac it runs on, and before the first snapshot there is
+        // nothing to hide.
+        guard hasAppliedInitialSnapshot, !isLocalLoopbackSession else { return false }
+        let nextMode = incoming.resolvedSecurity.localLockMode
+        if localLockMode == .off, nextMode != .off { return true }
+        if localLockMode != .background, nextMode == .background, isLocalUnlocked,
+           isSceneBackgrounded || backgroundedSinceLocalUnlock
+        {
+            return true
+        }
+        let lockedAwayKeys = Set(incoming.spaces.filter(\.isLockedAway).map(\.spaceKey))
+        guard !lockedAwayKeys.isEmpty else { return false }
+        return untrackedSnapshot.spaces.contains { lockedAwayKeys.contains($0.spaceKey) && !$0.isLockedAway }
+    }
+
+    /// The lock for a tightening that arrives with `incoming`. Runs before anything of `incoming` is
+    /// applied and returns what may be applied: a snapshot the server sent out just before it began to hide
+    /// private content is redacted here.
+    private func lockForServerTightening(_ incoming: DeskSnapshot) -> DeskSnapshot {
+        localUnlockExpiryTask?.cancel()
+        localUnlockExpiryTask = nil
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        localUnlockGeneration &+= 1
+        securityPolicyEpoch &+= 1
+        // A Space that only now turned private is private in `incoming` alone.
+        redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces + incoming.spaces)
+        let shouldDisconnectTerminal = incoming.spaces.contains {
+            $0.spaceKey == effectiveSelectedSpaceKey && $0.isPrivateLocal
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.auth.clearLocalUnlockSession()
+            if shouldDisconnectTerminal {
+                await self.terminalStream.disconnect()
+            }
+        }
+        let isAlreadyRedacted = incoming.spaces.allSatisfy { !$0.isPrivateLocal || $0.isLockedAway }
+        return isAlreadyRedacted ? incoming : Self.redactedSnapshotForLockedState(incoming)
     }
 
     public func lockLocalSpaces(notifyServer: Bool = true, showFeedback: Bool = true) async {
@@ -1485,7 +1561,7 @@ public final class DeskStore {
                 isAthena: space.isAthena,
                 focused: space.focused,
                 status: space.status,
-                summary: "Private local Space (locked)",
+                summary: LockedAwayContent.clientSummary,
                 checklist: [],
                 checklistSource: space.checklistSource,
                 ctxPct: space.ctxPct,
@@ -1501,7 +1577,7 @@ public final class DeskStore {
                         paneId: p.paneId,
                         workspaceId: p.workspaceId,
                         tabId: p.tabId,
-                        title: "[Locked local pane]",
+                        title: LockedAwayContent.clientPaneTitle,
                         agent: p.agent,
                         status: p.status,
                         role: p.role,
@@ -2095,13 +2171,28 @@ public final class DeskStore {
         composerDrafts.setDraft(text, for: spaceKey)
     }
 
-    @discardableResult
-    public func takeComposerDraftForSend(spaceKey: String?) -> String? {
-        composerDrafts.takeDraftForSend(spaceKey: spaceKey)
+    /// Removes and returns the draft of `spaceKey` for a send, or nil if it has no text.
+    public func takeComposerDraftForSend(spaceKey: String) -> TakenComposerDraft? {
+        guard let text = composerDrafts.takeDraftForSend(spaceKey: spaceKey) else { return nil }
+        return TakenComposerDraft(
+            text: text,
+            spaceKey: spaceKey,
+            isPrivate: liveSpace(forKey: spaceKey)?.isPrivateLocal ?? true,
+            pairingGeneration: pairingGeneration,
+            privateContentRevision: privateContentRevision
+        )
     }
 
-    public func restoreFailedComposerDraft(_ rawText: String, for spaceKey: String?) {
-        composerDrafts.restoreFailedDraft(rawText, for: spaceKey)
+    /// Puts the text of a failed send, queue or steer back into its composer. The text is dropped when Desk
+    /// was unpaired since, the Space is gone, or it is private and private Spaces were locked since.
+    public func restoreFailedComposerDraft(_ draft: TakenComposerDraft) {
+        guard isPaired, draft.pairingGeneration == pairingGeneration,
+              let space = liveSpace(forKey: draft.spaceKey),
+              !space.isPrivateLocal || canAccessLocalSpaces
+        else { return }
+        let wasLockedSince = draft.privateContentRevision != privateContentRevision
+        guard !wasLockedSince || (!draft.isPrivate && !space.isPrivateLocal) else { return }
+        composerDrafts.restoreFailedDraft(draft.text, for: draft.spaceKey)
     }
 
     // MARK: - Actions (Feed, Decisions, Permissions, Space Lifecycle, Rollover)
@@ -2829,7 +2920,7 @@ public final class DeskStore {
         pendingHiddenSnapshot = nil
     }
 
-    private func applySnapshot(_ wireSnap: DeskSnapshot, fromREST: Bool = false) {
+    private func applySnapshot(_ incoming: DeskSnapshot, fromREST: Bool = false) {
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.snapshotApply)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.snapshotApply, signpostState) }
         if fromREST {
@@ -2839,7 +2930,7 @@ public final class DeskStore {
         isApplyingSnapshot = true
         defer { isApplyingSnapshot = false }
         let nextProtocolWarning: String?
-        switch DeskProtocolCompatibility.evaluate(wireSnap.schemaVersion) {
+        switch DeskProtocolCompatibility.evaluate(incoming.schemaVersion) {
         case .compatible:
             nextProtocolWarning = nil
         case .newerMinor(let version):
@@ -2856,6 +2947,9 @@ public final class DeskStore {
         }
 
         snapshotApplySequence &+= 1
+        // Before the new lock mode is stored: afterwards the tightening could no longer be told.
+        let didLock = isServerTightening(incoming)
+        let wireSnap = didLock ? lockForServerTightening(incoming) : incoming
         let nextLockMode = wireSnap.resolvedSecurity.localLockMode
         if localLockMode != nextLockMode {
             localLockMode = nextLockMode
@@ -2880,7 +2974,7 @@ public final class DeskStore {
         var displaySpaces: [Space] = []
         displaySpaces.reserveCapacity(wireSnap.spaces.count)
         for wireSpace in wireSnap.spaces {
-            if wireSpace.isPrivateLocal && !canAccessLocalSpaces {
+            if wireSpace.isPrivateLocal && (didLock || !canAccessLocalSpaces) {
                 hydratedFeedLRU.remove(wireSpace.spaceKey)
                 backgroundMergeMemo.removeValue(forKey: wireSpace.spaceKey)
                 displaySpaces.append(wireSpace)
@@ -3061,12 +3155,12 @@ public final class DeskStore {
         }
 
         if wasInitial || !changedSpaceKeys.isEmpty || spacesOrderOrCountChanged {
-            syncFeedSlices(from: snap, changedSpaceKeys: wasInitial ? nil : changedSpaceKeys)
+            syncFeedSlices(from: snap, changedSpaceKeys: wasInitial ? nil : changedSpaceKeys, eager: didLock)
         }
         // Chrome facts once per apply. A heartbeat that replaced nothing still refreshes selection-
         // dependent facts (cheap: no Space is recomputed, fleet facts are memo-gated).
         refreshChrome(
-            changedSpaceKeys: shouldReplaceSnapshot ? (wasInitial || spacesOrderOrCountChanged ? nil : changedSpaceKeys) : [],
+            changedSpaceKeys: wasInitial || didLock || spacesOrderOrCountChanged ? nil : changedSpaceKeys,
             privateSpaceKeys: snapPrivateKeys
         )
         wakeAllStartupSnapshotWaiters()

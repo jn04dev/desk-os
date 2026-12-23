@@ -65,6 +65,29 @@ final class FinishedTextReuseTests: XCTestCase {
         }
     }
 
+    /// A hidden row keeps its text and is restyled when the palette changes, possibly after a lock has
+    /// emptied the shared store: a private one must not fill it again.
+    func testPrivateMessageNeverEntersTheSharedStore() throws {
+        FeedFinishedTextStore.shared.removeAll()
+        let palette = PaletteState()
+        let hosted = HostedWindow(
+            RecolouredMessage(text: "Private words.", palette: palette, isLocal: true),
+            size: NSSize(width: 600, height: 200)
+        )
+        defer { hosted.close() }
+        let view = try XCTUnwrap(hosted.textViews.first)
+        XCTAssertEqual(FeedFinishedTextStore.shared.stats.count, 0)
+        for isDark in [true, false] {
+            FeedFinishedTextStore.shared.removeAll()
+            palette.isDark = isDark
+            MacHarness.settle(hosted.host)
+            let color = view.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            let expected: NSColor = isDark ? .white : .black
+            XCTAssertEqual(color, expected, "the row is still restyled")
+            XCTAssertEqual(FeedFinishedTextStore.shared.stats.count, 0, "a private message must stay out of the shared store")
+        }
+    }
+
     private struct Mounted {
         let height: CGFloat
         let usedHeight: CGFloat
@@ -102,11 +125,12 @@ private struct MessageAtWidth: View {
     let width: CGFloat
     let fontSize: CGFloat
     let isDark: Bool
+    var isLocal = false
 
     var body: some View {
         MacSelectableRichTextView(
             text: text,
-            isLocal: false,
+            isLocal: isLocal,
             fontSize: fontSize,
             foregroundColor: isDark ? .white : .black,
             isDark: isDark
@@ -125,8 +149,9 @@ private final class PaletteState {
 private struct RecolouredMessage: View {
     let text: String
     let palette: PaletteState
+    var isLocal = false
 
     var body: some View {
-        MessageAtWidth(text: text, width: 400, fontSize: 13.5, isDark: palette.isDark)
+        MessageAtWidth(text: text, width: 400, fontSize: 13.5, isDark: palette.isDark, isLocal: isLocal)
     }
 }

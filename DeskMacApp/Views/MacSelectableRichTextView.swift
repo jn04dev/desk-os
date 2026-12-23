@@ -15,7 +15,8 @@ import SwiftUI
 ///   it, so a Feed column that widens or narrows (Agenda rail closed or opened) reflows cleanly.
 ///
 /// The styled text and its measured sizes come from `FeedFinishedTextStore`, which outlives the view,
-/// so a row mounted again after a Space switch neither parses nor measures.
+/// so a row mounted again after a Space switch neither parses nor measures. A private message (`isLocal`) is
+/// not kept there and is built again.
 struct MacSelectableRichTextView: NSViewRepresentable {
     let text: String
     let isLocal: Bool
@@ -33,7 +34,12 @@ struct MacSelectableRichTextView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var isLocal: Bool
+        /// Whether the text shown is private: its copies are concealed and it never enters the shared store.
+        var isLocal: Bool {
+            didSet {
+                if isLocal, !oldValue, let contentKey { FeedFinishedTextStore.shared.remove(contentKey) }
+            }
+        }
         var onCopied: (() -> Void)?
         var openURL: OpenURLAction?
         var appliedLinkColor: NSColor?
@@ -57,7 +63,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             guard key != contentKey else { return nil }
             contentKey = key
             measurer = nil
-            let finished = FeedFinishedTextStore.shared.text(for: key, build: build)
+            let finished = FeedFinishedTextStore.shared.text(for: key, isPrivate: isLocal, build: build)
             self.finished = finished
             return finished.attributed
         }

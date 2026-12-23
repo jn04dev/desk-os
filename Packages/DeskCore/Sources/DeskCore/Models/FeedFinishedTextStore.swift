@@ -41,7 +41,10 @@ public final class FeedFinishedText {
 /// Finished Feed messages, shared by every Feed text view, so returning to a Space neither parses,
 /// styles nor measures its messages again (a Space switch drops all of its rows).
 ///
-/// It holds private Space text: `DeskStore` empties it whenever private Spaces lock and on unpair.
+/// Private messages never enter it: each view showing one keeps the finished text to itself, so a view that
+/// restyles its text late (the palette changed while it was hidden, say) cannot put a message back after
+/// private Spaces were locked. `DeskStore` still empties it on every lock and on unpair, because a message
+/// can be shown before its Space turns private.
 @MainActor
 public final class FeedFinishedTextStore {
     /// Ten full Spaces (the client keeps 8 full feeds of at most 150 items, about 144 of them
@@ -64,6 +67,23 @@ public final class FeedFinishedTextStore {
         cache.getOrInsert(key, cost: key.text.utf8.count) {
             FeedFinishedText(build())
         }
+    }
+
+    /// As `text(for:build:)`; a private message is built for the caller alone and dropped from the store if it
+    /// was put there before it became private.
+    public func text(for key: FeedTextKey, isPrivate: Bool, build: () -> NSAttributedString) -> FeedFinishedText {
+        guard isPrivate else { return text(for: key, build: build) }
+        remove(key)
+        return FeedFinishedText(build())
+    }
+
+    public func remove(_ key: FeedTextKey) {
+        cache.removeValue(forKey: key)
+    }
+
+    /// Read by tests.
+    func holds(_ key: FeedTextKey) -> Bool {
+        cache.value(forKey: key) != nil
     }
 
     public func removeAll() {

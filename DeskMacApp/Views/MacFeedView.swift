@@ -1076,32 +1076,30 @@ struct MacFeedView: View, Equatable {
     private func submitBusyDraft(space targetSpace: Space?, mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
         guard let targetSpace else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.queueOrSteerPrompt(text: rawText, mode: mode)
+        let ok = await store.queueOrSteerPrompt(text: draft.text, mode: mode)
         if !ok {
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 
     private func sendDraft(space targetSpace: Space?) async {
         guard isActive, !isSending else { return }
         guard let targetSpace else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
         scrollController.userSubmittedPrompt()
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.sendPrompt(text: rawText)
+        let ok = await store.sendPrompt(text: draft.text)
         if !ok {
             scrollController.clearPendingScrollIfUnused()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 }

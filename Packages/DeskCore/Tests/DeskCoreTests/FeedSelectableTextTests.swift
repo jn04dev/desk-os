@@ -291,7 +291,7 @@ struct FeedSelectableTextSourceGuardTests {
     func viewsUseTheFinishedTextStore() throws {
         for path in [Self.macPath, Self.iosPath] {
             let source = try MacSourceGuard.strippedSource(path)
-            #expect(source.contains("FeedFinishedTextStore.shared.text(for: key, build: build)"), "\(path)")
+            #expect(source.contains("FeedFinishedTextStore.shared.text(for: key, isPrivate: isLocal, build: build)"), "\(path)")
             #expect(source.contains("finished.size(width:"), "\(path) must reuse heights measured before a Space switch")
         }
     }

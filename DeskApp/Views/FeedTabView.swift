@@ -1080,19 +1080,18 @@ private struct FeedComposerSection: View {
     private func submitBusyDraft(mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         DeskHaptics.light()
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.queueOrSteerPrompt(text: rawText, mode: mode)
+        let ok = await store.queueOrSteerPrompt(text: draft.text, mode: mode)
         if ok {
             DeskHaptics.success()
         } else {
             DeskHaptics.warning()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 
@@ -1110,8 +1109,7 @@ private struct FeedComposerSection: View {
     private func sendDraft() async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
         scrollController.userSubmittedPrompt()
@@ -1119,11 +1117,11 @@ private struct FeedComposerSection: View {
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.sendPrompt(text: rawText)
+        let ok = await store.sendPrompt(text: draft.text)
         if !ok {
             scrollController.clearPendingScrollIfUnused()
             DeskHaptics.warning()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 }
