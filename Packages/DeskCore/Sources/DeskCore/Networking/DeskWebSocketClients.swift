@@ -11,7 +11,15 @@ public protocol DeskWebSocketTaskProtocol: Sendable {
     func sendData(_ data: Data) async throws
     func receive() async throws -> WebSocketIncomingMessage
     func close(code: Int, reason: String?)
+    /// Drops the connection without a closing handshake, for a peer that no longer answers.
+    func abort()
     var closeCodeValue: Int { get }
+}
+
+public extension DeskWebSocketTaskProtocol {
+    func abort() {
+        close(code: 1001, reason: nil)
+    }
 }
 
 public protocol DeskWebSocketFactory: Sendable {
@@ -55,6 +63,10 @@ public final class URLSessionWebSocketTaskAdapter: DeskWebSocketTaskProtocol, @u
         task.cancel(with: closeCode, reason: reason?.data(using: .utf8))
     }
 
+    public func abort() {
+        task.cancel()
+    }
+
     public var closeCodeValue: Int {
         task.closeCode.rawValue
     }
@@ -78,6 +90,40 @@ public final class URLSessionWebSocketFactory: DeskWebSocketFactory, @unchecked 
     }
 }
 
+/// Close codes `desk-server` ends a socket with.
+enum DeskCloseCode {
+    /// The pairing itself is gone.
+    static let deviceRevoked = 4401
+    /// Private Spaces were locked.
+    static let localUnlockExpired = 4403
+    /// The session token that opened the socket has expired. The pairing stands: a new token is enough.
+    static let sessionExpired = 4408
+}
+
+/// What a stream does about `DeskCloseCode.sessionExpired`: connect again at once, with a new token.
+struct SessionRenewal {
+    static let retrySeconds = 0.25
+    /// A new token lasts 15 minutes. One that is refused this soon will not be helped by yet another.
+    static let minimumLifetime: Duration = .seconds(30)
+
+    /// Whether the next request has to get a new session token. Stays set until one has been obtained.
+    private(set) var isDue = false
+    private var renewedAt: ContinuousClock.Instant?
+
+    /// The request that was due has been made.
+    mutating func didPrepareRequest() {
+        guard isDue else { return }
+        isDue = false
+        renewedAt = .now
+    }
+
+    /// Returns whether to connect again at once; if not, the usual backoff applies.
+    mutating func sessionExpired() -> Bool {
+        isDue = true
+        return renewedAt.map { $0.duration(to: .now) >= Self.minimumLifetime } ?? true
+    }
+}
+
 // MARK: - Live Snapshot Stream (/api/ws)
 
 public enum SnapshotStreamEvent: Sendable, Equatable {
@@ -89,6 +135,11 @@ public enum SnapshotStreamEvent: Sendable, Equatable {
 }
 
 public actor SnapshotStreamClient {
+    /// How long a connection may stay silent after `wake()` before it is given up. A connection still
+    /// being set up gets longer: its first message is the full snapshot, slow to arrive on a weak link.
+    private static let wakeReplyTimeout: Duration = .seconds(3)
+    private static let wakeConnectTimeout: Duration = .seconds(8)
+
     private let api: DeskAPIClient
     private let wsFactory: DeskWebSocketFactory
     private let decoder = JSONDecoder()
@@ -96,6 +147,10 @@ public actor SnapshotStreamClient {
     private var generation: UInt64 = 0
     private var activeTask: DeskWebSocketTaskProtocol?
     private var runLoopTask: Task<Void, Never>?
+    private var retryWait: Task<Void, Never>?
+    private var backoff = ReconnectBackoff(base: 1, factor: 2, cap: 15)
+    /// Arrival of the newest message on `activeTask`; nil until its first one.
+    private var lastMessageAt: ContinuousClock.Instant?
     private var isRunning = false
     private var lastSnapshot: DeskSnapshot?
     private var lastSeq: Int?
@@ -117,6 +172,7 @@ public actor SnapshotStreamClient {
             self.activeSpaceKey = key
         }
         isRunning = true
+        backoff.reset()
         runLoopTask = Task { [weak self] in
             await self?.connectionLoop(generation: myGen, onEvent: onEvent)
         }
@@ -128,6 +184,34 @@ public actor SnapshotStreamClient {
         onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void
     ) {
         start(activeSpaceKey: activeSpaceKey, onEvent: onEvent)
+    }
+
+    /// Ends the wait before the next connect attempt. Never disturbs a connection or an attempt under way.
+    public func retryNow() {
+        backoff.reset()
+        retryWait?.cancel()
+    }
+
+    /// The app came to the foreground, the Mac woke or the network returned. Reconnects now if the loop is
+    /// waiting, and makes a connection from before prove itself: after a sleep or a network change it can
+    /// look open for minutes although nothing arrives any more.
+    public func wake() {
+        retryNow()
+        guard let ws = activeTask else { return }
+        let wokenAt = ContinuousClock.now
+        let timeout = lastMessageAt == nil ? Self.wakeConnectTimeout : Self.wakeReplyTimeout
+        // Not awaited: on a dead connection the send itself can hang.
+        Task { try? await ws.sendText(#"{"type":"ping"}"#) }
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.abort(ws, ifSilentSince: wokenAt)
+        }
+    }
+
+    private func abort(_ ws: DeskWebSocketTaskProtocol, ifSilentSince instant: ContinuousClock.Instant) {
+        guard let activeTask, (activeTask as AnyObject) === (ws as AnyObject) else { return }
+        if let lastMessageAt, lastMessageAt >= instant { return }
+        ws.abort()
     }
 
     public func requestRefresh() async {
@@ -169,9 +253,18 @@ public actor SnapshotStreamClient {
         isRunning && generation == gen && !Task.isCancelled
     }
 
-    private func connectionLoop(generation myGen: UInt64, onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) async {
-        var backoffSeconds: Double = 1.0
+    private func waitBeforeRetry(seconds: Double) async {
+        let wait = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+        retryWait = wait
+        await withTaskCancellationHandler {
+            await wait.value
+        } onCancel: {
+            wait.cancel()
+        }
+    }
 
+    private func connectionLoop(generation myGen: UInt64, onEvent: @escaping @Sendable (SnapshotStreamEvent) -> Void) async {
+        var renewal = SessionRenewal()
         while isCurrent(myGen) {
             lastSnapshot = nil
             lastSeq = nil
@@ -187,19 +280,23 @@ public actor SnapshotStreamClient {
                 request = try await api.makeWebSocketRequest(
                     path: "/api/ws",
                     queryItems: queryItems,
-                    allowLocalUnlockHeader: true
+                    allowLocalUnlockHeader: true,
+                    forceRefreshSession: renewal.isDue
                 )
+                renewal.didPrepareRequest()
             } catch {
-                if isCurrent(myGen) {
-                    onEvent(.disconnected(error: error.localizedDescription))
-                }
-                return
+                guard isCurrent(myGen) else { return }
+                onEvent(.disconnected(error: error.localizedDescription))
+                guard ReconnectBackoff.isRetryable(error) else { return }
+                await waitBeforeRetry(seconds: backoff.delayAfterFailure())
+                continue
             }
 
             guard isCurrent(myGen) else { return }
 
             let ws = wsFactory.makeTask(with: request)
             activeTask = ws
+            lastMessageAt = nil
             ws.resume()
 
             let pingTask = Task {
@@ -210,14 +307,15 @@ public actor SnapshotStreamClient {
                 }
             }
 
-            var receivedAtLeastOne = false
+            var connectedAt: ContinuousClock.Instant?
+            var retriesAtOnce = false
             while isCurrent(myGen) {
                 do {
                     let message = try await ws.receive()
                     guard isCurrent(myGen) else { break }
-                    if !receivedAtLeastOne {
-                        receivedAtLeastOne = true
-                        backoffSeconds = 1.0
+                    lastMessageAt = .now
+                    if connectedAt == nil {
+                        connectedAt = .now
                         onEvent(.connected)
                     }
                     if case .text(let jsonStr) = message, let data = jsonStr.data(using: .utf8) {
@@ -249,7 +347,7 @@ public actor SnapshotStreamClient {
                     pingTask.cancel()
                     guard isCurrent(myGen) else { break }
                     let code = ws.closeCodeValue
-                    if code == 4401 {
+                    if code == DeskCloseCode.deviceRevoked {
                         isRunning = false
                         activeTask = nil
                         lastSnapshot = nil
@@ -257,9 +355,17 @@ public actor SnapshotStreamClient {
                         onEvent(.deviceRevoked)
                         return
                     }
-                    if code == 4403 {
+                    if code == DeskCloseCode.localUnlockExpired {
                         onEvent(.localUnlockExpired)
-                        backoffSeconds = 0.25
+                        backoff.reset()
+                        retriesAtOnce = true
+                        break
+                    }
+                    if code == DeskCloseCode.sessionExpired, renewal.sessionExpired() {
+                        // Happens every 15 minutes and is over in a moment, so it is not reported as a
+                        // disconnect. A new connection that fails is.
+                        backoff.reset()
+                        retriesAtOnce = true
                         break
                     }
                     onEvent(.disconnected(error: error.localizedDescription))
@@ -276,8 +382,16 @@ public actor SnapshotStreamClient {
             }
 
             guard isCurrent(myGen) else { break }
-            try? await Task.sleep(for: .seconds(backoffSeconds))
-            backoffSeconds = min(15.0, max(1.0, backoffSeconds * 2.0))
+            let retryDelay = if retriesAtOnce {
+                SessionRenewal.retrySeconds
+            } else if renewal.isDue {
+                backoff.delayAfterFailure()
+            } else if let connectedAt {
+                backoff.delayAfterDrop(connectedSeconds: connectedAt.duration(to: .now) / .seconds(1))
+            } else {
+                backoff.delayAfterFailure()
+            }
+            await waitBeforeRetry(seconds: retryDelay)
         }
     }
 }
@@ -507,7 +621,8 @@ public actor TerminalStreamClient {
         onIncrementalUpdate: (@Sendable (TerminalIncrementalUpdate) -> Void)?,
         onEvent: @escaping @Sendable (TerminalStreamEvent) -> Void
     ) async {
-        var backoff: Double = 0.8
+        var backoff = ReconnectBackoff(base: 0.8, factor: 1.8, cap: 8)
+        var renewal = SessionRenewal()
         let encodedPane = DeskURLPolicy.encodePathSegment(paneId)
         let streamPairingGen = await api.auth.currentPairingGeneration()
         guard isCurrent(myGen, paneId: paneId) else { return }
@@ -529,17 +644,20 @@ public actor TerminalStreamClient {
                         URLQueryItem(name: "caps", value: DeskProtocolConstants.terminalDiffCapability),
                     ],
                     allowLocalUnlockHeader: true,
-                    expectedPairingGeneration: streamPairingGen
+                    expectedPairingGeneration: streamPairingGen,
+                    forceRefreshSession: renewal.isDue
                 )
+                renewal.didPrepareRequest()
                 request.setValue(
                     DeskProtocolConstants.terminalDiffCapability,
                     forHTTPHeaderField: DeskProtocolConstants.capabilitiesHeader
                 )
             } catch {
-                if isCurrent(myGen, paneId: paneId) {
-                    onEvent(.disconnected(error: error.localizedDescription))
-                }
-                return
+                guard isCurrent(myGen, paneId: paneId) else { return }
+                onEvent(.disconnected(error: error.localizedDescription))
+                guard ReconnectBackoff.isRetryable(error) else { return }
+                try? await Task.sleep(for: .seconds(backoff.delayAfterFailure()))
+                continue
             }
 
             let currentPairingGen = await api.auth.currentPairingGeneration()
@@ -562,16 +680,16 @@ public actor TerminalStreamClient {
                 }
             }
 
-            var opened = false
+            var connectedAt: ContinuousClock.Instant?
             var diffBuffer = TerminalLineDiffBuffer()
             var resyncInFlight = false
+            var retriesAtOnce = false
             while isCurrent(myGen, paneId: paneId) {
                 do {
                     let msg = try await ws.receive()
                     guard isCurrent(myGen, paneId: paneId) else { break }
-                    if !opened {
-                        opened = true
-                        backoff = 0.8
+                    if connectedAt == nil {
+                        connectedAt = .now
                         onEvent(.connected(paneId: paneId))
                     }
                     if case .text(let str) = msg, let data = str.data(using: .utf8) {
@@ -616,19 +734,25 @@ public actor TerminalStreamClient {
                     pingTask.cancel()
                     guard isCurrent(myGen, paneId: paneId) else { break }
                     let code = ws.closeCodeValue
-                    if code == 4403 {
+                    if code == DeskCloseCode.localUnlockExpired {
                         activeTask = nil
                         activePaneId = nil
                         ws.close(code: 1000, reason: "local unlock required")
                         onEvent(.localUnlockRequired)
                         return
                     }
-                    if code == 4401 {
+                    if code == DeskCloseCode.deviceRevoked {
                         activeTask = nil
                         activePaneId = nil
                         ws.close(code: 1000, reason: "device revoked")
                         onEvent(.disconnected(error: "Device revoked or expired"))
                         return
+                    }
+                    if code == DeskCloseCode.sessionExpired, renewal.sessionExpired() {
+                        // As for the snapshot stream: not worth reporting.
+                        backoff.reset()
+                        retriesAtOnce = true
+                        break
                     }
                     onEvent(.disconnected(error: error.localizedDescription))
                     break
@@ -642,8 +766,16 @@ public actor TerminalStreamClient {
             }
 
             guard isCurrent(myGen, paneId: paneId) else { break }
-            try? await Task.sleep(for: .seconds(backoff))
-            backoff = min(8.0, backoff * 1.8)
+            let retryDelay = if retriesAtOnce {
+                SessionRenewal.retrySeconds
+            } else if renewal.isDue {
+                backoff.delayAfterFailure()
+            } else if let connectedAt {
+                backoff.delayAfterDrop(connectedSeconds: connectedAt.duration(to: .now) / .seconds(1))
+            } else {
+                backoff.delayAfterFailure()
+            }
+            try? await Task.sleep(for: .seconds(retryDelay))
         }
     }
 }

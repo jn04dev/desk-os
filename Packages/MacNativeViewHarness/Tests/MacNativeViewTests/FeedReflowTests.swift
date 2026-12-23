@@ -59,6 +59,61 @@ final class FeedReflowTests: XCTestCase {
         XCTAssertGreaterThan(widened.textWidth, railClosed.textWidth, "widening the window must widen the rows")
     }
 
+    /// Dragging a divider: the Feed keeps its width as long as it fits the lane (`MacFeedWidthHold`), so few
+    /// steps lay text out again, and no step cuts text off or lets rows overlap.
+    func testDividerDragReflowsInFewStepsWithoutCuttingText() {
+        let drag = DragState()
+        let hosted = HostedWindow(
+            HeldFeedColumnView(messages: FeedFixtures.messages, drag: drag, openURL: LinkRecorder().action),
+            size: NSSize(width: 1200, height: Self.windowHeight)
+        )
+        defer { hosted.close() }
+        let start = check("before the drag", hosted)
+
+        drag.isDividerMoving = true
+        var widths: Set<CGFloat> = []
+        for lane in stride(from: CGFloat(1180), through: 900, by: -20) {
+            hosted.resize(to: NSSize(width: lane, height: Self.windowHeight))
+            widths.insert(check("dragged to \(lane) pt", hosted).textWidth)
+            let rightEdge = hosted.textViews.map { MacHarness.windowFrame(of: $0).maxX }.max() ?? .infinity
+            XCTAssertLessThanOrEqual(rightEdge, lane, "text is cut off at \(lane) pt")
+        }
+        XCTAssertLessThanOrEqual(widths.count, 7, "15 drag steps must not lay the text out 15 times")
+
+        drag.isDividerMoving = false
+        MacHarness.settle(hosted.host)
+        let narrow = check("released at 900 pt", hosted)
+        XCTAssertEqual(narrow.textWidth, start.textWidth - 300, accuracy: 1.5, "the release takes the lane's exact width")
+
+        drag.isDividerMoving = true
+        for lane in stride(from: CGFloat(950), through: 1200, by: 50) {
+            hosted.resize(to: NSSize(width: lane, height: Self.windowHeight))
+            XCTAssertEqual(check("dragged back to \(lane) pt", hosted).textWidth, narrow.textWidth, accuracy: 0.5)
+        }
+        drag.isDividerMoving = false
+        MacHarness.settle(hosted.host)
+        let wide = check("released at 1200 pt", hosted)
+        XCTAssertEqual(wide.textWidth, start.textWidth, accuracy: 0.5)
+        XCTAssertEqual(wide.totalTextHeight, start.totalTextHeight, accuracy: 1)
+    }
+
+    func testWindowEdgeDragTakesTheNewWidthWhenItEnds() {
+        let hosted = HostedWindow(
+            HeldFeedColumnView(messages: FeedFixtures.messages, drag: DragState(), openURL: LinkRecorder().action),
+            size: NSSize(width: 900, height: Self.windowHeight)
+        )
+        defer { hosted.close() }
+        let start = check("before the resize", hosted)
+
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: hosted.window)
+        hosted.resize(to: NSSize(width: 1100, height: Self.windowHeight))
+        XCTAssertEqual(check("resizing", hosted).textWidth, start.textWidth, accuracy: 0.5)
+
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: hosted.window)
+        MacHarness.settle(hosted.host)
+        XCTAssertEqual(check("resized", hosted).textWidth, start.textWidth + 200, accuracy: 1.5)
+    }
+
     private struct StepSummary {
         let textWidth: CGFloat
         let totalTextHeight: CGFloat
@@ -68,7 +123,7 @@ final class FeedReflowTests: XCTestCase {
     /// text container is as wide as its frame, and neither its frame nor its drawn text reaches into
     /// the next row.
     @discardableResult
-    private func check(_ step: String, _ hosted: HostedWindow<FeedColumnView>, line: UInt = #line) -> StepSummary {
+    private func check(_ step: String, _ hosted: HostedWindow<some View>, line: UInt = #line) -> StepSummary {
         let views = hosted.textViews
         XCTAssertEqual(views.count, FeedFixtures.messages.count, "[\(step)] one text view per message", line: line)
         var maxOverflow: CGFloat = 0

@@ -642,10 +642,13 @@ struct MacSplitResizeDivider: View {
     let minLeftWidth: CGFloat
     let minRightWidth: CGFloat
     @Binding var splitFraction: CGFloat
+    @Binding var isMoving: Bool
 
     @Environment(\.deskPalette) private var palette
     @State private var isHovering = false
     @State private var isDragging = false
+    /// Also goes back to false when the drag is cancelled, which `onEnded` does not report.
+    @GestureState private var isPressed = false
     @State private var hasPushedCursor = false
 
     static let hitWidth: CGFloat = 6
@@ -659,6 +662,12 @@ struct MacSplitResizeDivider: View {
             hasPushedCursor = false
             NSCursor.pop()
         }
+    }
+
+    private func endDrag() {
+        isDragging = false
+        isMoving = false
+        syncResizeCursor()
     }
 
     var body: some View {
@@ -676,28 +685,32 @@ struct MacSplitResizeDivider: View {
         }
         .onDisappear {
             isHovering = false
-            isDragging = false
-            syncResizeCursor()
+            endDrag()
         }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named("macSplitContainer"))
+                .updating($isPressed) { _, pressed, _ in pressed = true }
                 .onChanged { value in
                     if !isDragging {
                         isDragging = true
+                        isMoving = true
                         syncResizeCursor()
                     }
                     let usable = max(1, totalWidth - Self.hitWidth)
                     let clampedLeft = min(max(minLeftWidth, value.location.x), max(minLeftWidth, usable - minRightWidth))
                     splitFraction = clampedLeft / usable
                 }
-                .onEnded { _ in
-                    isDragging = false
-                    syncResizeCursor()
-                }
+                .onEnded { _ in endDrag() }
         )
+        .onChange(of: isPressed) { _, pressed in
+            if !pressed { endDrag() }
+        }
         .onTapGesture(count: 2) {
+            isMoving = true
             withAnimation(.easeInOut(duration: 0.16)) {
                 splitFraction = 0.5
+            } completion: {
+                isMoving = false
             }
         }
         .help("Drag to resize split pane (double-click to reset 50/50)")

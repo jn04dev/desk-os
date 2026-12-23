@@ -7,10 +7,10 @@ import SwiftUI
 /// properties from `DeskStore` / `SpaceFeedSlice` while keeping `ScrollView` layout height & offset intact.
 @MainActor
 private final class MacFeedFreezeCache {
-    var lastState = MacFeedRenderState.empty
-    var lastComposerDraft: String = ""
-    var lastIsVoiceOpen: Bool = false
-    var lastVoiceTargetSpaceKey: String?
+    /// What the Feed keeps showing while Terminal or another pane covers it. Dropped when private content locks.
+    let renderState = HiddenContentCache<MacFeedRenderState>()
+    let composer = HiddenContentCache<(draft: String, isVoiceOpen: Bool, voiceTargetSpaceKey: String?)>()
+    var hasBeenShown: Bool = false
     var isActive: Bool = false
     var actionBridge: MacFeedRowActionBridge?
 }
@@ -85,6 +85,7 @@ private struct MacFeedRenderState {
     let workingPhaseText: String
     let tailSignature: FeedTailSignature
     let feedRevision: UInt64
+    let sliceGeneration: UInt64
     let entriesRevision: UInt64
     let metadataRevision: UInt64
 
@@ -112,6 +113,7 @@ private struct MacFeedRenderState {
             feedRevision: 0
         ),
         feedRevision: 0,
+        sliceGeneration: 0,
         entriesRevision: 0,
         metadataRevision: 0
     )
@@ -153,6 +155,7 @@ private struct MacFeedRenderState {
             workingPhaseText: slice.workingPhaseText,
             tailSignature: slice.tailSignature,
             feedRevision: slice.feedRevision,
+            sliceGeneration: slice.generation,
             entriesRevision: slice.entriesRevision,
             metadataRevision: slice.metadataRevision
         )
@@ -492,43 +495,34 @@ struct MacFeedView: View, Equatable {
 
     private func resolvedRenderState() -> MacFeedRenderState {
         freezeCache.isActive = isActive
-        guard isActive else {
-            return freezeCache.lastState
+        if isActive { freezeCache.hasBeenShown = true }
+        return freezeCache.renderState.content(isShown: isActive, store: store) {
+            // Until it is first shown, the Feed builds no rows.
+            freezeCache.hasBeenShown ? .from(slice: store.currentFeedSlice) : .empty
         }
-        let live = MacFeedRenderState.from(slice: store.currentFeedSlice)
-        freezeCache.lastState = live
-        return live
     }
 
     private func resolvedComposerContext(for renderState: MacFeedRenderState) -> (draft: String, isVoiceOpen: Bool, voiceTargetSpaceKey: String?) {
-        guard isActive else {
+        freezeCache.composer.content(isShown: isActive, store: store) {
+            guard freezeCache.hasBeenShown else { return (draft: "", isVoiceOpen: false, voiceTargetSpaceKey: nil) }
             return (
-                freezeCache.lastComposerDraft,
-                freezeCache.lastIsVoiceOpen,
-                freezeCache.lastVoiceTargetSpaceKey
+                draft: store.composerDraft(for: renderState.space?.spaceKey),
+                isVoiceOpen: store.voice.isOpen,
+                voiceTargetSpaceKey: store.voice.targetSpaceKey
             )
         }
-        let draft = store.composerDraft(for: renderState.space?.spaceKey)
-        let isVoiceOpen = store.voice.isOpen
-        let voiceTarget = store.voice.targetSpaceKey
-        freezeCache.lastComposerDraft = draft
-        freezeCache.lastIsVoiceOpen = isVoiceOpen
-        freezeCache.lastVoiceTargetSpaceKey = voiceTarget
-        return (draft, isVoiceOpen, voiceTarget)
     }
 
     private func resolvedActionBridge() -> MacFeedRowActionBridge {
         if let existing = freezeCache.actionBridge {
-            existing.onPresentSendToSpace = { payload in
-                sendToSpacePayload = payload
-            }
             return existing
         }
         let created = MacFeedRowActionBridge(
             store: store,
             router: router,
-            onPresentSendToSpace: { payload in
-                sendToSpacePayload = payload
+            // Only the binding: capturing the view would keep `freezeCache` and its Feed copy alive for good.
+            onPresentSendToSpace: { [presented = $sendToSpacePayload] payload in
+                presented.wrappedValue = payload
             }
         )
         freezeCache.actionBridge = created
@@ -575,6 +569,7 @@ struct MacFeedView: View, Equatable {
                                             isWorking: renderState.isActivelyWorking
                                         ),
                                         showEmptyPlaceholder: showEmptyPlaceholder,
+                                        sliceGeneration: renderState.sliceGeneration,
                                         entriesRevision: renderState.entriesRevision,
                                         metadataRevision: renderState.metadataRevision,
                                         bookmarkedEntryIDs: bookmarkedEntryIDs,
@@ -592,6 +587,7 @@ struct MacFeedView: View, Equatable {
                                         ForEach(renderState.optimisticSends) { pending in
                                             MacFeedOptimisticBubbleView(
                                                 send: pending,
+                                                spaceIsPrivateLocal: renderState.isPrivateLocal,
                                                 referenceDate: renderNow,
                                                 isAnimating: isActive
                                             )
@@ -1081,32 +1077,30 @@ struct MacFeedView: View, Equatable {
     private func submitBusyDraft(space targetSpace: Space?, mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
         guard let targetSpace else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.queueOrSteerPrompt(text: rawText, mode: mode)
+        let ok = await store.queueOrSteerPrompt(text: draft.text, mode: mode)
         if !ok {
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 
     private func sendDraft(space targetSpace: Space?) async {
         guard isActive, !isSending else { return }
         guard let targetSpace else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
         scrollController.userSubmittedPrompt()
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.sendPrompt(text: rawText)
+        let ok = await store.sendPrompt(text: draft.text)
         if !ok {
             scrollController.clearPendingScrollIfUnused()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 }
@@ -1127,6 +1121,8 @@ private struct MacFeedEntriesListView: View, Equatable {
     /// The assistant reply being streamed right now (`FeedStreamingTail`), if any.
     let streamingEntryId: String?
     let showEmptyPlaceholder: Bool
+    /// Tells apart two slices of one Space, whose revisions both start at zero.
+    let sliceGeneration: UInt64
     let entriesRevision: UInt64
     let metadataRevision: UInt64
     let bookmarkedEntryIDs: Set<String>
@@ -1147,6 +1143,7 @@ private struct MacFeedEntriesListView: View, Equatable {
             && lhs.openDecisionCount == rhs.openDecisionCount
             && lhs.showEmptyPlaceholder == rhs.showEmptyPlaceholder
             && lhs.streamingEntryId == rhs.streamingEntryId
+            && lhs.sliceGeneration == rhs.sliceGeneration
             && lhs.entriesRevision == rhs.entriesRevision
             && lhs.metadataRevision == rhs.metadataRevision
             && lhs.bookmarkedEntryIDs == rhs.bookmarkedEntryIDs
@@ -1357,6 +1354,7 @@ private struct MacFeedBubbleRow: View, Equatable {
         let _ = DeskBodyRunCounter.tick("MacFeedBubbleRow")
         MacFeedBubbleView(
             item: item,
+            spaceIsPrivateLocal: spaceIsPrivateLocal,
             isStreaming: isStreaming,
             isBookmarked: isBookmarked,
             referenceDate: referenceDate
@@ -1953,6 +1951,7 @@ private enum MacFeedLiveStatusMode: Equatable, Sendable {
 /// Immediate right-aligned user bubble shown on Send before `desk-v2`'s transcript poll adds the real item.
 private struct MacFeedOptimisticBubbleView: View {
     let send: OptimisticFeedSend
+    let spaceIsPrivateLocal: Bool
     var referenceDate: Date = Date()
     var isAnimating: Bool = true
     @Environment(\.deskPalette) private var palette
@@ -2005,7 +2004,7 @@ private struct MacFeedOptimisticBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                MacRichMarkdownView(text: send.text)
+                MacRichMarkdownView(text: send.text, isLocal: send.isLocal || spaceIsPrivateLocal)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -2399,6 +2398,7 @@ private struct MacFeedActivityGroupRow: View, Equatable {
 
 private struct MacFeedBubbleView: View {
     let item: FeedItem
+    let spaceIsPrivateLocal: Bool
     var isStreaming: Bool = false
     var isBookmarked: Bool = false
     var referenceDate: Date = Date()
@@ -2434,7 +2434,11 @@ private struct MacFeedBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                MacRichMarkdownView(text: item.text, isStreaming: isStreaming, isLocal: item.local)
+                MacRichMarkdownView(
+                    text: item.text,
+                    isStreaming: isStreaming,
+                    isLocal: item.local || spaceIsPrivateLocal
+                )
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -2479,40 +2483,9 @@ private struct MacFeedBubbleView: View {
     }
 }
 
-/// Cache key for styled inline Markdown `AttributedString` runs in `MacRichMarkdownView`.
-struct MacInlineMarkdownCacheKey: Hashable, Sendable {
-    let text: String
-    let isDark: Bool
-    let isQuoted: Bool
-}
-
-/// Shared bounded LRU cache (1,024 entries / 4 MB UTF-8 cost) for styled inline `AttributedString`
-/// runs so `AccessibilityNode.linkRotor` / `CTFontCopyDisplayName` never re-parse large Markdown
-/// feeds on every tick or row update.
-enum MacInlineMarkdownCache {
-    static let shared = BoundedLRUCache<MacInlineMarkdownCacheKey, AttributedString>(
-        maxEntries: 1024,
-        maxTotalCost: 4 * 1024 * 1024
-    )
-
-    static func attributedString(
-        for content: String,
-        palette: DeskPalette,
-        isQuoted: Bool
-    ) -> AttributedString {
-        let key = MacInlineMarkdownCacheKey(
-            text: content,
-            isDark: palette.isDark,
-            isQuoted: isQuoted
-        )
-        let byteCost = max(1, content.utf8.count)
-        return shared.getOrInsert(key, cost: byteCost) {
-            makeAttributedString(for: content, palette: palette)
-        }
-    }
-
-    /// Styles `content` without touching the cache. The streaming reply's open tail uses this: its
-    /// text changes on every update, so caching it would only evict settled rows (JND-113).
+/// Styles the inline Markdown of a growing reply's blocks. Not cached: each block is an `Equatable`
+/// view, so it is styled only when its text changes, and the text may belong to a private Space.
+enum MacInlineMarkdown {
     static func makeAttributedString(for content: String, palette: DeskPalette) -> AttributedString {
         let prepared = FileLinkParser.prepareInlineMarkdown(content)
         guard var attributed = try? AttributedString(
@@ -2534,7 +2507,7 @@ enum MacInlineMarkdownCache {
         return attributed
     }
 
-    /// Uncached styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
+    /// Styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
     /// order (heading or paragraph: one; list: one per item; other blocks: none).
     static func makeStyledPieces(for block: MarkdownBlock, palette: DeskPalette) -> [AttributedString] {
         switch block {
@@ -2550,47 +2523,46 @@ enum MacInlineMarkdownCache {
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with SF Mono code cards and 1-click Copy on macOS.
 ///
-/// A settled row reads its blocks from the shared `MarkdownBlockCache` synchronously. The live row
-/// (`isStreaming`: the reply an agent is streaming) gets them from a `StreamingMarkdownRenderer`,
-/// which parses only the open tail, off the main actor, and never caches intermediate texts. Each
-/// block is its own `Equatable` view, so blocks that did not change are not rebuilt, and only the
-/// open tail's last blocks reveal new text over ~150 ms (JND-113).
+/// A row is one native text view (`MacSelectableRichTextView`) unless it is live (`isStreaming`: the reply
+/// an agent is streaming) and its text grows on screen. Then it draws blocks from a
+/// `StreamingMarkdownRenderer`, which parses only the open tail, off the main actor. Each block is its
+/// own `Equatable` view, so blocks that did not change are not rebuilt, and only the open tail's last
+/// blocks reveal new text over ~150 ms (JND-113).
 struct MacRichMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
+    /// Whether the text is private, by itself or through its Space: decides how a copy of it is handled.
     var isLocal: Bool = false
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacRichMarkdownView")
-        if !isStreaming {
+        if let frame = renderer.growingFrame(for: text, isLive: isStreaming) {
+            // New live text reaches the renderer through `growingFrame` itself, so nothing here depends
+            // on which branch below is showing.
+            if frame.blocks.isEmpty {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Text(trimmed)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.inkPrimary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
+                    .equatable()
+            }
+        } else {
             MacSelectableRichTextView(
                 text: text,
                 isLocal: isLocal,
                 fontSize: 13.5,
                 foregroundColor: NSColor(palette.inkPrimary),
+                isDark: palette.isDark,
                 linkColor: NSColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
-        } else {
-        let frame = isStreaming
-            ? renderer.liveFrame(for: text)
-            : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
-        // New live text reaches the renderer through `liveFrame(for:)` itself, so nothing here
-        // depends on which branch below is showing.
-        if frame.blocks.isEmpty {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                Text(trimmed)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(palette.inkPrimary)
-                    .textSelection(.enabled)
-            }
-        } else {
-            MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
-                .equatable()
-        }
         }
     }
 }
@@ -2649,28 +2621,47 @@ private struct MacMarkdownBlockView: View, Equatable {
     }
 }
 
-/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
-/// view's `TimelineView` content re-renders at frame rate while a reveal runs, and it only changes
-/// which glyphs are drawn (`MacMarkdownRevealTextRenderer`), never the layout, so the row's height
-/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
-/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+/// Styles a block of the streaming reply's open tail once per update, outside the reveal, which runs
+/// again when it ends.
 private struct MacMarkdownRevealingBlock: View {
     let block: MarkdownBlock
     let isFirst: Bool
     let isQuoted: Bool
     let reveal: MarkdownBlockReveal
     @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MacMarkdownRevealingBlock")
+        MacMarkdownRevealTimeline(
+            block: block,
+            isFirst: isFirst,
+            isQuoted: isQuoted,
+            reveal: reveal,
+            pieces: MacInlineMarkdown.makeStyledPieces(for: block, palette: palette)
+        )
+    }
+}
+
+/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
+/// view's `TimelineView` content re-renders while a reveal runs, and it only changes
+/// which glyphs are drawn (`MacMarkdownRevealTextRenderer`), never the layout, so the row's height
+/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
+/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+private struct MacMarkdownRevealTimeline: View {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let reveal: MarkdownBlockReveal
+    let pieces: [AttributedString]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped when the reveal ends so the timeline pauses.
     @State private var settleTick: UInt = 0
 
     var body: some View {
-        let _ = DeskBodyRunCounter.tick("MacMarkdownRevealingBlock")
+        let _ = DeskBodyRunCounter.tick("MacMarkdownRevealTimeline")
         let _ = settleTick
-        // Styled once per update, outside the timeline, and never cached (the text keeps changing).
-        let pieces = MacInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
         let isAnimating = !reduceMotion && reveal.isAnimating(at: Date().timeIntervalSinceReferenceDate)
-        TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+        TimelineView(.animation(minimumInterval: StreamingTextReveal.frameInterval, paused: !isAnimating)) { context in
             let visibleUnits: Int? = isAnimating
                 ? reveal.visibleUnits(at: context.date.timeIntervalSinceReferenceDate)
                 : nil
@@ -2752,7 +2743,7 @@ private struct MacMarkdownRevealTextRenderer: TextRenderer {
     }
 }
 
-/// Draws one Markdown block. `styledPieces` (live tail) replaces the inline cache lookups;
+/// Draws one Markdown block. `styledPieces` (live tail) is its inline text, already styled;
 /// `revealFrame` (live tail) limits the drawn glyphs. Settled blocks pass `nil` for both.
 private struct MacMarkdownBlockContent: View {
     let block: MarkdownBlock
@@ -2885,12 +2876,7 @@ private struct MacMarkdownBlockContent: View {
         if let styledPieces, styledPieces.indices.contains(piece) {
             return Text(styledPieces[piece])
         }
-        let attributed = MacInlineMarkdownCache.attributedString(
-            for: content,
-            palette: palette,
-            isQuoted: isQuoted
-        )
-        return Text(attributed)
+        return Text(MacInlineMarkdown.makeAttributedString(for: content, palette: palette))
     }
 
     private func headingFont(for level: Int) -> Font {

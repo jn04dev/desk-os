@@ -42,8 +42,8 @@ final class VoiceAudioPump: @unchecked Sendable {
     enum Event: Sendable {
         /// A decoded server event, in wire order.
         case server(VoiceServerEvent)
-        /// The socket failed or closed (not sent after `close()`).
-        case socketClosed(String)
+        /// The socket failed or closed, with its close code (not sent after `close()`).
+        case socketClosed(code: Int)
         /// UI-visible pump state changed: call `beginUISync`.
         case sync
     }
@@ -599,7 +599,7 @@ final class VoiceAudioPump: @unchecked Sendable {
                 guard !Task.isCancelled else { return }
                 let isOpen: Bool = lock.withLock { !state.closed }
                 if isOpen {
-                    eventContinuation.yield(.socketClosed(error.localizedDescription))
+                    eventContinuation.yield(.socketClosed(code: ws.closeCodeValue))
                 }
                 return
             }

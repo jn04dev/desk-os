@@ -466,8 +466,7 @@ struct StreamingMarkdownRendererTests {
 
     @Test("First appearance parses synchronously; later texts publish off the main actor")
     func firstAppearanceIsSynchronous() async {
-        let cache = MarkdownBlockCache()
-        let renderer = StreamingMarkdownRenderer(cache: cache)
+        let renderer = StreamingMarkdownRenderer()
         let first = String(Self.reply.prefix(200))
         let frame = renderer.liveFrame(for: first)
         #expect(frame.blocks == MarkdownBlockParser.parse(first))
@@ -480,13 +479,11 @@ struct StreamingMarkdownRendererTests {
         await renderer.waitUntilIdle()
         #expect(renderer.liveFrame(for: second).blocks == MarkdownBlockParser.parse(second))
         #expect(renderer.revision == 1)
-        // Nothing streamed went into the cache.
-        #expect(cache.count == 0)
     }
 
     @Test("Latest wins: a burst of updates ends on the newest text")
     func latestWins() async {
-        let renderer = StreamingMarkdownRenderer(cache: MarkdownBlockCache())
+        let renderer = StreamingMarkdownRenderer()
         let prefixes = StreamingMarkdownDocumentTests.scalarPrefixes(of: Self.reply, size: 23)
         _ = renderer.liveFrame(for: prefixes[0])
         for prefix in prefixes.dropFirst() {
@@ -502,7 +499,7 @@ struct StreamingMarkdownRendererTests {
     @Test("Appended text reveals over 150 ms; a rewritten tail shows at once")
     func revealOnlyForAppends() async throws {
         let clock = Clock()
-        let renderer = StreamingMarkdownRenderer(cache: MarkdownBlockCache(), now: { clock.now })
+        let renderer = StreamingMarkdownRenderer(now: { clock.now })
         _ = renderer.liveFrame(for: "Hello")
         renderer.submit("Hello world, more text")
         await renderer.waitUntilIdle()
@@ -518,51 +515,14 @@ struct StreamingMarkdownRendererTests {
         #expect(!rewritten.isAnimating(at: clock.now))
     }
 
-    @Test("Streaming never evicts settled rows from the shared cache; the final text is cached once")
-    func intermediatesDoNotEvictSettledEntries() async {
-        let settledTexts = ["Settled row one **bold**", "Settled row two\n\n- a\n- b", "Settled row three `code`"]
-        let reply = Self.reply
-        let prefixes = StreamingMarkdownDocumentTests.scalarPrefixes(of: reply, size: 40)
-
-        // Room for the three settled rows plus one more entry.
-        let cache = MarkdownBlockCache(maxEntries: 4, maxTotalBytes: 1 << 20)
-        for text in settledTexts { _ = cache.blocks(for: text) }
-
-        let renderer = StreamingMarkdownRenderer(cache: cache)
-        _ = renderer.liveFrame(for: prefixes[0])
-        for prefix in prefixes.dropFirst() {
-            renderer.submit(prefix)
-            await renderer.waitUntilIdle()
-            _ = renderer.liveFrame(for: prefix)
-        }
-        #expect(cache.count == 3)
-        #expect(cache.stats.evictions == 0)
-
-        // The row settles: its incrementally parsed blocks become the cached final text.
-        let final = renderer.settledBlocks(for: reply)
-        #expect(final == MarkdownBlockParser.parse(reply))
-        #expect(cache.cachedBlocks(for: reply) == final)
-        #expect(cache.count == 4)
-        #expect(cache.stats.evictions == 0)
-        for text in settledTexts {
-            #expect(cache.cachedBlocks(for: text) == MarkdownBlockParser.parse(text))
-        }
-
-        // The old per-update path (`blocks(for: fullText)`) evicts every settled row.
-        let legacy = MarkdownBlockCache(maxEntries: 4, maxTotalBytes: 1 << 20)
-        for text in settledTexts { _ = legacy.blocks(for: text) }
-        for prefix in prefixes { _ = legacy.blocks(for: prefix) }
-        #expect(settledTexts.allSatisfy { legacy.cachedBlocks(for: $0) == nil })
-    }
-
     @Test("Results arriving after the row settled are dropped; going live again re-seeds")
     func staleResultsDropped() async {
-        let renderer = StreamingMarkdownRenderer(cache: MarkdownBlockCache())
+        let renderer = StreamingMarkdownRenderer()
         _ = renderer.liveFrame(for: "One")
         renderer.submit("One two three")
         #expect(renderer.isParsing)
-        _ = renderer.settledBlocks(for: "One two three four")
-        // The retired parse is still running; wait for it to really finish and publish (or not).
+        renderer.settle()
+        // The dropped parse is still running; wait for it to really finish and publish (or not).
         await renderer.waitUntilIdle()
         #expect(renderer.revision == 0)
         #expect(!renderer.isParsing)
@@ -572,9 +532,53 @@ struct StreamingMarkdownRendererTests {
         #expect(renderer.revision == 0)
     }
 
+    @Test("A reply that arrives whole keeps the native view from its first appearance to settled")
+    func wholeReplyNeverSwitchesViews() {
+        let renderer = StreamingMarkdownRenderer()
+        for isLive in [true, true, false, true, false] {
+            #expect(renderer.growingFrame(for: Self.reply, isLive: isLive) == nil)
+        }
+        // A rewritten text (a cut preview replaced by the full reply) is a new whole text.
+        #expect(renderer.growingFrame(for: "Cut previ…", isLive: true) == nil)
+        #expect(renderer.growingFrame(for: "Cut preview, now complete", isLive: true) == nil)
+        #expect(!renderer.isParsing)
+    }
+
+    @Test("A reply that grows on screen draws blocks and reveals only the new text, until it settles")
+    func growingReplySwitchesToBlocks() async throws {
+        let clock = Clock()
+        let renderer = StreamingMarkdownRenderer(now: { clock.now })
+        #expect(renderer.growingFrame(for: "Hello", isLive: true) == nil)
+
+        // The blocks take over showing exactly what is on screen, then the new text is revealed.
+        let grown = "Hello world\n\n- more"
+        #expect(renderer.growingFrame(for: grown, isLive: true)?.blocks == MarkdownBlockParser.parse("Hello"))
+        await renderer.waitUntilIdle()
+        let frame = try #require(renderer.growingFrame(for: grown, isLive: true))
+        #expect(frame.blocks == MarkdownBlockParser.parse(grown))
+        #expect(frame.reveal?.reveal.revealedLength(at: clock.now) == "Hello".count)
+        #expect(frame.reveal?.isAnimating(at: clock.now) == true)
+
+        #expect(renderer.growingFrame(for: grown, isLive: false) == nil)
+        // Live again without new text (the next turn starts): still whole. Then it grows again.
+        #expect(renderer.growingFrame(for: grown, isLive: true) == nil)
+        #expect(renderer.growingFrame(for: grown + " text", isLive: true)?.blocks == MarkdownBlockParser.parse(grown))
+    }
+
+    @Test("Growth that arrives together with the live flag is revealed; an empty reply starts with blocks")
+    func growthFromSettledAndFromEmpty() {
+        let settled = StreamingMarkdownRenderer()
+        #expect(settled.growingFrame(for: "One", isLive: false) == nil)
+        #expect(settled.growingFrame(for: "One two", isLive: true) != nil)
+
+        let empty = StreamingMarkdownRenderer()
+        #expect(empty.growingFrame(for: "", isLive: true)?.blocks.isEmpty == true)
+        #expect(empty.growingFrame(for: "First words", isLive: true) != nil)
+    }
+
     @Test("New text reaches the renderer from body alone: an empty first appearance still updates")
     func liveFrameAloneDrivesUpdates() async {
-        let renderer = StreamingMarkdownRenderer(cache: MarkdownBlockCache())
+        let renderer = StreamingMarkdownRenderer()
         // The reply row appears before any text has streamed.
         #expect(renderer.liveFrame(for: "").blocks.isEmpty)
         // Body runs again with the first text; no other call is made.

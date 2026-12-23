@@ -66,14 +66,23 @@ public final class DeskStore {
 
     public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
     public static let defaultLazyFeedRestFallbackDelay: TimeInterval = 0.4
+    /// A prompt the server still reports this long after it was answered gets its card back.
+    public static let defaultAnsweredPromptHideInterval: TimeInterval = 5
     /// While no Desk window is visible, snapshots are applied at most this often (newest wins).
     public static let defaultHiddenSnapshotApplyInterval: TimeInterval = 1.0
+    /// How long nothing must have been opened before feeds are loaded ahead of time.
+    public static let defaultFeedPrefetchDelay: TimeInterval = 2
+    /// At most this many Spaces are loaded ahead and still unopened.
+    static let maxUnopenedPrefetchedFeeds = 3
 
     // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
     public private(set) var localLockMode: LocalLockMode = .off
     public private(set) var isUpdatingSecuritySettings: Bool = false
     public private(set) var isSceneBackgrounded: Bool = false
     public private(set) var isLocalUnlocked: Bool = false
+    /// Bumped after private content was redacted (any lock path) or dropped (unpair). Hidden views that hold
+    /// a copy of what they last showed observe it (`HiddenContentCache`).
+    public private(set) var privateContentRevision: UInt64 = 0
     public private(set) var localUnlockExpiresAt: Date?
     public private(set) var isUnlockingLocal: Bool = false
     public private(set) var localUnlockGeneration: UInt64 = 0
@@ -81,6 +90,10 @@ public final class DeskStore {
     public private(set) var hasDeviceHardwareKey: Bool = false
     public private(set) var hasBiometricHardwareKey: Bool = false
     public private(set) var protocolVersionWarning: String?
+    /// Bumped whenever a pairing begins or ends (when `unpair()` starts and again once it is done), so that
+    /// work begun under one pairing never changes state under another.
+    @ObservationIgnored private(set) var pairingGeneration: UInt64 = 0
+    @ObservationIgnored private var privateContentHolders: [ObjectIdentifier: WeakPrivateContentHolder] = [:]
     @ObservationIgnored private var securitySettingsGeneration: UInt64 = 0
     @ObservationIgnored private var securityPolicyEpoch: UInt64 = 0
     @ObservationIgnored private var snapshotApplySequence: UInt64 = 0
@@ -151,6 +164,10 @@ public final class DeskStore {
         localUnlockExpiresAt = expiresAt
         localUnlockGeneration &+= 1
     }
+    /// Read by tests.
+    var answeredPromptsState: (hidden: Int, timers: Int, hasRecentTap: Bool) {
+        (answeredPrompts.count, answeredPromptExpiryTasks.count, lastAnswerTap != nil)
+    }
     /// Test hook: flips the paired state (and so `canAccessLocalSpaces`) without the keychain or a
     /// server claim, so privacy-dependent chrome facts can be exercised. Never called by the apps.
     func setPairedForTesting(_ paired: Bool) {
@@ -201,6 +218,15 @@ public final class DeskStore {
     /// it changes (JND-120).
     public private(set) var isLowPowerMode: Bool = false
     @ObservationIgnored private var inFlightFeedHydrations: Set<String> = []
+    @ObservationIgnored private let feedPrefetchDelay: TimeInterval
+    @ObservationIgnored private var feedPrefetchTask: Task<Void, Never>?
+    /// Spaces loaded ahead since pairing: each one only once, so a busy Space is never polled.
+    @ObservationIgnored private(set) var prefetchedFeedKeys: Set<String> = []
+    /// The part of `prefetchedFeedKeys` that nobody has opened yet.
+    @ObservationIgnored private var unopenedPrefetchedFeedKeys: Set<String> = []
+    /// Bumped for a Space key whenever what it stands for ends: the Space closed, another one took over the
+    /// key, or it turned private. A feed asked for before that must not be kept.
+    @ObservationIgnored private var spaceLifetimeGenerations: [String: UInt64] = [:]
 
     // Feature settings (persisted per device in UserDefaults)
     public private(set) var showSpacePreviewAndBranch: Bool = true
@@ -235,6 +261,7 @@ public final class DeskStore {
     public private(set) var rollingOverSpaceLabel: String?
     public private(set) var composerDrafts = FeedDraftStore()
     internal private(set) var optimisticSendsBySpace: [String: [OptimisticFeedSend]] = [:]
+    private var answeredPrompts = AnsweredPrompts()
 
     // Linear Roadmap & Personal Nightly Goal Staging
     public private(set) var linearRoadmap: LinearRoadmapSnapshot?
@@ -281,6 +308,7 @@ public final class DeskStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let nowProvider: () -> Date
     @ObservationIgnored private let optimisticSendTimeoutInterval: TimeInterval
+    @ObservationIgnored private let answeredPromptHideInterval: TimeInterval
     @ObservationIgnored private let startupSnapshotFallbackDelay: TimeInterval
     @ObservationIgnored private let lazyFeedRestFallbackDelay: TimeInterval
     /// Minimum spacing between snapshot applies while `appPresentation == .hidden` (A-10 / D-14).
@@ -296,6 +324,13 @@ public final class DeskStore {
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
     @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var answeredPromptExpiryTasks: [PromptKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastAnswerTap: (key: PromptKey, at: ContinuousClock.Instant)?
+    @ObservationIgnored private var answerAttemptCount: UInt64 = 0
+
+    private struct WeakPrivateContentHolder {
+        weak var holder: (any PrivateContentHolder)?
+    }
 
     private enum DefaultsKeys {
         static let lastSpaceKey = "desk.ios.lastSpaceKey"
@@ -314,8 +349,10 @@ public final class DeskStore {
         defaults: UserDefaults = .standard,
         nowProvider: @escaping () -> Date = { Date() },
         optimisticSendTimeoutInterval: TimeInterval = OptimisticFeedSendReconciler.defaultTimeoutInterval,
+        answeredPromptHideInterval: TimeInterval = DeskStore.defaultAnsweredPromptHideInterval,
         startupSnapshotFallbackDelay: TimeInterval = DeskStore.defaultStartupSnapshotFallbackDelay,
         lazyFeedRestFallbackDelay: TimeInterval = DeskStore.defaultLazyFeedRestFallbackDelay,
+        feedPrefetchDelay: TimeInterval = DeskStore.defaultFeedPrefetchDelay,
         hydratedFeedLRUCapacity: Int = SpaceFeedLRUCache.defaultCapacity,
         hiddenSnapshotApplyInterval: TimeInterval = DeskStore.defaultHiddenSnapshotApplyInterval
     ) {
@@ -329,8 +366,10 @@ public final class DeskStore {
         self.defaults = defaults
         self.nowProvider = nowProvider
         self.optimisticSendTimeoutInterval = optimisticSendTimeoutInterval
+        self.answeredPromptHideInterval = answeredPromptHideInterval
         self.startupSnapshotFallbackDelay = startupSnapshotFallbackDelay
         self.lazyFeedRestFallbackDelay = lazyFeedRestFallbackDelay
+        self.feedPrefetchDelay = feedPrefetchDelay
         self.hydratedFeedLRU = SpaceFeedLRUCache(capacity: hydratedFeedLRUCapacity)
         self.viewedTracker = SpaceViewedTracker(defaults: defaults)
         self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
@@ -492,6 +531,7 @@ public final class DeskStore {
     public var visiblePermissions: [PermissionPrompt] {
         let privateKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
         return snapshot.permissions.filter { perm in
+            if answeredPrompts.contains(perm) { return false }
             let isLocal = perm.local || privateKeys.contains(perm.spaceKey)
             if isLocal && !canAccessLocalSpaces {
                 return false
@@ -518,7 +558,7 @@ public final class DeskStore {
     /// Unified cross-Space blocker summary for pinned banners across iOS and macOS.
     public var crossSpaceBlockers: CrossSpaceBlockerSummary {
         CrossSpaceBlockerEvaluator.summarize(
-            snapshot: snapshot,
+            snapshot: answeredPrompts.hiding(from: snapshot),
             currentSpaceKey: currentSpace?.spaceKey,
             canAccessLocalSpaces: canAccessLocalSpaces
         )
@@ -527,7 +567,7 @@ public final class DeskStore {
     /// Visible active permission prompts ordered by oldest waiting first (fail-closed on `local: true`).
     public var activeBlockedPrompts: [PermissionPrompt] {
         CrossSpaceBlockerEvaluator.activeBlockedPrompts(
-            snapshot: snapshot,
+            snapshot: answeredPrompts.hiding(from: snapshot),
             canAccessLocalSpaces: canAccessLocalSpaces
         )
     }
@@ -535,7 +575,7 @@ public final class DeskStore {
     /// Visible active permission prompts belonging to Spaces other than the currently selected Space.
     public var otherSpaceBlockedPermissions: [PermissionPrompt] {
         CrossSpaceBlockerEvaluator.otherSpaceBlockedPermissions(
-            snapshot: snapshot,
+            snapshot: answeredPrompts.hiding(from: snapshot),
             currentSpaceKey: currentSpace?.spaceKey,
             canAccessLocalSpaces: canAccessLocalSpaces
         )
@@ -795,6 +835,7 @@ public final class DeskStore {
         )
 
         isPaired = true
+        pairingGeneration &+= 1
         serverURLString = validatedServer.absoluteString
         pairedDevice = resp.device
         localLockMode = .off
@@ -850,6 +891,7 @@ public final class DeskStore {
         )
 
         isPaired = true
+        pairingGeneration &+= 1
         serverURLString = validatedServer.absoluteString
         pairedDevice = localDevice
         localLockMode = .off
@@ -868,6 +910,7 @@ public final class DeskStore {
     }
 
     public func unpair() async {
+        pairingGeneration &+= 1
         voice.hangUp()
         await snapshotStream.stop()
         await terminalStream.disconnect()
@@ -877,6 +920,11 @@ public final class DeskStore {
         localUnlockExpiryTask?.cancel()
         lazyFeedFallbackTask?.cancel()
         lazyFeedFallbackTask = nil
+        feedPrefetchTask?.cancel()
+        feedPrefetchTask = nil
+        prefetchedFeedKeys.removeAll()
+        unopenedPrefetchedFeedKeys.removeAll()
+        spaceLifetimeGenerations.removeAll()
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
@@ -886,6 +934,8 @@ public final class DeskStore {
         discardPendingHiddenSnapshot()
         try? await auth.unpair()
         isPaired = false
+        pairingGeneration &+= 1
+        localAccessEpoch &+= 1
         isConnected = false
         isSnapshotStreamConnected = false
         hasAppliedInitialSnapshot = false
@@ -903,6 +953,7 @@ public final class DeskStore {
         hasBiometricHardwareKey = false
         protocolVersionWarning = nil
         pairedDevice = nil
+        clearAnsweredPrompts()
         protocolSnapshot = .empty
         snapshot = .empty
         spaceKeys = []
@@ -916,9 +967,10 @@ public final class DeskStore {
             slice.reset(showTurnReceipts: showTurnReceipts)
         }
         feedSlicesBySpace.removeAll()
+        privateContentRevision &+= 1
         staleSliceKeys.removeAll()
         backgroundMergeMemo.removeAll()
-        MarkdownBlockCache.shared.removeAll()
+        dropPrivateContentCopies()
         wakeAllStartupSnapshotWaiters()
         selectedSpaceKey = nil
         selectedPaneId = nil
@@ -1004,10 +1056,11 @@ public final class DeskStore {
         guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
         guard snapshotApplySequence == sequenceBeforeStart else { return }
 
+        let basis = snapshotRequestBasis
         do {
             let initial = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
             guard isPaired, await auth.currentPairingGeneration() == syncGen else { return }
-            if snapshotApplySequence == sequenceBeforeStart {
+            if snapshotRequestBasis == basis {
                 applySnapshot(initial, fromREST: true)
                 isConnected = true
             }
@@ -1058,18 +1111,53 @@ public final class DeskStore {
         }
     }
 
+    /// What a snapshot request was made under. Its answer is out of date once any of this has changed: it may
+    /// show private content that was locked away since, or be older than what the socket has brought.
+    private struct SnapshotRequestBasis: Equatable {
+        let pairingGeneration: UInt64
+        let localAccessEpoch: UInt64
+        let securityPolicyEpoch: UInt64
+        let snapshotApplySequence: UInt64
+    }
+
+    private var snapshotRequestBasis: SnapshotRequestBasis {
+        SnapshotRequestBasis(
+            pairingGeneration: pairingGeneration,
+            localAccessEpoch: localAccessEpoch,
+            securityPolicyEpoch: securityPolicyEpoch,
+            snapshotApplySequence: snapshotApplySequence
+        )
+    }
+
     public func refreshNow() async {
         guard isPaired else { return }
+        // Held back since before this request, so older than its answer: applied on the way, it would make
+        // the answer look overtaken.
+        flushPendingHiddenSnapshot()
+        let basis = snapshotRequestBasis
         let refreshGen = await auth.currentPairingGeneration()
         do {
             let fresh = try await api.snapshot(activeSpaceKey: selectedSpaceKey)
-            guard isPaired, await auth.currentPairingGeneration() == refreshGen else { return }
+            // The basis is compared last: nothing can change between that and the apply.
+            guard isPaired, await auth.currentPairingGeneration() == refreshGen, snapshotRequestBasis == basis else { return }
             applySnapshot(fresh, fromREST: true)
             connectionError = nil
             isConnected = true
+            if !isSnapshotStreamConnected {
+                // The server just answered, so live updates need not wait for their next retry either.
+                await snapshotStream.retryNow()
+            }
         } catch {
+            guard basis.pairingGeneration == pairingGeneration else { return }
             connectionError = error.localizedDescription
         }
+    }
+
+    /// Call when the app comes to the foreground, the Mac wakes or the network returns, so that live
+    /// updates resume now rather than after the current retry wait.
+    public func wakeLiveSync() async {
+        guard isPaired else { return }
+        await snapshotStream.wake()
     }
 
     /// Issues an HTTP `GET /api/snapshot` refresh ONLY when `/api/ws` is not currently connected.
@@ -1180,7 +1268,10 @@ public final class DeskStore {
             localLockMode = updatedMode
             localUnlockGeneration &+= 1
 
-            let tighteningFromOff = replacedMode == .off && updatedMode != .off && !isLocalLoopbackSession
+            // A snapshot can bring the new mode before this reply does. It locks by itself, but whatever came
+            // in since then is redacted here too, unless private Spaces were unlocked under the new mode.
+            let wasOff = replacedMode == .off || (previousMode == .off && !wasUnlocked)
+            let tighteningFromOff = wasOff && updatedMode != .off && !isLocalLoopbackSession
             let tightenedToBackgroundAfterBackground =
                 updatedMode == .background && (isSceneBackgrounded || backgroundedSinceLocalUnlock) && wasUnlocked && !isLocalLoopbackSession
 
@@ -1374,11 +1465,13 @@ public final class DeskStore {
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
         telemetrySnapshot = snapshot.telemetry
         syncFeedSlices(from: snapshot, eager: true)
+        privateContentRevision &+= 1
     }
 
     private func scrubPrivateLocalStateInMemory(preRedactionSpaces: [Space]) {
         let privateSpaceKeys = Set(preRedactionSpaces.filter(\.isPrivateLocal).map(\.spaceKey))
         scrubLocalOptimisticSends()
+        clearAnsweredPrompts()
         composerDrafts.clearDrafts(for: privateSpaceKeys)
         viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
         viewedRevision &+= 1
@@ -1391,8 +1484,85 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
         }
-        MarkdownBlockCache.shared.removeAll()
+        dropPrivateContentCopies()
         DeskArtifactExporter.cleanupAll()
+    }
+
+    /// Called by every `HiddenContentCache` that reads from this store. Held weakly.
+    func registerPrivateContentHolder(_ holder: any PrivateContentHolder) {
+        privateContentHolders = privateContentHolders.filter { $0.value.holder != nil }
+        privateContentHolders[ObjectIdentifier(holder)] = WeakPrivateContentHolder(holder: holder)
+    }
+
+    /// Empties the copies of private content that views keep outside this store, at once rather than when
+    /// their bodies next run.
+    private func dropPrivateContentCopies() {
+        for entry in privateContentHolders.values {
+            entry.holder?.dropPrivateContent()
+        }
+        FeedFinishedTextStore.shared.removeAll()
+    }
+
+    /// Whether `incoming` says that the server took away private access this app still has: the lock policy
+    /// was tightened elsewhere, or a Space whose content is here now comes with placeholders.
+    private func isServerTightening(_ incoming: DeskSnapshot) -> Bool {
+        // The server never hides anything from the Mac it runs on, and before the first snapshot there is
+        // nothing to hide.
+        guard hasAppliedInitialSnapshot, !isLocalLoopbackSession else { return false }
+        let nextMode = incoming.resolvedSecurity.localLockMode
+        if localLockMode == .off, nextMode != .off { return true }
+        if localLockMode != .background, nextMode == .background, isLocalUnlocked,
+           isSceneBackgrounded || backgroundedSinceLocalUnlock
+        {
+            return true
+        }
+        let shown = Dictionary(untrackedSnapshot.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        return incoming.spaces.contains { next in
+            next.isPrivateLocal && shown[next.spaceKey]?.isHidden(by: next) == true
+        }
+    }
+
+    /// The lock for a tightening that arrives with `incoming`. Runs before anything of `incoming` is
+    /// applied and returns what may be applied: the server can have put the snapshot together just before it
+    /// began to hide private content, so it is redacted here whatever it holds.
+    private func lockForServerTightening(_ incoming: DeskSnapshot) -> DeskSnapshot {
+        let wasUnlocked = isLocalUnlocked
+        localUnlockExpiryTask?.cancel()
+        localUnlockExpiryTask = nil
+        isLocalUnlocked = false
+        localUnlockExpiresAt = nil
+        backgroundedSinceLocalUnlock = false
+        localUnlockGeneration &+= 1
+        securityPolicyEpoch &+= 1
+        // As for a lock made here: the stream starts over below, and what is left of this one is dropped.
+        snapshotStreamGeneration &+= 1
+        // A Space that only now turned private is private in `incoming` alone.
+        redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces + incoming.spaces)
+        let shouldDisconnectTerminal = (snapshot.spaces + incoming.spaces).contains {
+            $0.spaceKey == effectiveSelectedSpaceKey && $0.isPrivateLocal
+        }
+        let pairing = pairingGeneration
+        let lockGen = localUnlockGeneration
+        let streamGen = snapshotStreamGeneration
+        Task { [weak self] in
+            guard let self, self.pairingGeneration == pairing else { return }
+            if self.localUnlockGeneration == lockGen {
+                await self.auth.clearLocalUnlockSession()
+            }
+            if shouldDisconnectTerminal, self.pairingGeneration == pairing, self.localUnlockGeneration == lockGen {
+                await self.terminalStream.disconnect()
+            }
+            if wasUnlocked, self.pairingGeneration == pairing, self.localUnlockGeneration == lockGen {
+                _ = try? await self.api.localLock()
+            }
+            guard self.isPaired,
+                  self.pairingGeneration == pairing,
+                  self.localUnlockGeneration == lockGen,
+                  self.snapshotStreamGeneration == streamGen
+            else { return }
+            await self.reconnectSnapshotStream()
+        }
+        return Self.redactedSnapshotForLockedState(incoming)
     }
 
     public func lockLocalSpaces(notifyServer: Bool = true, showFeedback: Bool = true) async {
@@ -1444,7 +1614,7 @@ public final class DeskStore {
                 isAthena: space.isAthena,
                 focused: space.focused,
                 status: space.status,
-                summary: "Private local Space (locked)",
+                summary: LockedAwayContent.clientSummary,
                 checklist: [],
                 checklistSource: space.checklistSource,
                 ctxPct: space.ctxPct,
@@ -1460,7 +1630,7 @@ public final class DeskStore {
                         paneId: p.paneId,
                         workspaceId: p.workspaceId,
                         tabId: p.tabId,
-                        title: "[Locked local pane]",
+                        title: LockedAwayContent.clientPaneTitle,
                         agent: p.agent,
                         status: p.status,
                         role: p.role,
@@ -1715,6 +1885,9 @@ public final class DeskStore {
         lastHiddenApplyAt = nil
         if next == .visible {
             flushPendingHiddenSnapshot()
+            if isPaired, !isSnapshotStreamConnected {
+                Task { await snapshotStream.retryNow() }
+            }
         }
     }
 
@@ -1744,6 +1917,7 @@ public final class DeskStore {
             selectedPaneId = space.primaryPaneId
         }
         defaults.set(space.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
+        showPrefetchedFeed(spaceKey: space.spaceKey)
         hydratedFeedLRU.touch(space.spaceKey)
         _ = feedSlice(for: space.spaceKey)
 
@@ -1782,6 +1956,11 @@ public final class DeskStore {
                 }
             }
         }
+
+        // Start the wait over, so nothing is loaded ahead while the user hops from Space to Space.
+        feedPrefetchTask?.cancel()
+        feedPrefetchTask = nil
+        scheduleFeedPrefetch()
     }
 
     private func isWireSpaceFeedTruncated(_ spaceKey: String) -> Bool {
@@ -1808,6 +1987,7 @@ public final class DeskStore {
         defer {
             inFlightFeedHydrations.remove(spaceKey)
         }
+        let lifetime = spaceLifetimeGenerations[spaceKey]
         let pairingGen = await auth.currentPairingGeneration()
         let unlockGen = localUnlockGeneration
         do {
@@ -1815,6 +1995,7 @@ public final class DeskStore {
             guard isPaired,
                   await auth.currentPairingGeneration() == pairingGen,
                   unlockGen == localUnlockGeneration,
+                  lifetime == spaceLifetimeGenerations[spaceKey],
                   res.ok,
                   res.locked != true,
                   let liveSpace = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey })
@@ -1852,6 +2033,118 @@ public final class DeskStore {
         } catch {
             // Non-fatal: WS select_space delta or next refresh will still hydrate the feed.
         }
+    }
+
+    /// Call before `next` replaces `protocolSnapshot`. Forgets what was loaded for a key whose Space ends here.
+    private func endSpaceLifetimes(before next: DeskSnapshot) {
+        let nextByKey = Dictionary(next.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        for old in protocolSnapshot.spaces {
+            let new = nextByKey[old.spaceKey]
+            let isSameSpace = new != nil && new?.workspaceId == old.workspaceId
+            guard !isSameSpace || (new?.isPrivateLocal == true && !old.isPrivateLocal) else { continue }
+            spaceLifetimeGenerations[old.spaceKey, default: 0] &+= 1
+            unopenedPrefetchedFeedKeys.remove(old.spaceKey)
+            if !isSameSpace {
+                prefetchedFeedKeys.remove(old.spaceKey)
+                hydratedFeedLRU.remove(old.spaceKey)
+                backgroundMergeMemo.removeValue(forKey: old.spaceKey)
+            }
+        }
+    }
+
+    // MARK: Feed prefetch
+
+    /// The Space to load ahead next: one that waits for the user first, then the most recently active.
+    /// Private Spaces are never loaded ahead, not even while they are unlocked.
+    private var nextFeedPrefetchKey: String? {
+        guard isPaired, isSnapshotStreamConnected, appPresentation == .visible, !isLowPowerMode,
+              hydratedFeedLRU.hasRoom,
+              unopenedPrefetchedFeedKeys.count(where: { hydratedFeedLRU.entry(for: $0) != nil })
+                  < Self.maxUnopenedPrefetchedFeeds
+        else { return nil }
+        func waitsForUser(_ space: Space) -> Bool { space.isBlocked || space.openDecisionCount > 0 }
+        return protocolSnapshot.spaces
+            .filter {
+                $0.isFeedTruncated
+                    && $0.spaceKey != effectiveSelectedSpaceKey
+                    && !prefetchedFeedKeys.contains($0.spaceKey)
+                    && hydratedFeedLRU.entry(for: $0.spaceKey) == nil
+                    && !$0.isPrivateLocal
+            }
+            .max {
+                waitsForUser($0) == waitsForUser($1) ? $0.updatedAt < $1.updatedAt : waitsForUser($1)
+            }?
+            .spaceKey
+    }
+
+    /// Under `lazy-feeds-v1` a Space that was never opened has only its last three messages here. Loads
+    /// a few likely ones when nothing else is going on, one at a time, so that opening them is instant.
+    private func scheduleFeedPrefetch() {
+        guard feedPrefetchTask == nil, nextFeedPrefetchKey != nil else { return }
+        feedPrefetchTask = Task { [weak self, feedPrefetchDelay] in
+            try? await Task.sleep(for: .seconds(feedPrefetchDelay))
+            while !Task.isCancelled, let self, let spaceKey = self.nextFeedPrefetchKey {
+                // After a failure (on a metered network each one fails) the task stays set, so nothing
+                // is tried again before the next Space switch.
+                guard await self.prefetchFeed(spaceKey: spaceKey) else { return }
+            }
+            guard !Task.isCancelled else { return }
+            self?.feedPrefetchTask = nil
+        }
+    }
+
+    /// Returns whether the server answered.
+    private func prefetchFeed(spaceKey: String) async -> Bool {
+        let lifetime = spaceLifetimeGenerations[spaceKey]
+        let revision = privateContentRevision
+        let storePairing = pairingGeneration
+        let pairingGen = await auth.currentPairingGeneration()
+        // Nobody asked for this Space, so the request must not open a private one: should it turn private on
+        // the way, the server refuses it.
+        guard let res = try? await api.fetchSpaceFeed(spaceKey: spaceKey, isPrefetch: true, allowLocalUnlockHeader: false),
+              await auth.currentPairingGeneration() == pairingGen, storePairing == pairingGeneration, isPaired,
+              !Task.isCancelled
+        else { return false }
+        let live = protocolSnapshot.spaces.first { $0.spaceKey == spaceKey }
+        guard lifetime == spaceLifetimeGenerations[spaceKey], revision == privateContentRevision else {
+            // The answer is about a Space that is gone. One that took over its key may be loaded ahead itself.
+            if live?.isPrivateLocal == true { prefetchedFeedKeys.insert(spaceKey) }
+            return true
+        }
+        prefetchedFeedKeys.insert(spaceKey)
+        guard res.ok, res.locked != true, res.spaceKey == spaceKey,
+              let space = live, space.isFeedTruncated, !space.isPrivateLocal,
+              !res.feed.contains(where: \.local)
+        else { return true }
+        // Only into the cache: replacing `snapshot` here would re-render views for a Space nobody looks
+        // at, and `protocolSnapshot` must stay exactly what the server sent.
+        hydratedFeedLRU.storePrefetched(
+            spaceKey: spaceKey,
+            feed: res.feed,
+            totalCount: res.totalCount,
+            updatedAt: res.updatedAt ?? space.updatedAt
+        )
+        unopenedPrefetchedFeedKeys.insert(spaceKey)
+        return true
+    }
+
+    /// Puts a prefetched feed on screen if no snapshot has been applied since it arrived.
+    private func showPrefetchedFeed(spaceKey: String) {
+        guard unopenedPrefetchedFeedKeys.remove(spaceKey) != nil,
+              let wire = protocolSnapshot.spaces.first(where: { $0.spaceKey == spaceKey }),
+              wire.isFeedTruncated,
+              !wire.isPrivateLocal,
+              let feed = hydratedFeedLRU.mergeBackgroundPreview(
+                  spaceKey: spaceKey,
+                  previewTail: wire.feed,
+                  totalCount: wire.feedTotalCount,
+                  updatedAt: wire.updatedAt,
+                  isPrivateLocal: false
+              ),
+              snapshot.spaces.first(where: { $0.spaceKey == spaceKey })?.feed != feed
+        else { return }
+        snapshot = snapshot.replacingFeed(forSpaceKey: spaceKey, feed: feed, totalCount: wire.feedTotalCount, truncated: true)
+        syncFeedSlices(from: snapshot, changedSpaceKeys: [spaceKey])
     }
 
     /// Selects a Space by its `spaceKey` (used by notification tap routing and cross-Space banners).
@@ -1961,13 +2254,30 @@ public final class DeskStore {
         composerDrafts.setDraft(text, for: spaceKey)
     }
 
-    @discardableResult
-    public func takeComposerDraftForSend(spaceKey: String?) -> String? {
-        composerDrafts.takeDraftForSend(spaceKey: spaceKey)
+    /// Removes and returns the draft of `spaceKey` for a send, or nil if it has no text.
+    public func takeComposerDraftForSend(spaceKey: String) -> TakenComposerDraft? {
+        guard let text = composerDrafts.takeDraftForSend(spaceKey: spaceKey) else { return nil }
+        return TakenComposerDraft(
+            text: text,
+            spaceKey: spaceKey,
+            isPrivate: liveSpace(forKey: spaceKey)?.isPrivateLocal ?? true,
+            pairingGeneration: pairingGeneration,
+            privateContentRevision: privateContentRevision,
+            spaceLifetimeGeneration: spaceLifetimeGenerations[spaceKey, default: 0]
+        )
     }
 
-    public func restoreFailedComposerDraft(_ rawText: String, for spaceKey: String?) {
-        composerDrafts.restoreFailedDraft(rawText, for: spaceKey)
+    /// Puts the text of a failed send, queue or steer back into its composer. The text is dropped when Desk
+    /// was unpaired since, the Space is gone or replaced, or it is private and private Spaces were locked since.
+    public func restoreFailedComposerDraft(_ draft: TakenComposerDraft) {
+        guard isPaired, draft.pairingGeneration == pairingGeneration,
+              draft.spaceLifetimeGeneration == spaceLifetimeGenerations[draft.spaceKey, default: 0],
+              let space = liveSpace(forKey: draft.spaceKey),
+              !space.isPrivateLocal || canAccessLocalSpaces
+        else { return }
+        let wasLockedSince = draft.privateContentRevision != privateContentRevision
+        guard !wasLockedSince || (!draft.isPrivate && !space.isPrivateLocal) else { return }
+        composerDrafts.restoreFailedDraft(draft.text, for: draft.spaceKey)
     }
 
     // MARK: - Actions (Feed, Decisions, Permissions, Space Lifecycle, Rollover)
@@ -2144,6 +2454,7 @@ public final class DeskStore {
             showToast("Unlock private local Spaces first.", isError: true)
             return false
         }
+        guard let attempt = beginAnswer(to: prompt, hidesNow: true) else { return false }
         let unlockGen = localUnlockGeneration
         isBusyAction = true
         defer { isBusyAction = false }
@@ -2153,7 +2464,8 @@ public final class DeskStore {
                 paneId: prompt.paneId,
                 option: option
             )
-            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            let stillAuthorizedForLocal = attempt.pairingGeneration == pairingGeneration
+                && (!isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces))
             if res.delivered && res.stillBlocked != true {
                 if stillAuthorizedForLocal {
                     showToast("Selected \(option.key) (\(option.label)) in \(prompt.spaceLabel)")
@@ -2161,6 +2473,7 @@ public final class DeskStore {
                 await refreshIfWebSocketDisconnected()
                 return true
             }
+            showAnsweredPrompt(attempt)
             if stillAuthorizedForLocal {
                 let fallback = res.stillBlocked == true
                     ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
@@ -2173,7 +2486,10 @@ public final class DeskStore {
             }
             return false
         } catch {
-            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+            showAnsweredPrompt(attempt)
+            if attempt.pairingGeneration == pairingGeneration,
+               !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            {
                 showToast(error.localizedDescription, isError: true)
             }
             return false
@@ -2217,6 +2533,9 @@ public final class DeskStore {
             showToast("Unlock private local Spaces first.", isError: true)
             return false
         }
+        // A typed reply keeps its card until it is sent, so a failure cannot lose the text.
+        let isTypedReply = !["allow_once", "allow_always", "deny"].contains(responseText ?? "") && keys == nil
+        guard let attempt = beginAnswer(to: prompt, hidesNow: !isTypedReply) else { return false }
         let unlockGen = localUnlockGeneration
         isBusyAction = true
         defer { isBusyAction = false }
@@ -2227,8 +2546,12 @@ public final class DeskStore {
                 responseText: responseText,
                 keys: keys
             )
-            let stillAuthorizedForLocal = !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            let stillAuthorizedForLocal = attempt.pairingGeneration == pairingGeneration
+                && (!isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces))
             if res.delivered && res.stillBlocked != true {
+                // A tap has hidden the card already, and its deadline stays: a prompt that is still reported
+                // by then was not answered.
+                if isTypedReply { hideAnsweredPrompt(attempt) }
                 if stillAuthorizedForLocal {
                     let message: String
                     switch responseText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -2246,6 +2569,7 @@ public final class DeskStore {
                 await refreshIfWebSocketDisconnected()
                 return true
             }
+            showAnsweredPrompt(attempt)
             if stillAuthorizedForLocal {
                 let fallback = res.stillBlocked == true
                     ? "\(prompt.spaceLabel) is still waiting for confirmation. Open Terminal to check."
@@ -2258,7 +2582,10 @@ public final class DeskStore {
             }
             return false
         } catch {
-            if !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces) {
+            showAnsweredPrompt(attempt)
+            if attempt.pairingGeneration == pairingGeneration,
+               !isLocalTarget || (unlockGen == localUnlockGeneration && canAccessLocalSpaces)
+            {
                 showToast(error.localizedDescription, isError: true)
             }
             return false
@@ -2587,8 +2914,10 @@ public final class DeskStore {
         switch event {
         case .localUnlockExpired, .deviceRevoked:
             // These revoke private local access: a snapshot held back while hidden was taken in under
-            // the old access, so drop it instead of applying it ahead of the lock.
+            // the old access, so drop it instead of applying it ahead of the lock. The lock itself runs in a
+            // task; a snapshot request answered before that is out of date already.
             discardPendingHiddenSnapshot()
+            localAccessEpoch &+= 1
         case .connected, .disconnected:
             // A snapshot held back while hidden must land before any later event (A-03 ordering).
             flushPendingHiddenSnapshot()
@@ -2685,17 +3014,16 @@ public final class DeskStore {
         pendingHiddenSnapshot = nil
     }
 
-    private func applySnapshot(_ wireSnap: DeskSnapshot, fromREST: Bool = false) {
+    private func applySnapshot(_ incoming: DeskSnapshot, fromREST: Bool = false) {
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.snapshotApply)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.snapshotApply, signpostState) }
-        if fromREST {
-            // A REST snapshot is newer than anything the socket handed in while hidden.
+        if fromREST, let pending = pendingHiddenSnapshot, pending.snapshot.generatedAt <= incoming.generatedAt {
             discardPendingHiddenSnapshot()
         }
         isApplyingSnapshot = true
         defer { isApplyingSnapshot = false }
         let nextProtocolWarning: String?
-        switch DeskProtocolCompatibility.evaluate(wireSnap.schemaVersion) {
+        switch DeskProtocolCompatibility.evaluate(incoming.schemaVersion) {
         case .compatible:
             nextProtocolWarning = nil
         case .newerMinor(let version):
@@ -2712,10 +3040,15 @@ public final class DeskStore {
         }
 
         snapshotApplySequence &+= 1
+        // Before the new lock mode is stored: afterwards the tightening could no longer be told.
+        let didLock = isServerTightening(incoming)
+        let wireSnap = didLock ? lockForServerTightening(incoming) : incoming
         let nextLockMode = wireSnap.resolvedSecurity.localLockMode
         if localLockMode != nextLockMode {
             localLockMode = nextLockMode
         }
+
+        endSpaceLifetimes(before: wireSnap)
 
         // Preserve exact server wire snapshot so lazy hydration checks never confuse client LRU
         // restoration with server-authoritative full hydration.
@@ -2736,7 +3069,7 @@ public final class DeskStore {
         var displaySpaces: [Space] = []
         displaySpaces.reserveCapacity(wireSnap.spaces.count)
         for wireSpace in wireSnap.spaces {
-            if wireSpace.isPrivateLocal && !canAccessLocalSpaces {
+            if wireSpace.isPrivateLocal && (didLock || !canAccessLocalSpaces) {
                 hydratedFeedLRU.remove(wireSpace.spaceKey)
                 backgroundMergeMemo.removeValue(forKey: wireSpace.spaceKey)
                 displaySpaces.append(wireSpace)
@@ -2878,6 +3211,7 @@ public final class DeskStore {
             }
         }
         reconcileOptimisticSends(against: snap, now: nowProvider())
+        reconcileAnsweredPrompts(against: snap)
         voice.enforceLocalPrivacyGuard(snapshot: snap)
 
         // Complete deferred selection of a newly created Space once it lands via WebSocket.
@@ -2916,16 +3250,17 @@ public final class DeskStore {
         }
 
         if wasInitial || !changedSpaceKeys.isEmpty || spacesOrderOrCountChanged {
-            syncFeedSlices(from: snap, changedSpaceKeys: wasInitial ? nil : changedSpaceKeys)
+            syncFeedSlices(from: snap, changedSpaceKeys: wasInitial ? nil : changedSpaceKeys, eager: didLock)
         }
         // Chrome facts once per apply. A heartbeat that replaced nothing still refreshes selection-
         // dependent facts (cheap: no Space is recomputed, fleet facts are memo-gated).
         refreshChrome(
-            changedSpaceKeys: shouldReplaceSnapshot ? (wasInitial || spacesOrderOrCountChanged ? nil : changedSpaceKeys) : [],
+            changedSpaceKeys: wasInitial || didLock || spacesOrderOrCountChanged ? nil : changedSpaceKeys,
             privateSpaceKeys: snapPrivateKeys
         )
         wakeAllStartupSnapshotWaiters()
         detectAndDispatchLocalAlerts(snap)
+        scheduleFeedPrefetch()
     }
 
     /// Updates feed slices for changed Spaces. Only the viewed Space's slice is regrouped now; other
@@ -2992,7 +3327,7 @@ public final class DeskStore {
 
     private func chromeInputs(privateSpaceKeys: Set<String>?) -> DeskChromeState.Inputs {
         DeskChromeState.Inputs(
-            snapshot: untrackedSnapshot,
+            snapshot: answeredPrompts.hiding(from: untrackedSnapshot),
             canAccessLocalSpaces: canAccessLocalSpaces,
             selectedSpaceKey: selectedSpaceKey,
             viewedTracker: viewedTracker,
@@ -3057,6 +3392,76 @@ public final class DeskStore {
         for blocked in batch.newBlockers {
             notifier?.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
         }
+    }
+
+    // MARK: - Answered Prompt Cards
+
+    /// Call as an answer is about to be sent. With `hidesNow` (a tap) the card goes away everywhere at once.
+    /// Returns nil for a tap that must be ignored.
+    private func beginAnswer(to prompt: PermissionPrompt, hidesNow: Bool) -> AnswerAttempt? {
+        let key = prompt.promptKey
+        if hidesNow {
+            let now = ContinuousClock.now
+            if let last = lastAnswerTap, last.key != key, now - last.at < AnsweredPrompts.doubleTapInterval {
+                return nil
+            }
+            lastAnswerTap = (key, now)
+        }
+        answerAttemptCount &+= 1
+        let attempt = AnswerAttempt(
+            key: key,
+            number: answerAttemptCount,
+            pairingGeneration: pairingGeneration,
+            localAccessEpoch: localAccessEpoch
+        )
+        if hidesNow { hideAnsweredPrompt(attempt) }
+        return attempt
+    }
+
+    /// Hides the prompt of `attempt` for `answeredPromptHideInterval`, unless Desk was unpaired or private
+    /// Spaces were locked since the attempt began.
+    private func hideAnsweredPrompt(_ attempt: AnswerAttempt) {
+        guard attempt.pairingGeneration == pairingGeneration, attempt.localAccessEpoch == localAccessEpoch,
+              snapshot.permissions.contains(where: { $0.promptKey == attempt.key })
+        else { return }
+        answeredPromptExpiryTasks[attempt.key]?.cancel()
+        let interval = answeredPromptHideInterval
+        answeredPromptExpiryTasks[attempt.key] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(interval))
+            guard !Task.isCancelled else { return }
+            self?.showAnsweredPrompt(attempt)
+        }
+        if answeredPrompts.hide(attempt) {
+            refreshChrome(changedSpaceKeys: [])
+        }
+    }
+
+    /// Brings the card back, if it is still `attempt` that hides it.
+    private func showAnsweredPrompt(_ attempt: AnswerAttempt) {
+        guard answeredPrompts.isHidden(by: attempt) else { return }
+        forgetAnsweredPrompt(attempt.key)
+        refreshChrome(changedSpaceKeys: [])
+    }
+
+    private func forgetAnsweredPrompt(_ key: PromptKey) {
+        answeredPromptExpiryTasks.removeValue(forKey: key)?.cancel()
+        answeredPrompts.remove(key)
+    }
+
+    /// Forgets answered prompts the server no longer reports.
+    private func reconcileAnsweredPrompts(against snap: DeskSnapshot) {
+        guard !answeredPrompts.isEmpty else { return }
+        for key in answeredPrompts.gone(from: snap.permissions) {
+            forgetAnsweredPrompt(key)
+        }
+    }
+
+    /// For a lock and for unpairing: hidden prompts hold private text. The caller refreshes `chrome`.
+    private func clearAnsweredPrompts() {
+        for task in answeredPromptExpiryTasks.values { task.cancel() }
+        answeredPromptExpiryTasks.removeAll()
+        answeredPrompts = AnsweredPrompts()
+        lastAnswerTap = nil
     }
 
     // MARK: - Optimistic Feed Send Tracking
@@ -3363,11 +3768,7 @@ public final class DeskStore {
     }
 
     /// Matches a queue item's `spaceId` or `spaceLabel` against active Spaces.
-    public func resolveReviewQueueSpace(for item: ReviewQueueItem) -> Space? {
-        Self.resolveReviewQueueSpace(for: item, in: snapshot.spaces)
-    }
-
-    private static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
+    nonisolated static func resolveReviewQueueSpace(for item: ReviewQueueItem, in spaces: [Space]) -> Space? {
         if let rawId = item.spaceId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawId.isEmpty {
             if let match = spaces.first(where: {
                 $0.spaceKey == rawId || $0.workspaceId == rawId || $0.label.caseInsensitiveCompare(rawId) == .orderedSame

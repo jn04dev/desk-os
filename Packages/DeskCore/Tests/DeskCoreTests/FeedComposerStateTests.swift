@@ -429,7 +429,7 @@ struct FeedComposerStateTests {
 
         // 3. Send 5 KB pasted draft to ATHENA while Live Voice is active on ATHENA
         let takenAthena = try #require(store.takeComposerDraftForSend(spaceKey: athenaSpace.spaceKey))
-        let sentAthena = await store.sendPrompt(text: takenAthena)
+        let sentAthena = await store.sendPrompt(text: takenAthena.text)
         #expect(sentAthena)
         #expect(store.voice.isOpen)
         #expect(!store.voice.isMuted)
@@ -442,7 +442,7 @@ struct FeedComposerStateTests {
         store.selectSpace(webappBusySpace)
         #expect(store.voice.shouldShowMoveVoiceBanner(viewedSpace: store.currentSpace))
         let takenWebApp = try #require(store.takeComposerDraftForSend(spaceKey: webappBusySpace.spaceKey))
-        let queuedWebApp = await store.queueOrSteerPrompt(text: takenWebApp, mode: .queue)
+        let queuedWebApp = await store.queueOrSteerPrompt(text: takenWebApp.text, mode: .queue)
         #expect(queuedWebApp)
         #expect(store.voice.isOpen)
         #expect(store.voice.targetSpaceKey == athenaSpace.spaceKey)
@@ -468,7 +468,7 @@ struct FeedComposerStateTests {
         )
         #expect(localAction == .send)
         let takenPrivate = try #require(store.takeComposerDraftForSend(spaceKey: privateLocalSpace.spaceKey))
-        let sentPrivate = await store.sendPrompt(text: takenPrivate)
+        let sentPrivate = await store.sendPrompt(text: takenPrivate.text)
         #expect(sentPrivate)
         #expect(store.voice.isOpen)
         #expect(store.voice.targetSpaceKey == athenaSpace.spaceKey)

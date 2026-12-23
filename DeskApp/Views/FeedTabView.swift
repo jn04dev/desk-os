@@ -5,7 +5,21 @@ import UIKit
 @MainActor
 private final class FeedTabRuntimeCache {
     var isActive: Bool = false
+    /// Written by `FeedComposerSection`, so a tap on the conversation can tell without observing focus.
+    var isComposerFocused: Bool = false
     var openURLAction: OpenURLAction?
+    var rowActions: FeedRowActions?
+    let hiddenState = HiddenContentCache<FeedRenderState>()
+}
+
+@MainActor
+private func dismissKeyboard() {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder),
+        to: nil,
+        from: nil,
+        for: nil
+    )
 }
 
 /// Applies `FeedScrollController.readingRestore` (a scrolled-up reader's place after a width
@@ -94,15 +108,13 @@ private struct FeedJumpToLatestPill: View {
 }
 
 struct FeedTabView: View {
-    @Bindable var store: DeskStore
+    let store: DeskStore
     let isActive: Bool
     let onOpenArtifact: (ArtifactPreview) -> Void
     let onOpenDecisions: () -> Void
 
-    @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isSending: Bool = false
     @State private var scrollController = FeedScrollController()
     @State private var runtimeCache = FeedTabRuntimeCache()
     @State private var lastObservedSpaceKey: String?
@@ -110,8 +122,6 @@ struct FeedTabView: View {
     @State private var sendToSpacePayload: SendToSpacePayload?
     @State private var editQueuedPayload: EditQueuedPromptPayload?
     @State private var shareMarkdownItem: FeedMarkdownShareItem?
-    @State private var voiceEligibilityWarning: VoiceEligibility?
-    @FocusState private var composerFocused: Bool
 
     private static let bottomAnchorID = "feed-bottom-anchor"
     private static let liveStatusCardID = "feed-live-status-card"
@@ -138,54 +148,36 @@ struct FeedTabView: View {
         return action
     }
 
-    private var slice: SpaceFeedSlice? { store.currentFeedSlice }
-    private var activeSpaceKey: String { slice?.spaceKey ?? FeedDraftStore.fallbackSpaceKey }
-    private var currentDraftBinding: Binding<String> {
-        let key = slice?.spaceKey
-        return Binding(
-            get: { store.composerDraft(for: key) },
-            set: { store.setComposerDraft($0, for: key) }
+    private func resolvedRowActions() -> FeedRowActions {
+        if let existing = runtimeCache.rowActions {
+            existing.openArtifact = onOpenArtifact
+            existing.openDecisions = onOpenDecisions
+            return existing
+        }
+        let created = FeedRowActions(
+            store: store,
+            openArtifact: onOpenArtifact,
+            openDecisions: onOpenDecisions,
+            // Only the bindings: capturing the view would keep `runtimeCache` and its Feed copy alive for good.
+            presentSendToSpace: { [payload = $sendToSpacePayload] in payload.wrappedValue = $0 },
+            presentShare: { [item = $shareMarkdownItem] in item.wrappedValue = $0 }
         )
-    }
-    private var currentDraftText: String {
-        store.composerDraft(for: slice?.spaceKey)
+        runtimeCache.rowActions = created
+        return created
     }
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("FeedTabView")
         let _ = DeskSignpost.event(DeskSignpost.feedBody)
         let cachedOpenURL = resolvedOpenURLAction()
-        let currentSlice = slice
-        let entries = currentSlice?.groupedEntries ?? []
-        let optimisticSends = currentSlice?.optimisticSends ?? []
-        let queuedPrompts = currentSlice?.queuedPrompts ?? []
+        // Behind Terminal or Files the Feed stays mounted for its scroll position and keeps this state, so
+        // updates do not run it. The first run after it shows again catches up, before `onChange(of: isActive)`.
+        let state = runtimeCache.hiddenState.content(isShown: isActive, store: store) {
+            FeedRenderState(slice: store.currentFeedSlice)
+        }
+        let liveStatusMode = FeedLiveStatusMode(state)
         // Stable per-calendar-day reference so SwiftUI skips re-rendering unchanged bubbles on each poll tick.
         let renderNow = Calendar.current.startOfDay(for: Date())
-        let isWorking = currentSlice?.isActivelyWorking ?? false
-        let streamingEntryId = FeedStreamingTail.liveEntryID(in: entries, isWorking: isWorking)
-        let isBusyTarget = currentSlice?.isBusyTarget ?? false
-        let workingPhaseText = currentSlice?.workingPhaseText ?? "Thinking..."
-        let liveStatusMode: FeedLiveStatusMode? = {
-            guard let currentSlice else { return nil }
-            if isWorking {
-                return .working(phaseText: workingPhaseText)
-            }
-            if let latestPending = optimisticSends.last {
-                switch latestPending.phase {
-                case .sending:
-                    return .sending(spaceLabel: currentSlice.label)
-                case .delivered:
-                    return .waitingForReply(spaceLabel: currentSlice.label)
-                }
-            }
-            return nil
-        }()
-        let tailSignature = currentSlice?.tailSignature ?? FeedTailSignature.make(
-            spaceKey: activeSpaceKey,
-            items: [],
-            optimisticSends: [],
-            isWorking: false
-        )
 
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -193,149 +185,51 @@ struct FeedTabView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
                             VStack(alignment: .leading, spacing: 10) {
-                            if let currentSlice {
-                            // Open decision alert banner for this Space (blocked-pane prompts are pinned above the feed)
-                            if currentSlice.openDecisionCount > 0 {
-                                Button {
-                                    onOpenDecisions()
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "bell.badge.fill")
-                                            .foregroundStyle(palette.accent)
-                                        Text("\(currentSlice.openDecisionCount) open decision\(currentSlice.openDecisionCount == 1 ? "" : "s") waiting in \(currentSlice.label)")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(palette.inkPrimary)
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(palette.inkSecondary)
-                                    }
-                                    .padding(12)
-                                    .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                            if state.hasSlice {
+                                if state.hasListContent {
+                                    FeedEntriesListView(
+                                        state: state,
+                                        bookmarkedEntryIDs: bookmarkedEntryIDs,
+                                        referenceDate: renderNow,
+                                        actions: resolvedRowActions(),
+                                        scrollController: scrollController
+                                    )
+                                    .equatable()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+
+                                // Immediate optimistic sent bubbles bridging the 1.5-3s transcript poll gap
+                                ForEach(state.optimisticSends) { pending in
+                                    FeedOptimisticBubbleView(
+                                        send: pending,
+                                        spaceIsPrivateLocal: state.isPrivateLocal,
+                                        referenceDate: renderNow
                                     )
                                 }
-                                .buttonStyle(ScalePressButtonStyle())
-                            }
 
-                            // Space summary + live checklist card
-                            if !currentSlice.summary.isEmpty || !currentSlice.checklist.isEmpty {
-                                SpaceSummaryCard(
-                                    summary: currentSlice.summary,
-                                    checklist: currentSlice.checklist
-                                )
-                                .equatable()
-                            }
-
-                            // Inline clickable artifact strip
-                            if !currentSlice.artifacts.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        ForEach(currentSlice.artifacts.prefix(6)) { art in
-                                            Button {
-                                                DeskHaptics.light()
-                                                onOpenArtifact(art)
-                                            } label: {
-                                                HStack(spacing: 7) {
-                                                    Image(systemName: iconForArtifact(art.kind))
-                                                        .font(.system(size: 12, weight: .semibold))
-                                                        .foregroundStyle(palette.accent)
-                                                    Text(art.title)
-                                                        .font(.system(size: 12, weight: .medium))
-                                                        .foregroundStyle(palette.inkPrimary)
-                                                        .lineLimit(1)
-                                                    if art.local {
-                                                        Image(systemName: "lock.fill")
-                                                            .font(.system(size: 10))
-                                                            .foregroundStyle(palette.inkTertiary)
-                                                    }
-                                                }
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 7)
-                                                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .strokeBorder(palette.hairline, lineWidth: 1)
-                                                )
-                                            }
-                                            .buttonStyle(ScalePressButtonStyle())
-                                        }
-                                    }
+                                // Unified live status card: smoothly bridges Sending -> Waiting for reply -> Agent Working
+                                if let liveStatusMode {
+                                    FeedLiveStatusCard(mode: liveStatusMode)
+                                        .id(Self.liveStatusCardID)
                                 }
-                            }
-
-                            // Conversation stream (consecutive `.activity` runs consolidated into quiet rows)
-                            if entries.isEmpty && optimisticSends.isEmpty && liveStatusMode == nil {
-                                VStack(spacing: 8) {
-                                    Image(systemName: "text.bubble")
-                                        .font(.system(size: 26))
-                                        .foregroundStyle(palette.inkTertiary)
-                                    Text("No recent messages in \(currentSlice.label)")
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(palette.inkSecondary)
-                                    Text("Message below, open Terminal, or tap the mic button.")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(palette.inkTertiary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 48)
                             } else {
-                                let spaceKey = currentSlice.spaceKey
-                                let rowIsPrivate = currentSlice.isPrivateLocal
-                                // The oldest rows report their position so a scrolled-up reader keeps
-                                // their place when rows above change (JND-120). A row that becomes one
-                                // of them is rebuilt once, at the top of the history.
-                                ForEach(entries.prefix(FeedReadingAnchor.probeRowCount)) { entry in
-                                    feedRow(
-                                        entry,
-                                        spaceKey: spaceKey,
-                                        rowIsPrivate: rowIsPrivate,
-                                        streamingEntryId: streamingEntryId,
-                                        renderNow: renderNow
-                                    )
-                                    .modifier(FeedReadingProbe(rowID: entry.id, scrollController: scrollController))
-                                }
-                                ForEach(entries.dropFirst(FeedReadingAnchor.probeRowCount)) { entry in
-                                    feedRow(
-                                        entry,
-                                        spaceKey: spaceKey,
-                                        rowIsPrivate: rowIsPrivate,
-                                        streamingEntryId: streamingEntryId,
-                                        renderNow: renderNow
-                                    )
-                                }
+                                ProgressView("Loading Spaces...")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.top, 80)
                             }
-
-                            // Immediate optimistic sent bubbles bridging the 1.5-3s transcript poll gap
-                            ForEach(optimisticSends) { pending in
-                                FeedOptimisticBubbleView(send: pending, referenceDate: renderNow)
-                            }
-
-                            // Unified live status card: smoothly bridges Sending -> Waiting for reply -> Agent Working
-                            if let liveStatusMode {
-                                FeedLiveStatusCard(mode: liveStatusMode)
-                                    .id(Self.liveStatusCardID)
-                            }
-                        } else {
-                            ProgressView("Loading Spaces...")
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 80)
-                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .contentShape(Rectangle())
                     .simultaneousGesture(
                         TapGesture().onEnded {
-                            if composerFocused {
-                                composerFocused = false
+                            if runtimeCache.isComposerFocused {
+                                dismissKeyboard()
                             }
                         }
                     )
 
-                        if currentSlice != nil {
+                        if state.hasSlice {
                             // Placed outside vertical padding so scrollTo(.bottom) reaches true bottom (0pt gap).
                             Color.clear
                                 .frame(height: 1)
@@ -347,7 +241,7 @@ struct FeedTabView: View {
                 .modifier(FeedReadingRestoreModifier(scrollController: scrollController))
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .id(activeSpaceKey)
+                .id(state.spaceKey)
                 .onScrollPhaseChange { oldPhase, newPhase in
                     guard runtimeCache.isActive else { return }
                     let effect = scrollController.handleScrollPhaseChange(
@@ -401,18 +295,20 @@ struct FeedTabView: View {
                 }
             }
             .background {
-                FeedBookmarkObserver(
-                    store: store,
-                    spaceKey: activeSpaceKey,
-                    bookmarkedEntryIDs: $bookmarkedEntryIDs
-                )
+                if isActive {
+                    FeedBookmarkObserver(
+                        store: store,
+                        spaceKey: state.spaceKey,
+                        bookmarkedEntryIDs: $bookmarkedEntryIDs
+                    )
+                }
             }
             .onAppear {
                 runtimeCache.isActive = isActive
                 scrollController.isFeedActive = isActive
-                lastObservedSpaceKey = activeSpaceKey
+                lastObservedSpaceKey = state.spaceKey
                 if isActive {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                 }
             }
             .onDisappear {
@@ -429,36 +325,34 @@ struct FeedTabView: View {
                 runtimeCache.isActive = active
                 scrollController.isFeedActive = active
                 if !active {
-                    composerFocused = false
                     scrollController.cancelPendingScroll()
                 } else {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                     let effect = scrollController.handleBecameActive()
                     if effect == .repinToBottomWithoutAnimation {
                         scheduleScrollToBottom(proxy: proxy, animated: false, isExplicitUserAction: false)
                     }
                 }
             }
-            .onChange(of: activeSpaceKey) { _, newKey in
+            .onChange(of: state.spaceKey) { _, newKey in
                 guard newKey != lastObservedSpaceKey else { return }
-                voiceEligibilityWarning = nil
                 lastObservedSpaceKey = newKey
                 scrollController.resetForContextChange()
                 if isActive {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                 }
             }
-            .onChange(of: currentSlice?.lastFinishedAt) { _, _ in
+            .onChange(of: state.lastFinishedAt) { _, _ in
                 if isActive {
-                    store.markSpaceFeedViewed(currentSlice?.space)
+                    store.markSpaceFeedViewed(store.currentFeedSlice?.space)
                 }
             }
-            .onChange(of: tailSignature) { oldSig, newSig in
-                guard activeSpaceKey == lastObservedSpaceKey else { return }
+            .onChange(of: state.tailSignature) { oldSig, newSig in
+                guard state.spaceKey == lastObservedSpaceKey else { return }
                 let effect = scrollController.handleTailChange(
                     from: oldSig,
                     to: newSig,
-                    hasVisibleContent: !entries.isEmpty
+                    hasVisibleContent: !state.entries.isEmpty
                 )
                 guard runtimeCache.isActive else { return }
                 switch effect {
@@ -480,48 +374,13 @@ struct FeedTabView: View {
             }
             }
 
-            // Queued prompt chips above composer when prompts are queued
-            if let space = currentSlice?.space, !queuedPrompts.isEmpty {
-                QueuedPromptsStripView(
-                    space: space,
-                    prompts: queuedPrompts,
-                    onEdit: { item in
-                        editQueuedPayload = EditQueuedPromptPayload(space: space, item: item)
-                    },
-                    onCancel: { item in
-                        Task { _ = await store.deleteQueuedPrompt(space: space, item: item) }
-                    }
-                )
-            }
-
-            // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
-            // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
-            if let warning = voiceEligibilityWarning {
-                    VoiceEligibilityWarningCard(
-                        eligibility: warning,
-                        fallback: VoiceEligibilityResolver.bestFallbackSpace(
-                            from: store.snapshot.spaces,
-                            focusedSpaceKey: store.selectedSpaceKey,
-                            excluding: currentSlice?.spaceKey
-                        ),
-                        onSwitch: { space in
-                            voiceEligibilityWarning = nil
-                            store.selectSpace(space)
-                        },
-                        onDismiss: { voiceEligibilityWarning = nil }
-                    )
-            }
-            if isActive {
-                VoiceDockView(
-                    store: store,
-                    presentation: .compactAboveComposer,
-                    isComposerFocused: composerFocused
-                )
-            }
-
-            // Text & paste composer stays accessible even during active Live Voice without interrupting the call.
-            composerBar(slice: currentSlice, isBusyTarget: isBusyTarget)
-                .disabled(!isActive)
+            FeedQueuedPromptsSection(store: store, isActive: isActive, editing: $editQueuedPayload)
+            FeedComposerSection(
+                store: store,
+                isActive: isActive,
+                scrollController: scrollController,
+                runtimeCache: runtimeCache
+            )
         }
         .sheet(item: $sendToSpacePayload) { payload in
             SendToSpaceSheet(store: store, payload: payload)
@@ -536,69 +395,6 @@ struct FeedTabView: View {
                 .presentationDetents([.medium, .large])
         }
         .environment(\.openURL, cachedOpenURL)
-    }
-
-    @ViewBuilder
-    private func feedRow(
-        _ entry: FeedDisplayEntry,
-        spaceKey: String,
-        rowIsPrivate: Bool,
-        streamingEntryId: String?,
-        renderNow: Date
-    ) -> some View {
-        switch entry {
-        case .message(let item):
-            FeedBubbleView(
-                item: item,
-                isStreaming: entry.id == streamingEntryId,
-                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
-                referenceDate: renderNow,
-                onContextAction: { action in
-                    handleFeedItemContextAction(
-                        action,
-                        spaceKey: spaceKey,
-                        rowSpaceIsPrivateLocal: rowIsPrivate,
-                        item: item,
-                        entryId: entry.id
-                    )
-                }
-            )
-            .equatable()
-        case .activityGroup(let group):
-            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
-                ? []
-                : Set(group.items.compactMap { step in
-                    let id = "step:\(step.id)"
-                    return bookmarkedEntryIDs.contains(id) ? id : nil
-                })
-            FeedActivityGroupRow(
-                group: group,
-                isBookmarked: bookmarkedEntryIDs.contains(group.id),
-                bookmarkedStepIDs: stepBookmarks,
-                referenceDate: renderNow,
-                onGroupAction: { action in
-                    handleActivityGroupContextAction(
-                        action,
-                        spaceKey: spaceKey,
-                        rowSpaceIsPrivateLocal: rowIsPrivate,
-                        group: group
-                    )
-                },
-                onStepAction: { step, action in
-                    handleFeedItemContextAction(
-                        action,
-                        spaceKey: spaceKey,
-                        rowSpaceIsPrivateLocal: rowIsPrivate,
-                        item: step,
-                        entryId: "step:\(step.id)"
-                    )
-                }
-            )
-            .equatable()
-        case .turnReceipt(let item, let receipt):
-            TurnReceiptCardView(item: item, receipt: receipt)
-                .equatable()
-        }
     }
 
     private static func mapScrollPhase(_ phase: ScrollPhase) -> FeedScrollPhase {
@@ -637,25 +433,495 @@ struct FeedTabView: View {
             }
         )
     }
+}
 
-    private func composerBar(slice: SpaceFeedSlice?, isBusyTarget: Bool) -> some View {
-        let isPrivateLocal = slice?.isPrivateLocal == true
-        let spaceLabel = slice?.label
-        let spaceKey = slice?.spaceKey
-        let isVoiceOpen = store.voice.isOpen
+/// What the Feed's rows and summary cards can do (computed on tap). A stable reference refreshed by every
+/// `FeedTabView` body run, so `FeedEntriesListView` can skip a run without keeping outdated closures.
+@MainActor
+private final class FeedRowActions {
+    let store: DeskStore
+    var openArtifact: (ArtifactPreview) -> Void
+    var openDecisions: () -> Void
+    let presentSendToSpace: (SendToSpacePayload) -> Void
+    let presentShare: (FeedMarkdownShareItem) -> Void
+
+    init(
+        store: DeskStore,
+        openArtifact: @escaping (ArtifactPreview) -> Void,
+        openDecisions: @escaping () -> Void,
+        presentSendToSpace: @escaping (SendToSpacePayload) -> Void,
+        presentShare: @escaping (FeedMarkdownShareItem) -> Void
+    ) {
+        self.store = store
+        self.openArtifact = openArtifact
+        self.openDecisions = openDecisions
+        self.presentSendToSpace = presentSendToSpace
+        self.presentShare = presentShare
+    }
+
+    func handleItemAction(
+        _ action: FeedBlockContextAction,
+        spaceKey: String,
+        rowSpaceIsPrivateLocal: Bool,
+        item: FeedItem,
+        entryId: String
+    ) {
+        let liveSlice = store.feedSlice(for: spaceKey)
+        let spaceLabel = liveSlice.label
+        let isLocal = item.local || rowSpaceIsPrivateLocal || liveSlice.isPrivateLocal
+
+        switch action {
+        case .copyOutput:
+            let outputText = FeedBlockActionFormatter.extractOutput(from: item)
+            DeskIOSClipboard.copy(outputText, isLocal: isLocal)
+            DeskHaptics.light()
+            store.showToast(isLocal ? "Copied locally (2m)" : "Copied output")
+
+        case .copyCommandAndOutput:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
+            DeskIOSClipboard.copy(cmdOutputText, isLocal: isLocal)
+            DeskHaptics.light()
+            store.showToast(isLocal ? "Copied locally (2m)" : "Copied command & output")
+
+        case .toggleBookmark:
+            DeskHaptics.light()
+            let outputText = FeedBlockActionFormatter.extractOutput(from: item)
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
+            let mark = FeedBookmark(
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
+                entryId: entryId,
+                role: item.role,
+                title: FeedBlockActionFormatter.bookmarkTitle(from: cmdOutputText),
+                text: outputText,
+                commandAndOutput: cmdOutputText,
+                local: isLocal
+            )
+            _ = store.toggleBookmark(mark)
+
+        case .sendToSpace:
+            DeskHaptics.light()
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
+            let snippet = FeedBlockActionFormatter.formatSendToSpaceSnippet(
+                fromSpaceLabel: spaceLabel,
+                role: item.role,
+                text: cmdOutputText
+            )
+            presentSendToSpace(SendToSpacePayload(
+                sourceSpaceKey: spaceKey,
+                sourceSpaceLabel: spaceLabel,
+                sourceIsLocal: isLocal,
+                role: item.role,
+                initialText: snippet
+            ))
+
+        case .shareMarkdown:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
+            shareBlockAsMarkdown(
+                spaceLabel: spaceLabel,
+                role: item.role,
+                text: cmdOutputText,
+                at: item.at,
+                isLocal: isLocal
+            )
+        }
+    }
+
+    func handleGroupAction(
+        _ action: FeedBlockContextAction,
+        spaceKey: String,
+        rowSpaceIsPrivateLocal: Bool,
+        group: FeedActivityGroup
+    ) {
+        let liveSlice = store.feedSlice(for: spaceKey)
+        let spaceLabel = liveSlice.label
+        let isLocal = group.isLocal || rowSpaceIsPrivateLocal || liveSlice.isPrivateLocal
+
+        switch action {
+        case .copyOutput:
+            let outputText = FeedBlockActionFormatter.extractOutput(from: group)
+            DeskIOSClipboard.copy(outputText, isLocal: isLocal)
+            DeskHaptics.light()
+            store.showToast(isLocal ? "Copied locally (2m)" : "Copied output")
+
+        case .copyCommandAndOutput:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
+            DeskIOSClipboard.copy(cmdOutputText, isLocal: isLocal)
+            DeskHaptics.light()
+            store.showToast(isLocal ? "Copied locally (2m)" : "Copied command & output")
+
+        case .toggleBookmark:
+            DeskHaptics.light()
+            let outputText = FeedBlockActionFormatter.extractOutput(from: group)
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
+            let mark = FeedBookmark(
+                spaceKey: spaceKey,
+                spaceLabel: spaceLabel,
+                entryId: group.id,
+                role: .activity,
+                title: FeedBlockActionFormatter.bookmarkTitle(from: group.summaryText),
+                text: outputText,
+                commandAndOutput: cmdOutputText,
+                local: isLocal
+            )
+            _ = store.toggleBookmark(mark)
+
+        case .sendToSpace:
+            DeskHaptics.light()
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
+            let snippet = FeedBlockActionFormatter.formatSendToSpaceSnippet(
+                fromSpaceLabel: spaceLabel,
+                role: .activity,
+                text: cmdOutputText
+            )
+            presentSendToSpace(SendToSpacePayload(
+                sourceSpaceKey: spaceKey,
+                sourceSpaceLabel: spaceLabel,
+                sourceIsLocal: isLocal,
+                role: .activity,
+                initialText: snippet
+            ))
+
+        case .shareMarkdown:
+            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
+            shareBlockAsMarkdown(
+                spaceLabel: spaceLabel,
+                role: .activity,
+                text: cmdOutputText,
+                at: group.latestItem?.at,
+                isLocal: isLocal
+            )
+        }
+    }
+
+    private func shareBlockAsMarkdown(
+        spaceLabel: String,
+        role: FeedRole,
+        text: String,
+        at: String?,
+        isLocal: Bool
+    ) {
+        let md = FeedBlockActionFormatter.formatMarkdownShare(
+            spaceLabel: spaceLabel,
+            role: role,
+            text: text,
+            at: at
+        )
+        do {
+            let url = try DeskArtifactExporter.exportMarkdownSnippet(
+                title: "\(spaceLabel)-\(FeedBlockActionFormatter.bookmarkTitle(from: text))",
+                markdown: md
+            )
+            DeskHaptics.light()
+            presentShare(FeedMarkdownShareItem(fileURL: url))
+        } catch {
+            DeskHaptics.warning()
+            store.showToast(error.localizedDescription, isError: true)
+        }
+    }
+}
+
+/// The conversation rows and the cards above them. Equatable, so an optimistic send, a new phase text, a
+/// sheet or a tab switch re-runs `FeedTabView` without walking up to 150 rows. The rows stay in an eager
+/// `VStack`: a lazy one can leave the Feed blank (`MacFeedRowStackGuardTests`).
+private struct FeedEntriesListView: View, Equatable {
+    let state: FeedRenderState
+    let bookmarkedEntryIDs: Set<String>
+    let referenceDate: Date
+    let actions: FeedRowActions
+    let scrollController: FeedScrollController
+    @Environment(\.deskPalette) private var palette
+
+    nonisolated static func == (lhs: FeedEntriesListView, rhs: FeedEntriesListView) -> Bool {
+        lhs.state.hasSameList(as: rhs.state)
+            && lhs.bookmarkedEntryIDs == rhs.bookmarkedEntryIDs
+            && lhs.referenceDate == rhs.referenceDate
+    }
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("FeedEntriesListView")
+        VStack(alignment: .leading, spacing: 10) {
+            // Open decision alert banner for this Space (blocked-pane prompts are pinned above the feed)
+            if state.openDecisionCount > 0 {
+                Button {
+                    actions.openDecisions()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "bell.badge.fill")
+                            .foregroundStyle(palette.accent)
+                        Text("\(state.openDecisionCount) open decision\(state.openDecisionCount == 1 ? "" : "s") waiting in \(state.label)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
+                    .padding(12)
+                    .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(ScalePressButtonStyle())
+            }
+
+            // Space summary + live checklist card
+            if !state.summary.isEmpty || !state.checklist.isEmpty {
+                SpaceSummaryCard(
+                    summary: state.summary,
+                    checklist: state.checklist
+                )
+                .equatable()
+            }
+
+            // Inline clickable artifact strip
+            if !state.artifacts.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(state.artifacts.prefix(6)) { art in
+                            Button {
+                                DeskHaptics.light()
+                                actions.openArtifact(art)
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: iconForArtifact(art.kind))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(palette.accent)
+                                    Text(art.title)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .lineLimit(1)
+                                    if art.local {
+                                        Image(systemName: "lock.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(palette.inkTertiary)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(palette.hairline, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(ScalePressButtonStyle())
+                        }
+                    }
+                }
+            }
+
+            // Conversation stream (consecutive `.activity` runs consolidated into quiet rows)
+            if state.showsEmptyPlaceholder {
+                VStack(spacing: 8) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 26))
+                        .foregroundStyle(palette.inkTertiary)
+                    Text("No recent messages in \(state.label)")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                    Text("Message below, open Terminal, or tap the mic button.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.inkTertiary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+            } else {
+                // The oldest rows report their position so a scrolled-up reader keeps
+                // their place when rows above change (JND-120). A row that becomes one
+                // of them is rebuilt once, at the top of the history.
+                ForEach(state.entries.prefix(FeedReadingAnchor.probeRowCount)) { entry in
+                    feedRow(entry)
+                        .modifier(FeedReadingProbe(rowID: entry.id, scrollController: scrollController))
+                }
+                ForEach(state.entries.dropFirst(FeedReadingAnchor.probeRowCount)) { entry in
+                    feedRow(entry)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func feedRow(_ entry: FeedDisplayEntry) -> some View {
+        switch entry {
+        case .message(let item):
+            FeedBubbleView(
+                item: item,
+                spaceIsPrivateLocal: state.isPrivateLocal,
+                isStreaming: entry.id == state.streamingEntryID,
+                isBookmarked: bookmarkedEntryIDs.contains(entry.id),
+                referenceDate: referenceDate,
+                onContextAction: { action in
+                    actions.handleItemAction(
+                        action,
+                        spaceKey: state.spaceKey,
+                        rowSpaceIsPrivateLocal: state.isPrivateLocal,
+                        item: item,
+                        entryId: entry.id
+                    )
+                }
+            )
+            .equatable()
+        case .activityGroup(let group):
+            let stepBookmarks: Set<String> = bookmarkedEntryIDs.isEmpty
+                ? []
+                : Set(group.items.compactMap { step in
+                    let id = "step:\(step.id)"
+                    return bookmarkedEntryIDs.contains(id) ? id : nil
+                })
+            FeedActivityGroupRow(
+                group: group,
+                isBookmarked: bookmarkedEntryIDs.contains(group.id),
+                bookmarkedStepIDs: stepBookmarks,
+                referenceDate: referenceDate,
+                onGroupAction: { action in
+                    actions.handleGroupAction(
+                        action,
+                        spaceKey: state.spaceKey,
+                        rowSpaceIsPrivateLocal: state.isPrivateLocal,
+                        group: group
+                    )
+                },
+                onStepAction: { step, action in
+                    actions.handleItemAction(
+                        action,
+                        spaceKey: state.spaceKey,
+                        rowSpaceIsPrivateLocal: state.isPrivateLocal,
+                        item: step,
+                        entryId: "step:\(step.id)"
+                    )
+                }
+            )
+            .equatable()
+        case .turnReceipt(let item, let receipt):
+            TurnReceiptCardView(item: item, receipt: receipt)
+                .equatable()
+        }
+    }
+
+    private func iconForArtifact(_ kind: ArtifactKind) -> String {
+        switch kind {
+        case .markdown: return "doc.text"
+        case .image: return "photo"
+        case .html: return "globe"
+        }
+    }
+}
+
+/// Prompts queued behind the running turn. Its own view because it needs the whole `Space`, which changes
+/// with every update.
+private struct FeedQueuedPromptsSection: View {
+    let store: DeskStore
+    let isActive: Bool
+    @Binding var editing: EditQueuedPromptPayload?
+    @State private var hiddenQueue = HiddenContentCache<(space: Space, prompts: [QueuedPromptItem])?>()
+
+    var body: some View {
+        let queue = hiddenQueue.content(isShown: isActive, store: store) {
+            guard let slice = store.currentFeedSlice,
+                  !slice.queuedPrompts.isEmpty,
+                  let space = slice.space
+            else { return nil }
+            return (space: space, prompts: slice.queuedPrompts)
+        }
+        if let (space, prompts) = queue {
+            QueuedPromptsStripView(
+                space: space,
+                prompts: prompts,
+                onEdit: { item in
+                    editing = EditQueuedPromptPayload(space: space, item: item)
+                },
+                onCancel: { item in
+                    Task { _ = await store.deleteQueuedPrompt(space: space, item: item) }
+                }
+            )
+        }
+    }
+}
+
+/// The voice warning, the Live Voice pill and the text composer. It alone reads the draft, the composer's
+/// focus and the voice state, so typing re-runs this view and not the conversation above it.
+private struct FeedComposerSection: View {
+    let store: DeskStore
+    let isActive: Bool
+    let scrollController: FeedScrollController
+    let runtimeCache: FeedTabRuntimeCache
+
+    @Environment(\.deskPalette) private var palette
+    @State private var hiddenInputs = HiddenContentCache<FeedComposerInputs>()
+    @State private var isSending = false
+    @State private var voiceEligibilityWarning: VoiceEligibility?
+    @FocusState private var composerFocused: Bool
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("FeedComposerSection")
+        let inputs = hiddenInputs.content(isShown: isActive, store: store) {
+            FeedComposerInputs(store: store)
+        }
+        VStack(spacing: 0) {
+            // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
+            // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
+            if let warning = voiceEligibilityWarning {
+                VoiceEligibilityWarningCard(
+                    eligibility: warning,
+                    fallback: VoiceEligibilityResolver.bestFallbackSpace(
+                        from: store.snapshot.spaces,
+                        focusedSpaceKey: store.selectedSpaceKey,
+                        excluding: inputs.spaceKey
+                    ),
+                    onSwitch: { space in
+                        voiceEligibilityWarning = nil
+                        store.selectSpace(space)
+                    },
+                    onDismiss: { voiceEligibilityWarning = nil }
+                )
+            }
+            if isActive {
+                VoiceDockView(
+                    store: store,
+                    presentation: .compactAboveComposer,
+                    isComposerFocused: composerFocused
+                )
+            }
+
+            // Text & paste composer stays accessible even during active Live Voice without interrupting the call.
+            composerBar(inputs)
+                .disabled(!isActive)
+        }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                composerFocused = false
+            }
+        }
+        .onChange(of: composerFocused) { _, focused in
+            runtimeCache.isComposerFocused = focused
+        }
+        .onChange(of: inputs.spaceKey) { _, _ in
+            voiceEligibilityWarning = nil
+        }
+    }
+
+    private func composerBar(_ inputs: FeedComposerInputs) -> some View {
+        let isPrivateLocal = inputs.isPrivateLocal
+        let isBusyTarget = inputs.isBusyTarget
+        let spaceLabel = inputs.spaceLabel
+        let spaceKey = inputs.spaceKey
+        let isVoiceOpen = inputs.isVoiceOpen
         let action = FeedComposerPolicy.primaryAction(
-            draftText: currentDraftText,
+            draftText: inputs.draft,
             isSending: isSending,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
             isTargetPrivateLocal: isPrivateLocal,
-            voiceEligibility: slice?.space?.voiceEligibility
+            voiceEligibility: inputs.voiceEligibility
         )
         let placeholder = FeedComposerPolicy.placeholder(
             spaceLabel: spaceLabel,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
-            voiceTargetSpaceKey: store.voice.targetSpaceKey,
+            voiceTargetSpaceKey: inputs.voiceTargetSpaceKey,
             viewedSpaceKey: spaceKey,
             compact: false
         )
@@ -664,7 +930,10 @@ struct FeedTabView: View {
         return HStack(alignment: .bottom, spacing: 8) {
             TextField(
                 placeholder,
-                text: currentDraftBinding,
+                text: Binding(
+                    get: { store.composerDraft(for: spaceKey) },
+                    set: { store.setComposerDraft($0, for: spaceKey) }
+                ),
                 axis: .vertical
             )
             .focused($composerFocused)
@@ -732,16 +1001,11 @@ struct FeedTabView: View {
                         Task { await sendDraft() }
                     case .startVoice:
                         guard !isPrivateLocal, !store.voice.isOpen else { return }
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil,
-                            from: nil,
-                            for: nil
-                        )
+                        dismissKeyboard()
                         DeskHaptics.medium()
-                        Task { await store.voice.start(space: slice?.space ?? store.currentSpace) }
+                        Task { await store.voice.start(space: store.currentFeedSlice?.space ?? store.currentSpace) }
                     case .voiceBlockedUnsupported:
-                        voiceEligibilityWarning = slice?.space?.voiceEligibility
+                        voiceEligibilityWarning = inputs.voiceEligibility
                     case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
                         break
                     }
@@ -820,183 +1084,19 @@ struct FeedTabView: View {
 
     private func submitBusyDraft(mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
-        guard let targetSpace = slice?.space else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let targetSpace = store.currentFeedSlice?.space else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         DeskHaptics.light()
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.queueOrSteerPrompt(text: rawText, mode: mode)
+        let ok = await store.queueOrSteerPrompt(text: draft.text, mode: mode)
         if ok {
             DeskHaptics.success()
         } else {
             DeskHaptics.warning()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
-        }
-    }
-
-    // MARK: - Feature #3 Context Menu Actions (Computed Lazily on Tap)
-
-    private func handleFeedItemContextAction(
-        _ action: FeedBlockContextAction,
-        spaceKey: String,
-        rowSpaceIsPrivateLocal: Bool,
-        item: FeedItem,
-        entryId: String
-    ) {
-        let liveSlice = store.feedSlice(for: spaceKey)
-        let spaceLabel = liveSlice.label
-        let isLocal = item.local || rowSpaceIsPrivateLocal || liveSlice.isPrivateLocal
-
-        switch action {
-        case .copyOutput:
-            let outputText = FeedBlockActionFormatter.extractOutput(from: item)
-            DeskIOSClipboard.copy(outputText, isLocal: isLocal)
-            DeskHaptics.light()
-            store.showToast(isLocal ? "Copied locally (2m)" : "Copied output")
-
-        case .copyCommandAndOutput:
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
-            DeskIOSClipboard.copy(cmdOutputText, isLocal: isLocal)
-            DeskHaptics.light()
-            store.showToast(isLocal ? "Copied locally (2m)" : "Copied command & output")
-
-        case .toggleBookmark:
-            DeskHaptics.light()
-            let outputText = FeedBlockActionFormatter.extractOutput(from: item)
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
-            let mark = FeedBookmark(
-                spaceKey: spaceKey,
-                spaceLabel: spaceLabel,
-                entryId: entryId,
-                role: item.role,
-                title: FeedBlockActionFormatter.bookmarkTitle(from: cmdOutputText),
-                text: outputText,
-                commandAndOutput: cmdOutputText,
-                local: isLocal
-            )
-            _ = store.toggleBookmark(mark)
-
-        case .sendToSpace:
-            DeskHaptics.light()
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
-            let snippet = FeedBlockActionFormatter.formatSendToSpaceSnippet(
-                fromSpaceLabel: spaceLabel,
-                role: item.role,
-                text: cmdOutputText
-            )
-            sendToSpacePayload = SendToSpacePayload(
-                sourceSpaceKey: spaceKey,
-                sourceSpaceLabel: spaceLabel,
-                sourceIsLocal: isLocal,
-                role: item.role,
-                initialText: snippet
-            )
-
-        case .shareMarkdown:
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: item)
-            shareBlockAsMarkdown(
-                spaceLabel: spaceLabel,
-                role: item.role,
-                text: cmdOutputText,
-                at: item.at,
-                isLocal: isLocal
-            )
-        }
-    }
-
-    private func handleActivityGroupContextAction(
-        _ action: FeedBlockContextAction,
-        spaceKey: String,
-        rowSpaceIsPrivateLocal: Bool,
-        group: FeedActivityGroup
-    ) {
-        let liveSlice = store.feedSlice(for: spaceKey)
-        let spaceLabel = liveSlice.label
-        let isLocal = group.isLocal || rowSpaceIsPrivateLocal || liveSlice.isPrivateLocal
-
-        switch action {
-        case .copyOutput:
-            let outputText = FeedBlockActionFormatter.extractOutput(from: group)
-            DeskIOSClipboard.copy(outputText, isLocal: isLocal)
-            DeskHaptics.light()
-            store.showToast(isLocal ? "Copied locally (2m)" : "Copied output")
-
-        case .copyCommandAndOutput:
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
-            DeskIOSClipboard.copy(cmdOutputText, isLocal: isLocal)
-            DeskHaptics.light()
-            store.showToast(isLocal ? "Copied locally (2m)" : "Copied command & output")
-
-        case .toggleBookmark:
-            DeskHaptics.light()
-            let outputText = FeedBlockActionFormatter.extractOutput(from: group)
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
-            let mark = FeedBookmark(
-                spaceKey: spaceKey,
-                spaceLabel: spaceLabel,
-                entryId: group.id,
-                role: .activity,
-                title: FeedBlockActionFormatter.bookmarkTitle(from: group.summaryText),
-                text: outputText,
-                commandAndOutput: cmdOutputText,
-                local: isLocal
-            )
-            _ = store.toggleBookmark(mark)
-
-        case .sendToSpace:
-            DeskHaptics.light()
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
-            let snippet = FeedBlockActionFormatter.formatSendToSpaceSnippet(
-                fromSpaceLabel: spaceLabel,
-                role: .activity,
-                text: cmdOutputText
-            )
-            sendToSpacePayload = SendToSpacePayload(
-                sourceSpaceKey: spaceKey,
-                sourceSpaceLabel: spaceLabel,
-                sourceIsLocal: isLocal,
-                role: .activity,
-                initialText: snippet
-            )
-
-        case .shareMarkdown:
-            let cmdOutputText = FeedBlockActionFormatter.extractCommandAndOutput(from: group)
-            shareBlockAsMarkdown(
-                spaceLabel: spaceLabel,
-                role: .activity,
-                text: cmdOutputText,
-                at: group.latestItem?.at,
-                isLocal: isLocal
-            )
-        }
-    }
-
-    private func shareBlockAsMarkdown(
-        spaceLabel: String,
-        role: FeedRole,
-        text: String,
-        at: String?,
-        isLocal: Bool
-    ) {
-        let md = FeedBlockActionFormatter.formatMarkdownShare(
-            spaceLabel: spaceLabel,
-            role: role,
-            text: text,
-            at: at
-        )
-        do {
-            let url = try DeskArtifactExporter.exportMarkdownSnippet(
-                title: "\(spaceLabel)-\(FeedBlockActionFormatter.bookmarkTitle(from: text))",
-                markdown: md
-            )
-            DeskHaptics.light()
-            shareMarkdownItem = FeedMarkdownShareItem(fileURL: url)
-        } catch {
-            DeskHaptics.warning()
-            store.showToast(error.localizedDescription, isError: true)
+            store.restoreFailedComposerDraft(draft)
         }
     }
 
@@ -1013,9 +1113,8 @@ struct FeedTabView: View {
 
     private func sendDraft() async {
         guard isActive, !isSending else { return }
-        guard let targetSpace = slice?.space else { return }
-        let targetKey = targetSpace.spaceKey
-        guard let rawText = store.takeComposerDraftForSend(spaceKey: targetKey) else { return }
+        guard let targetSpace = store.currentFeedSlice?.space else { return }
+        guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
         scrollController.userSubmittedPrompt()
@@ -1023,19 +1122,11 @@ struct FeedTabView: View {
 
         isSending = true
         defer { isSending = false }
-        let ok = await store.sendPrompt(text: rawText)
+        let ok = await store.sendPrompt(text: draft.text)
         if !ok {
             scrollController.clearPendingScrollIfUnused()
             DeskHaptics.warning()
-            store.restoreFailedComposerDraft(rawText, for: targetKey)
-        }
-    }
-
-    private func iconForArtifact(_ kind: ArtifactKind) -> String {
-        switch kind {
-        case .markdown: return "doc.text"
-        case .image: return "photo"
-        case .html: return "globe"
+            store.restoreFailedComposerDraft(draft)
         }
     }
 }
@@ -1584,16 +1675,48 @@ private enum FeedLiveStatusMode: Equatable {
     case sending(spaceLabel: String)
     case waitingForReply(spaceLabel: String)
     case working(phaseText: String)
+
+    /// Nil when no turn is running and nothing was just sent.
+    init?(_ state: FeedRenderState) {
+        if state.isActivelyWorking {
+            self = .working(phaseText: state.workingPhaseText)
+        } else if let latestPending = state.optimisticSends.last {
+            switch latestPending.phase {
+            case .sending:
+                self = .sending(spaceLabel: state.label)
+            case .delivered:
+                self = .waitingForReply(spaceLabel: state.label)
+            }
+        } else {
+            return nil
+        }
+    }
 }
 
 /// Immediate right-aligned user bubble shown on Send before `desk-v2`'s transcript poll adds the real item.
 private struct FeedOptimisticBubbleView: View {
     let send: OptimisticFeedSend
+    let spaceIsPrivateLocal: Bool
     var referenceDate: Date = Date()
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var borderPulse = false
+
+    private var shouldPulse: Bool {
+        send.phase == .sending && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+    }
+
+    private var borderPulse: MotionPulse {
+        MotionPulse(
+            restOpacity: send.phase == .sending ? 0.24 : 0.34,
+            fromOpacity: 0.24,
+            toOpacity: 0.56,
+            period: 0.9
+        )
+    }
+
+    private static let dotPulse = MotionPulse(restOpacity: 0.35, fromOpacity: 0.35, toOpacity: 1.0, period: 0.9)
 
     private var timestampText: String {
         FeedTimestampFormatter.format(date: send.sentAt, now: referenceDate)
@@ -1620,7 +1743,7 @@ private struct FeedOptimisticBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                RichMarkdownView(text: send.text)
+                RichMarkdownView(text: send.text, isLocal: send.isLocal || spaceIsPrivateLocal)
                     .equatable()
             }
             .padding(.horizontal, 13)
@@ -1630,21 +1753,12 @@ private struct FeedOptimisticBubbleView: View {
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        palette.accent.opacity(
-                            send.phase == .sending
-                                ? (borderPulse ? 0.56 : 0.24)
-                                : 0.34
-                        ),
-                        lineWidth: 1
-                    )
-                    .animation(
-                        (!reduceMotion && send.phase == .sending)
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MotionDecorationView(
+                    decoration: .pulsingBorder(cornerRadius: 14, lineWidth: 1, pulse: borderPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .allowsHitTesting(false)
             )
             .opacity(send.phase == .sending ? 0.92 : 1.0)
             .animation(.easeOut(duration: 0.22), value: send.phase)
@@ -1660,14 +1774,6 @@ private struct FeedOptimisticBubbleView: View {
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
                     appeared = true
                 }
-                if send.phase == .sending {
-                    borderPulse = true
-                }
-            }
-        }
-        .onChange(of: send.phase) { _, next in
-            if next != .sending {
-                borderPulse = false
             }
         }
         .accessibilityElement(children: .combine)
@@ -1682,16 +1788,13 @@ private struct FeedOptimisticBubbleView: View {
     private var deliveryStatusChip: some View {
         HStack(spacing: 4) {
             if send.phase == .sending {
-                Circle()
-                    .fill(palette.accent)
-                    .frame(width: 5, height: 5)
-                    .opacity(borderPulse ? 1.0 : 0.35)
-                    .animation(
-                        (!reduceMotion && send.phase == .sending)
-                            ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                            : .easeOut(duration: 0.2),
-                        value: borderPulse
-                    )
+                MotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 5, pulse: Self.dotPulse),
+                    color: palette.accent,
+                    isAnimated: shouldPulse
+                )
+                .frame(width: 5, height: 5)
+                .allowsHitTesting(false)
                 Text("Sending")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.inkSecondary)
@@ -1716,12 +1819,11 @@ private struct FeedLiveStatusCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var appeared = false
-    @State private var shimmerSweep = false
     @State private var isScrolledIntoView = true
 
     /// D-09: the dots, border pulse and shimmer run only while the Feed tab shows, the card is scrolled
-    /// into view, the app is visible and Reduce Motion is off. Otherwise the animated views are removed
-    /// (which really stops them) and the static card shows.
+    /// into view, the app is visible, Reduce Motion and Low Power Mode are off. Otherwise the static card
+    /// shows.
     private var shouldAnimate: Bool {
         isScrolledIntoView && surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
     }
@@ -1757,14 +1859,25 @@ private struct FeedLiveStatusCard: View {
         }
     }
 
-    private var showsShimmer: Bool {
+    /// The sweep belongs to Sending / Waiting; Working shows the dots instead.
+    private var hasShimmer: Bool {
         switch mode {
         case .sending, .waitingForReply:
-            return shouldAnimate
+            return true
         case .working:
             return false
         }
     }
+
+    private static let borderPulse = MotionPulse(restOpacity: 0.28, fromOpacity: 0.28, toOpacity: 0.56, period: 1.15)
+    private static let dotPulse = MotionPulse(
+        restOpacity: 0.35,
+        fromOpacity: 0.35,
+        toOpacity: 1.0,
+        fromOffsetY: 1.0,
+        toOffsetY: -3.0,
+        period: 0.6
+    )
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("FeedLiveStatusCard")
@@ -1792,46 +1905,23 @@ private struct FeedLiveStatusCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(accentColor.opacity(palette.isDark ? 0.10 : 0.08))
                 .overlay {
-                    if showsShimmer {
-                        GeometryReader { geo in
-                            let bandWidth = max(64, geo.size.width * 0.42)
-                            LinearGradient(
-                                colors: [.clear, accentColor.opacity(palette.isDark ? 0.18 : 0.14), .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: bandWidth)
-                            .offset(x: shimmerSweep ? geo.size.width : -bandWidth)
-                            .animation(
-                                .linear(duration: 1.55).repeatForever(autoreverses: false),
-                                value: shimmerSweep
-                            )
-                            .onAppear {
-                                shimmerSweep = false
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    shimmerSweep = true
-                                }
-                            }
-                            .onDisappear {
-                                shimmerSweep = false
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    if hasShimmer {
+                        MotionDecorationView(
+                            decoration: .shimmer(cornerRadius: 14, minimumBandWidth: 64, bandFraction: 0.42, period: 1.55),
+                            color: accentColor.opacity(palette.isDark ? 0.18 : 0.14),
+                            isAnimated: shouldAnimate
+                        )
                         .allowsHitTesting(false)
                     }
                 }
         }
         .overlay {
-            if shouldAnimate {
-                DeskRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(accentColor.opacity(pulse ? 0.56 : 0.28), lineWidth: 1)
-                }
-            } else {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(accentColor.opacity(0.28), lineWidth: 1)
-            }
+            MotionDecorationView(
+                decoration: .pulsingBorder(cornerRadius: 14, lineWidth: 1, pulse: Self.borderPulse),
+                color: accentColor,
+                isAnimated: shouldAnimate
+            )
+            .allowsHitTesting(false)
         }
         .animation(.easeInOut(duration: 0.24), value: mode)
         .opacity(appeared ? 1 : 0)
@@ -1843,11 +1933,6 @@ private struct FeedLiveStatusCard: View {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     appeared = true
                 }
-            }
-        }
-        .onChange(of: shouldAnimate) { _, active in
-            if !active {
-                shimmerSweep = false
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
@@ -1866,21 +1951,12 @@ private struct FeedLiveStatusCard: View {
                 .fill(accentColor)
                 .frame(width: 9, height: 9)
         } else {
-            HStack(spacing: 3.5) {
-                ForEach(0..<3, id: \.self) { index in
-                    DeskRepeatingPulse(
-                        animation: .easeInOut(duration: 0.6)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.16)
-                    ) { pulse in
-                        Circle()
-                            .fill(accentColor)
-                            .frame(width: 5.5, height: 5.5)
-                            .opacity(pulse ? 1.0 : 0.35)
-                            .offset(y: pulse ? -3.0 : 1.0)
-                    }
-                }
-            }
+            MotionDecorationView(
+                decoration: .bouncingDots(count: 3, diameter: 5.5, spacing: 3.5, stagger: 0.16, pulse: Self.dotPulse),
+                color: accentColor,
+                isAnimated: true
+            )
+            .allowsHitTesting(false)
         }
     }
 }
@@ -2074,6 +2150,7 @@ private func feedBlockContextMenuButtons(
 
 private struct FeedBubbleView: View, Equatable {
     let item: FeedItem
+    let spaceIsPrivateLocal: Bool
     let isStreaming: Bool
     let isBookmarked: Bool
     let referenceDate: Date
@@ -2082,6 +2159,7 @@ private struct FeedBubbleView: View, Equatable {
 
     nonisolated static func == (lhs: FeedBubbleView, rhs: FeedBubbleView) -> Bool {
         lhs.isStreaming == rhs.isStreaming
+            && lhs.spaceIsPrivateLocal == rhs.spaceIsPrivateLocal
             && lhs.item == rhs.item
             && lhs.isBookmarked == rhs.isBookmarked
             && lhs.referenceDate == rhs.referenceDate
@@ -2137,7 +2215,11 @@ private struct FeedBubbleView: View, Equatable {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                RichMarkdownView(text: item.text, isStreaming: isStreaming, isLocal: item.local)
+                RichMarkdownView(
+                    text: item.text,
+                    isStreaming: isStreaming,
+                    isLocal: item.local || spaceIsPrivateLocal
+                )
                     .equatable()
             }
             .padding(.horizontal, 13)
@@ -2181,27 +2263,9 @@ private struct FeedBubbleView: View, Equatable {
     }
 }
 
-struct InlineMarkdownCacheKey: Hashable, Sendable {
-    let text: String
-    let isDark: Bool
-}
-
-enum IOSInlineMarkdownCache {
-    static let shared = BoundedLRUCache<InlineMarkdownCacheKey, AttributedString>(
-        maxEntries: 1024,
-        maxTotalCost: 4 * 1024 * 1024
-    )
-
-    static func attributedString(for content: String, palette: DeskPalette) -> AttributedString {
-        let key = InlineMarkdownCacheKey(text: content, isDark: palette.isDark)
-        let byteCost = max(1, content.utf8.count)
-        return shared.getOrInsert(key, cost: byteCost) {
-            makeAttributedString(for: content, palette: palette)
-        }
-    }
-
-    /// Styles `content` without touching the cache. The streaming reply's open tail uses this: its
-    /// text changes on every update, so caching it would only evict settled rows (JND-113).
+/// Styles the inline Markdown of a growing reply's blocks. Not cached: each block is an `Equatable`
+/// view, so it is styled only when its text changes, and the text may belong to a private Space.
+enum IOSInlineMarkdown {
     static func makeAttributedString(for content: String, palette: DeskPalette) -> AttributedString {
         let prepared = FileLinkParser.prepareInlineMarkdown(content)
         guard var attributed = try? AttributedString(
@@ -2223,7 +2287,7 @@ enum IOSInlineMarkdownCache {
         return attributed
     }
 
-    /// Uncached styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
+    /// Styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
     /// order (heading or paragraph: one; list: one per item; other blocks: none).
     static func makeStyledPieces(for block: MarkdownBlock, palette: DeskPalette) -> [AttributedString] {
         switch block {
@@ -2239,51 +2303,50 @@ enum IOSInlineMarkdownCache {
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with dedicated SF Mono code cards.
 ///
-/// A settled row reads its blocks from the shared `MarkdownBlockCache` synchronously. The live row
-/// (`isStreaming`: the reply an agent is streaming) gets them from a `StreamingMarkdownRenderer`,
-/// which parses only the open tail, off the main actor, and never caches intermediate texts. Each
-/// block is its own `Equatable` view, so blocks that did not change are not rebuilt, and only the
-/// open tail's last blocks reveal new text over ~150 ms (JND-113).
+/// A row is one native text view (`IOSSelectableRichTextView`) unless it is live (`isStreaming`: the reply
+/// an agent is streaming) and its text grows on screen. Then it draws blocks from a
+/// `StreamingMarkdownRenderer`, which parses only the open tail, off the main actor. Each block is its
+/// own `Equatable` view, so blocks that did not change are not rebuilt, and only the open tail's last
+/// blocks reveal new text over ~150 ms (JND-113).
 struct RichMarkdownView: View, Equatable {
     let text: String
     var isStreaming: Bool = false
+    /// Whether the text is private, by itself or through its Space: decides how a copy of it is handled.
     var isLocal: Bool = false
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
     nonisolated static func == (lhs: RichMarkdownView, rhs: RichMarkdownView) -> Bool {
-        lhs.isStreaming == rhs.isStreaming && lhs.text == rhs.text
+        lhs.isStreaming == rhs.isStreaming && lhs.isLocal == rhs.isLocal && lhs.text == rhs.text
     }
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("RichMarkdownView")
-        if !isStreaming {
+        if let frame = renderer.growingFrame(for: text, isLive: isStreaming) {
+            // New live text reaches the renderer through `growingFrame` itself, so nothing here depends
+            // on which branch below is showing.
+            if frame.blocks.isEmpty {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Text(trimmed)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.inkPrimary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                RichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
+                    .equatable()
+            }
+        } else {
             IOSSelectableRichTextView(
                 text: text,
                 isLocal: isLocal,
                 fontSize: 14,
                 foregroundColor: UIColor(palette.inkPrimary),
+                isDark: palette.isDark,
                 linkColor: UIColor(palette.accent)
             )
                 .fixedSize(horizontal: false, vertical: true)
-        } else {
-        let frame = isStreaming
-            ? renderer.liveFrame(for: text)
-            : StreamingMarkdownFrame(blocks: renderer.settledBlocks(for: text), reveal: nil)
-        // New live text reaches the renderer through `liveFrame(for:)` itself, so nothing here
-        // depends on which branch below is showing.
-        if frame.blocks.isEmpty {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                Text(trimmed)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.inkPrimary)
-                    .textSelection(.enabled)
-            }
-        } else {
-            RichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
-                .equatable()
-        }
         }
     }
 }
@@ -2342,28 +2405,47 @@ private struct MarkdownBlockView: View, Equatable {
     }
 }
 
-/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
-/// view's `TimelineView` content re-renders at frame rate while a reveal runs, and it only changes
-/// which glyphs are drawn (`MarkdownRevealTextRenderer`), never the layout, so the row's height
-/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
-/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+/// Styles a block of the streaming reply's open tail once per update, outside the reveal, which runs
+/// again when it ends.
 private struct MarkdownRevealingBlock: View {
     let block: MarkdownBlock
     let isFirst: Bool
     let isQuoted: Bool
     let reveal: MarkdownBlockReveal
     @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        let _ = DeskBodyRunCounter.tick("MarkdownRevealingBlock")
+        MarkdownRevealTimeline(
+            block: block,
+            isFirst: isFirst,
+            isQuoted: isQuoted,
+            reveal: reveal,
+            pieces: IOSInlineMarkdown.makeStyledPieces(for: block, palette: palette)
+        )
+    }
+}
+
+/// The small leaf that reveals newly arrived text of the streaming reply over ~150 ms. Only this
+/// view's `TimelineView` content re-renders while a reveal runs, and it only changes
+/// which glyphs are drawn (`MarkdownRevealTextRenderer`), never the layout, so the row's height
+/// changes once per update exactly as before and scroll-follow sees the same geometry changes.
+/// Reduce Motion shows new text at once. The timing lives in DeskCore (`MarkdownBlockReveal`).
+private struct MarkdownRevealTimeline: View {
+    let block: MarkdownBlock
+    let isFirst: Bool
+    let isQuoted: Bool
+    let reveal: MarkdownBlockReveal
+    let pieces: [AttributedString]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped when the reveal ends so the timeline pauses.
     @State private var settleTick: UInt = 0
 
     var body: some View {
-        let _ = DeskBodyRunCounter.tick("MarkdownRevealingBlock")
+        let _ = DeskBodyRunCounter.tick("MarkdownRevealTimeline")
         let _ = settleTick
-        // Styled once per update, outside the timeline, and never cached (the text keeps changing).
-        let pieces = IOSInlineMarkdownCache.makeStyledPieces(for: block, palette: palette)
         let isAnimating = !reduceMotion && reveal.isAnimating(at: Date().timeIntervalSinceReferenceDate)
-        TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+        TimelineView(.animation(minimumInterval: StreamingTextReveal.frameInterval, paused: !isAnimating)) { context in
             let visibleUnits: Int? = isAnimating
                 ? reveal.visibleUnits(at: context.date.timeIntervalSinceReferenceDate)
                 : nil
@@ -2445,7 +2527,7 @@ private struct MarkdownRevealTextRenderer: TextRenderer {
     }
 }
 
-/// Draws one Markdown block. `styledPieces` (live tail) replaces the inline cache lookups;
+/// Draws one Markdown block. `styledPieces` (live tail) is its inline text, already styled;
 /// `revealFrame` (live tail) limits the drawn glyphs. Settled blocks pass `nil` for both.
 private struct MarkdownBlockContent: View {
     let block: MarkdownBlock
@@ -2578,7 +2660,7 @@ private struct MarkdownBlockContent: View {
         if let styledPieces, styledPieces.indices.contains(piece) {
             return Text(styledPieces[piece])
         }
-        return Text(IOSInlineMarkdownCache.attributedString(for: content, palette: palette))
+        return Text(IOSInlineMarkdown.makeAttributedString(for: content, palette: palette))
     }
 
     private func headingFont(for level: Int) -> Font {

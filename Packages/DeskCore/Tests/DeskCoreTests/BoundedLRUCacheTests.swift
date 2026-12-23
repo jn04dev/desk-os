@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import DeskCore
 
-@Suite("BoundedLRUCache & MarkdownBlockCache")
-struct MarkdownBlockCacheTests {
+@Suite("BoundedLRUCache")
+struct BoundedLRUCacheTests {
     @Test("BoundedLRUCache enforces maxEntries with true LRU promotion order")
     func lruEntryEvictionOrder() {
         let cache = BoundedLRUCache<String, Int>(maxEntries: 3, maxTotalCost: 100)
@@ -68,57 +68,5 @@ struct MarkdownBlockCacheTests {
         }
         #expect(cache.count <= 64)
         #expect(cache.totalCost <= 1024)
-    }
-
-    @Test("MarkdownBlockCache caches parsed blocks, matches MarkdownBlockParser.parse, and bounds memory")
-    func markdownBlockCacheBehavior() {
-        let cache = MarkdownBlockCache(maxEntries: 4, maxTotalBytes: 256)
-        let sample = """
-        # Heading
-
-        - Item **one**
-        - Item `two`
-
-        ```swift
-        let x = 42
-        ```
-        """
-
-        // Empty input returns empty without populating cache.
-        #expect(cache.blocks(for: "") == [])
-        #expect(cache.count == 0)
-
-        let parsed = cache.blocks(for: sample)
-        #expect(parsed == MarkdownBlockParser.parse(sample))
-        #expect(cache.stats.misses == 1)
-        #expect(cache.stats.hits == 0)
-
-        // Second lookup is a cache hit.
-        let cached = cache.blocks(for: sample)
-        #expect(cached == parsed)
-        #expect(cache.stats.hits == 1)
-
-        // Exceeding entry/byte budget evicts old entries cleanly.
-        for i in 0..<10 {
-            _ = cache.blocks(for: "Paragraph number \(i) with some extra text for byte accounting.")
-        }
-        #expect(cache.count <= 4)
-        #expect(cache.totalBytes <= 256)
-
-        cache.removeAll()
-        #expect(cache.count == 0)
-        #expect(cache.totalBytes == 0)
-    }
-
-    @Test("MarkdownBlockParser.parseCached returns identical AST via shared cache")
-    func sharedParseCached() {
-        MarkdownBlockCache.shared.removeAll()
-        let input = "## Shared Cache\n\nHello **world**."
-        let first = MarkdownBlockParser.parseCached(input)
-        let second = MarkdownBlockParser.parseCached(input)
-        #expect(first == MarkdownBlockParser.parse(input))
-        #expect(second == first)
-        #expect(MarkdownBlockCache.shared.count >= 1)
-        MarkdownBlockCache.shared.removeAll()
     }
 }

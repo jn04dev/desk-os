@@ -16,6 +16,8 @@ struct MacWorkspaceView: View {
     @Environment(\.deskPalette) private var palette
     @State private var sidebarWidth: CGFloat = 245
     @State private var filePreviewSplitFraction: CGFloat = 0.5
+    /// While the sidebar or split divider is dragged; the Feed keeps its width until then (`MacFeedWidthHold`).
+    @State private var isDividerMoving = false
     @State private var isFilePreviewFullWidth = false
     @State private var actionCache = MacWorkspaceActionCache()
     /// True once a collapsed Agenda rail has finished sliding away (JND-132); until then the Feed
@@ -49,7 +51,7 @@ struct MacWorkspaceView: View {
             if router.isSidebarExpanded {
                 MacSidebarView(store: store, router: router)
                     .frame(width: sidebarWidth)
-                MacSidebarResizeDivider(width: $sidebarWidth)
+                MacSidebarResizeDivider(width: $sidebarWidth, isMoving: $isDividerMoving)
             }
 
             VStack(spacing: 0) {
@@ -198,7 +200,8 @@ struct MacWorkspaceView: View {
                             totalWidth: totalW,
                             minLeftWidth: minLeft,
                             minRightWidth: minRight,
-                            splitFraction: $filePreviewSplitFraction
+                            splitFraction: $filePreviewSplitFraction,
+                            isMoving: $isDividerMoving
                         )
                         .frame(height: geo.size.height)
                         .offset(x: clampedLeft)
@@ -311,30 +314,7 @@ struct MacWorkspaceView: View {
 
             MacRolloverBannerView(store: store)
 
-            if let err = store.connectionError, !store.isConnected {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.waiting)
-                    Text(err)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Retry") {
-                        Task { await store.refreshNow() }
-                    }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.accent)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-                .background(palette.waiting.opacity(0.10))
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(palette.hairline).frame(height: 1)
-                }
-            }
+            MacOfflineBanner(store: store)
 
             // Keep MacFeedView mounted across Feed <-> Terminal <-> Files and top-nav switches so
             // ScrollView scroll offset stays intact; when `isActive == false`, MacFeedView freezes its
@@ -342,12 +322,14 @@ struct MacWorkspaceView: View {
             // (composer drafts remain persisted in `store.composerDrafts`).
             // Keep MacTerminalView conditional so its WebSocket disconnects cleanly when inactive.
             ZStack {
-                MacFeedView(
-                    store: store,
-                    router: router,
-                    isActive: isFeedActive
-                )
-                .equatable()
+                MacFeedWidthHold(isDividerMoving: isDividerMoving, isVisible: isFeedActive) {
+                    MacFeedView(
+                        store: store,
+                        router: router,
+                        isActive: isFeedActive
+                    )
+                    .equatable()
+                }
                 .environment(\.openURL, resolvedFeedOpenURLAction())
                 .opacity(store.selectedTab == .feed ? 1 : 0)
                 .deskSurfaceCovered(when: store.selectedTab != .feed)
@@ -380,6 +362,57 @@ private struct MacActiveVoiceBarHost: View {
     var body: some View {
         if store.voice.isOpen || store.voice.busyTakeoverPending || store.voice.pendingConfirm != nil {
             MacActiveVoiceBar(store: store)
+        }
+    }
+}
+
+/// "Connection lost" strip with Retry. Waits a moment before it shows: most drops reconnect at once, and a
+/// strip that flashes in and out would push the Feed below it down and up again.
+private struct MacOfflineBanner: View {
+    let store: DeskStore
+    @Environment(\.deskPalette) private var palette
+    @State private var isOverdue = false
+
+    private static let showDelay: Duration = .seconds(1.8)
+
+    private var isOffline: Bool {
+        store.connectionError != nil && !store.isConnected
+    }
+
+    var body: some View {
+        // A stack, not a Group: the task needs a view to hang on while there is nothing to show.
+        VStack(spacing: 0) {
+            if isOverdue, isOffline, let err = store.connectionError {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.waiting)
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Retry") {
+                        Task { await store.refreshNow() }
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(palette.waiting.opacity(0.10))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                }
+            }
+        }
+        .task(id: isOffline) {
+            isOverdue = false
+            guard isOffline else { return }
+            try? await Task.sleep(for: Self.showDelay)
+            guard !Task.isCancelled else { return }
+            isOverdue = true
         }
     }
 }
@@ -1043,7 +1076,10 @@ private struct MacSpaceTopBar: View {
 
 private struct MacSidebarResizeDivider: View {
     @Binding var width: CGFloat
+    @Binding var isMoving: Bool
     @State private var dragStart: CGFloat?
+    /// Also goes back to false when the drag is cancelled, which `onEnded` does not report.
+    @GestureState private var isPressed = false
 
     var body: some View {
         Rectangle()
@@ -1052,17 +1088,28 @@ private struct MacSidebarResizeDivider: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 1)
+                    .updating($isPressed) { _, pressed, _ in pressed = true }
                     .onChanged { value in
                         let start = dragStart ?? width
                         dragStart = start
+                        isMoving = true
                         width = min(320, max(215, start + value.translation.width))
                     }
-                    .onEnded { _ in dragStart = nil }
+                    .onEnded { _ in endDrag() }
             )
+            .onChange(of: isPressed) { _, pressed in
+                if !pressed { endDrag() }
+            }
+            .onDisappear { endDrag() }
             .overlay(alignment: .trailing) {
                 Rectangle().fill(Color.secondary.opacity(0.18)).frame(width: 1)
             }
             .accessibilityLabel("Resize Spaces sidebar")
+    }
+
+    private func endDrag() {
+        dragStart = nil
+        isMoving = false
     }
 }
 

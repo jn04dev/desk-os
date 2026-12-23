@@ -40,14 +40,21 @@ public final class SpaceFeedSlice {
     public private(set) var feedRevision: UInt64 = 0
     /// Monotonically incremented only when `items` or `groupedEntries` actually change (excludes optimistic sends).
     public private(set) var entriesRevision: UInt64 = 0
+    /// Different for every slice. A Space that goes away and comes back gets a new slice whose revisions start
+    /// over, so `entriesRevision` alone cannot tell the two apart.
+    public let generation: UInt64
     /// Monotonically incremented only when non-feed Space metadata (`label`, `status`, `summary`, etc.) changes.
     public private(set) var metadataRevision: UInt64 = 0
 
     @ObservationIgnored private var lastShowTurnReceipts: Bool = true
     @ObservationIgnored private var lastCanAccessLocalSpaces: Bool = true
 
+    private static var lastGeneration: UInt64 = 0
+
     public init(spaceKey: String) {
         self.spaceKey = spaceKey
+        Self.lastGeneration &+= 1
+        generation = Self.lastGeneration
         self.tailSignature = FeedTailSignature.make(
             spaceKey: spaceKey,
             items: [],
@@ -443,6 +450,16 @@ public struct SpaceFeedLRUCache: Sendable, Equatable {
         )
         promoteToMRU(spaceKey)
         evictIfNeeded()
+    }
+
+    public var hasRoom: Bool { entries.count < capacity }
+
+    /// Stores the feed of a Space nobody has opened yet, as the least-recently used one: it never pushes
+    /// out a viewed Space (nothing is stored without room) and is the first to go when one needs room.
+    public mutating func storePrefetched(spaceKey: String, feed: [FeedItem], totalCount: Int?, updatedAt: Double) {
+        guard hasRoom, entries[spaceKey] == nil else { return }
+        entries[spaceKey] = Entry(feed: feed, totalCount: totalCount, updatedAt: updatedAt, isPrivateLocal: false)
+        recencyOrder.insert(spaceKey, at: 0)
     }
 
     /// Marks an existing cached Space as most-recently used (e.g. when switching back to it).

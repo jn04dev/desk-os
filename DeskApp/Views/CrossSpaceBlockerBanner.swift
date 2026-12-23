@@ -16,7 +16,10 @@ struct CrossSpaceBlockerBanner: View {
     @State private var isSnippetExpanded = false
     @State private var showCustomReply = false
     @State private var customReply = ""
-    @State private var isResponding = false
+    /// The prompt being answered. Its card is already hidden, so the next one may be showing meanwhile.
+    @State private var respondingPromptID: String?
+
+    private var isResponding: Bool { respondingPromptID != nil }
 
     /// Stored chrome fact (recomputed once per snapshot, assigned only on change), not a per-read
     /// `store.snapshot` scan: Space feed updates do not re-run this banner.
@@ -84,20 +87,27 @@ struct CrossSpaceBlockerBanner: View {
 
     // MARK: - Header Row
 
+    private static let haloPulse = MotionPulse(
+        restOpacity: 0,
+        fromOpacity: 0.10,
+        toOpacity: 0.34,
+        fromScale: 0.92,
+        toScale: 1.16,
+        period: 1.15
+    )
+
     private func headerRow(for item: CrossSpaceBlockerItem) -> some View {
         HStack(spacing: 6) {
             ZStack {
-                // D-09: the halo pulses only while the app is visible and Reduce Motion is off.
-                // Otherwise the pulsing view is removed, which stops its animation, and no halo is
-                // drawn (the Reduce Motion look).
-                if surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion) {
-                    DeskRepeatingPulse(animation: .easeInOut(duration: 1.15).repeatForever(autoreverses: true)) { pulse in
-                        Circle()
-                            .fill(palette.blocked.opacity(pulse ? 0.34 : 0.10))
-                            .frame(width: 22, height: 22)
-                            .scaleEffect(pulse ? 1.16 : 0.92)
-                    }
-                }
+                // D-09: the halo pulses only while the app is visible, Reduce Motion and Low Power Mode
+                // are off. Otherwise no halo is drawn (the Reduce Motion look).
+                MotionDecorationView(
+                    decoration: .pulsingDisc(diameter: 22, pulse: Self.haloPulse),
+                    color: palette.blocked,
+                    isAnimated: surfaceVisibility.allowsRepeatingAnimation(reduceMotion: reduceMotion)
+                )
+                .frame(width: 22, height: 22)
+                .allowsHitTesting(false)
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(palette.blocked)
@@ -283,7 +293,7 @@ struct CrossSpaceBlockerBanner: View {
                     Button {
                         submitReply("allow_once", for: prompt)
                     } label: {
-                        Text(isResponding ? "Sending..." : "Allow Once")
+                        Text(respondingPromptID == prompt.id ? "Sending..." : "Allow Once")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 11)
@@ -378,7 +388,7 @@ struct CrossSpaceBlockerBanner: View {
 
                         Spacer(minLength: 4)
 
-                        if isResponding {
+                        if respondingPromptID == prompt.id {
                             ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "chevron.right")
@@ -535,7 +545,7 @@ struct CrossSpaceBlockerBanner: View {
 
     private func submitReply(_ text: String, for prompt: PermissionPrompt, clearCustomOnSuccess: Bool = false) {
         guard !isResponding else { return }
-        isResponding = true
+        respondingPromptID = prompt.id
         Task {
             let ok = await store.respondToPermission(prompt, responseText: text)
             if ok {
@@ -547,13 +557,13 @@ struct CrossSpaceBlockerBanner: View {
             } else {
                 DeskHaptics.warning()
             }
-            isResponding = false
+            respondingPromptID = nil
         }
     }
 
     private func submitOption(_ option: PromptOption, for prompt: PermissionPrompt) {
         guard !isResponding else { return }
-        isResponding = true
+        respondingPromptID = prompt.id
         Task {
             let ok = await store.respondToPermissionOption(prompt, option: option)
             if ok {
@@ -561,7 +571,7 @@ struct CrossSpaceBlockerBanner: View {
             } else {
                 DeskHaptics.warning()
             }
-            isResponding = false
+            respondingPromptID = nil
         }
     }
 }

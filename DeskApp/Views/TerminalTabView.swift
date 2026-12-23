@@ -378,6 +378,7 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         var observedCols: Int = 0
         var lastRenderedCols: Int = 0
         var lastRawAnsi: String = ""
+        private var patcher = TerminalRowPatcher()
 
         init(onSendBytes: @escaping ([UInt8]) -> Void) {
             self.onSendBytes = onSendBytes
@@ -389,9 +390,8 @@ private struct SwiftTermContainerView: UIViewRepresentable {
             sequence: Int,
             force: Bool
         ) {
-            let liveCols = observedCols > 0
-                ? observedCols
-                : (tv.terminalInputStateSnapshot()?.dimensions.cols ?? 0)
+            let size = tv.terminalInputStateSnapshot()?.dimensions
+            let liveCols = observedCols > 0 ? observedCols : (size?.cols ?? 0)
             let effectiveCols = liveCols > 0 ? liveCols : 46
 
             guard force || sequence != lastSequence || effectiveCols != lastRenderedCols else {
@@ -402,14 +402,18 @@ private struct SwiftTermContainerView: UIViewRepresentable {
             lastRawAnsi = rawAnsi
             lastRenderedCols = effectiveCols
 
-            // Clamp wide desktop horizontal rules (─, ━, ═, etc.) to exact SwiftTerm column width
-            // so separators render as 1 crisp line instead of wrapping into 4-8 lines.
-            let clamped = TerminalOutputNormalizer.normalize(rawAnsi, columns: effectiveCols)
-            let normalized = clamped
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\n", with: "\r\n")
-            let resetAndPayload = "\u{1B}[2J\u{1B}[H\u{1B}[0m" + normalized
-            tv.feed(text: resetAndPayload)
+            let lines = TerminalLineDiffBuffer.splitLines(rawAnsi.replacingOccurrences(of: "\r\n", with: "\n"))
+            let update = patcher.render(
+                lines,
+                columns: effectiveCols,
+                rows: size?.rows ?? 0,
+                redrawAll: force || size?.cols != effectiveCols
+            ) {
+                // Clamp wide desktop horizontal rules (─, ━, ═, etc.) to exact SwiftTerm column width
+                // so separators render as 1 crisp line instead of wrapping into 4-8 lines.
+                TerminalOutputNormalizer.normalize($0, columns: effectiveCols)
+            }
+            tv.feed(text: update.text)
         }
 
         func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {

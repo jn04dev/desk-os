@@ -409,13 +409,16 @@ public final class DeskAPIClient: Sendable {
     }
 
     /// Builds a WebSocket upgrade `URLRequest` for `/api/ws`, `/api/terminal/:paneId/ws`, or `/api/voicews`.
+    /// The server ends a socket when the session token that opened it expires (`sessionExpired`);
+    /// `forceRefreshSession` gets a new token first, which then lasts its full 15 minutes.
     public func makeWebSocketRequest(
         path: String,
         queryItems: [URLQueryItem] = [],
         voiceTicket: String? = nil,
         allowLocalUnlockHeader: Bool = true,
         expectedPairingGeneration: UInt64? = nil,
-        extraHeaders: [String: String] = [:]
+        extraHeaders: [String: String] = [:],
+        forceRefreshSession: Bool = false
     ) async throws -> URLRequest {
         let snapshot = await auth.currentRequestSnapshot()
         if let expectedPairingGeneration, snapshot.generation != expectedPairingGeneration {
@@ -441,7 +444,7 @@ public final class DeskAPIClient: Sendable {
             let effectiveToken: String
             if !isLoopback,
                let sessionToken = try await resolveDeviceSessionTokenIfApplicable(
-                   forceRefresh: false,
+                   forceRefresh: forceRefreshSession,
                    expectedGeneration: snapshot.generation,
                    expectedBaseURL: baseURL,
                    expectedDevice: snapshot.device
@@ -908,16 +911,29 @@ public final class DeskAPIClient: Sendable {
 
     /// Fetches a single Space's full feed via `GET /api/spaces/:spaceKey/feed?limit=<limit>` (used by `lazy-feeds-v1`).
     /// Decodes `locked: true` responses cleanly on HTTP 403/423 so private remote boundaries fail closed.
-    public func fetchSpaceFeed(spaceKey: String, limit: Int = 150) async throws -> SpaceFeedResponse {
+    /// With `isPrefetch` the system refuses the request on cellular, a hotspot or in Low Data Mode. Without
+    /// `allowLocalUnlockHeader` the server refuses a private Space even while private Spaces are unlocked.
+    public func fetchSpaceFeed(
+        spaceKey: String,
+        limit: Int = 150,
+        isPrefetch: Bool = false,
+        allowLocalUnlockHeader: Bool = true
+    ) async throws -> SpaceFeedResponse {
         let encodedSpace = encodePathSegment(spaceKey)
         let clampedLimit = max(1, min(limit, 150))
-        let built = try await buildRequest(
+        var built = try await buildRequest(
             method: "GET",
             path: "/api/spaces/\(encodedSpace)/feed",
             queryItems: [URLQueryItem(name: "limit", value: String(clampedLimit))],
             requiresAuth: true,
-            allowLocalUnlockHeader: true
+            allowLocalUnlockHeader: allowLocalUnlockHeader
         )
+        if isPrefetch {
+            #if !canImport(FoundationNetworking) // Linux has neither.
+            built.request.allowsExpensiveNetworkAccess = false
+            built.request.allowsConstrainedNetworkAccess = false
+            #endif
+        }
         let (data, http) = try await executeRaw(built, retrySessionOn401: true)
         if (200...299).contains(http.statusCode) {
             do {

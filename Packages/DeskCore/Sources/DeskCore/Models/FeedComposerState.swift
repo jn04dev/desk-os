@@ -174,6 +174,17 @@ public enum FeedComposerPolicy: Sendable {
     }
 }
 
+/// A composer draft on its way out, with what must still hold for a failed send to put it back.
+/// See `DeskStore.restoreFailedComposerDraft(_:)`.
+public struct TakenComposerDraft: Sendable, Equatable {
+    public let text: String
+    let spaceKey: String
+    let isPrivate: Bool
+    let pairingGeneration: UInt64
+    let privateContentRevision: UInt64
+    let spaceLifetimeGeneration: UInt64
+}
+
 /// In-memory per-Space Feed draft storage shared across iOS and macOS views.
 /// Kept strictly in RAM (never persisted to UserDefaults) so private `local: true` Space drafts
 /// never touch disk, while surviving Live Voice start/stop/takeover and tab/Space switches cleanly.

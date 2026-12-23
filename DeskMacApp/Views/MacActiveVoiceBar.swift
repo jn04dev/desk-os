@@ -1,4 +1,6 @@
+import AppKit
 import DeskCore
+import QuartzCore
 import SwiftUI
 
 /// Compact active-call bar shown ONLY while Live Voice is open, a takeover prompt is pending,
@@ -364,38 +366,120 @@ struct MacActiveVoiceBar: View {
     }
 }
 
-/// Isolated meter leaf so level updates never re-evaluate MacActiveVoiceBar buttons or popovers.
-/// The controller publishes at most 30 times a second; the bars are drawn in one `Canvas` with no
-/// per-bar views and no layout animation (JND-113 C2-04).
-private struct MacVoiceWaveformView: View {
+/// Live meter: the newest `barCount` levels as one Core Animation shape. New levels go straight from the
+/// controller to the layer, up to 30 times a second. Drawn by SwiftUI, each one would make the window's
+/// `NSHostingView` render again, with the whole Feed in it (see `MacMotionDecorationView`).
+private struct MacVoiceWaveformView: NSViewRepresentable {
     let voice: VoiceSessionController
     let barCount: Int
 
-    @Environment(\.deskPalette) private var palette
+    func makeNSView(context: Context) -> MacVoiceMeterLayerView {
+        MacVoiceMeterLayerView()
+    }
 
+    func updateNSView(_ view: MacVoiceMeterLayerView, context: Context) {
+        let palette = context.environment.deskPalette
+        view.update(
+            voice: voice,
+            barCount: barCount,
+            color: palette.voiceActive.resolve(in: context.environment).cgColor,
+            mutedColor: palette.inkTertiary.opacity(0.45).resolve(in: context.environment).cgColor
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacVoiceMeterLayerView, context: Context) -> CGSize? {
+        MacVoiceMeterLayerView.size(barCount: barCount)
+    }
+}
+
+/// Layer-backed host for the meter bars. Invisible to hit testing and accessibility.
+private final class MacVoiceMeterLayerView: NSView {
     private static let barWidth: CGFloat = 2.5
     private static let barSpacing: CGFloat = 2
     private static let maxBarHeight: CGFloat = 18
     private static let minBarHeight: CGFloat = 4
 
-    var body: some View {
-        let _ = DeskBodyRunCounter.tick("MacVoiceWaveformView")
-        let bars = Array(voice.waveformBars.suffix(barCount))
-        let color = voice.isMuted ? palette.inkTertiary.opacity(0.45) : palette.voiceActive
-        let width = CGFloat(bars.count) * Self.barWidth + CGFloat(max(0, bars.count - 1)) * Self.barSpacing
-        Canvas { context, size in
-            for (index, bar) in bars.enumerated() {
-                let height = min(size.height, max(Self.minBarHeight, CGFloat(bar) * Self.maxBarHeight))
-                let rect = CGRect(
-                    x: CGFloat(index) * (Self.barWidth + Self.barSpacing),
-                    y: (size.height - height) / 2,
-                    width: Self.barWidth,
-                    height: height
-                )
-                context.fill(Capsule().path(in: rect), with: .color(color))
+    private let bars = CAShapeLayer()
+    private var voice: VoiceSessionController?
+    private var barCount = 0
+    private var color = CGColor(gray: 0, alpha: 0)
+    private var mutedColor = CGColor(gray: 0, alpha: 0)
+    /// Number of the newest draw. An observation left over from an earlier one does nothing when it fires.
+    private var drawID = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    static func size(barCount: Int) -> CGSize {
+        let count = CGFloat(barCount)
+        return CGSize(width: count * barWidth + max(0, count - 1) * barSpacing, height: maxBarHeight)
+    }
+
+    func update(voice: VoiceSessionController, barCount: Int, color: CGColor, mutedColor: CGColor) {
+        self.voice = voice
+        self.barCount = barCount
+        self.color = color
+        self.mutedColor = mutedColor
+        if bars.superlayer == nil { layer?.addSublayer(bars) }
+        redraw()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        redraw()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        redraw()
+    }
+
+    /// Draws the current levels and draws again when they change, for as long as the view is in a window.
+    private func redraw() {
+        drawID += 1
+        guard let voice, let window else { return }
+        let id = drawID
+        let (levels, isMuted) = withObservationTracking {
+            (voice.waveformBars.suffix(barCount), voice.isMuted)
+        } onChange: { [weak self] in
+            // Called just before the value changes, so read it on the next turn.
+            Task { @MainActor [weak self] in
+                guard let self, self.drawID == id else { return }
+                self.redraw()
             }
         }
-        .frame(width: width, height: Self.maxBarHeight)
+
+        let path = CGMutablePath()
+        for (index, level) in levels.enumerated() {
+            let height = min(Self.maxBarHeight, max(Self.minBarHeight, CGFloat(level) * Self.maxBarHeight))
+            path.addRoundedRect(
+                in: CGRect(
+                    x: CGFloat(index) * (Self.barWidth + Self.barSpacing),
+                    y: (Self.maxBarHeight - height) / 2,
+                    width: Self.barWidth,
+                    height: height
+                ),
+                cornerWidth: Self.barWidth / 2,
+                cornerHeight: Self.barWidth / 2
+            )
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bars.contentsScale = window.backingScaleFactor
+        bars.fillColor = isMuted ? mutedColor : color
+        bars.path = path
+        CATransaction.commit()
     }
 }
 

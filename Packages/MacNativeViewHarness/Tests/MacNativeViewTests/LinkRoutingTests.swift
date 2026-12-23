@@ -88,7 +88,7 @@ final class LinkRoutingTests: XCTestCase {
         )
     }
 
-    static func onlyTextView(in hosted: HostedWindow<SingleMessageView>, line: UInt = #line) throws -> NSTextView {
+    static func onlyTextView<Root: View>(in hosted: HostedWindow<Root>, line: UInt = #line) throws -> NSTextView {
         let views = hosted.textViews
         XCTAssertEqual(views.count, 1, "expected one text view", line: line)
         return try XCTUnwrap(views.first, "the hosted message has no text view", line: line)

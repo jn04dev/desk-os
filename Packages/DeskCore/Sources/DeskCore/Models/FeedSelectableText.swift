@@ -16,7 +16,7 @@ import Foundation
 /// Link rules shared by the macOS and iOS selectable Feed text views.
 public enum FeedSelectableLinkRules {
     /// Parses one inline markdown piece (heading, paragraph or list item) the way the pre-1.5.2 Feed
-    /// `Text` path did (`MacInlineMarkdownCache` / `IOSInlineMarkdownCache`):
+    /// `Text` path did:
     /// `FileLinkParser.prepareInlineMarkdown` runs first, so `[label](file:///path with spaces.md)`
     /// stays a link and bare `/Users/...` file paths become links. Returns nil when the markdown
     /// parser rejects the text; callers then show it plain.
@@ -185,11 +185,11 @@ public enum FeedSelectableTextSizing {
 /// Measured sizes of one Feed message by layout width.
 ///
 /// Keyed by the exact width: a width SwiftUI has not asked about before (the Feed column widening
-/// when the Agenda rail closes, or narrowing when it opens) always re-measures. New text clears the
-/// cache. A handful of widths is kept so switching back and forth does not lay the text out again.
+/// when the Agenda rail closes, or narrowing when it opens) always re-measures. It belongs to one
+/// fixed text (`FeedFinishedText`), so other text never sees these sizes. A handful of widths is kept
+/// so switching back and forth does not lay the text out again.
 public struct FeedTextHeightCache: Sendable {
     public let capacity: Int
-    private var contentVersion: Int?
     private var entries: [(width: Double?, size: FeedTextSize)] = []
 
     public init(capacity: Int = 4) {
@@ -198,17 +198,9 @@ public struct FeedTextHeightCache: Sendable {
 
     public var count: Int { entries.count }
 
-    /// The size of the text at `contentVersion` laid out at `width` (nil: unconstrained), calling
-    /// `measure` only when this text has not been measured at this width yet.
-    public mutating func size(
-        contentVersion: Int,
-        width: Double?,
-        measure: (Double?) -> FeedTextSize
-    ) -> FeedTextSize {
-        if self.contentVersion != contentVersion {
-            self.contentVersion = contentVersion
-            entries.removeAll(keepingCapacity: true)
-        }
+    /// The size of the text laid out at `width` (nil: unconstrained), calling `measure` only when it
+    /// has not been measured at this width yet.
+    public mutating func size(width: Double?, measure: (Double?) -> FeedTextSize) -> FeedTextSize {
         if let hit = entries.first(where: { $0.width == width }) {
             return hit.size
         }
@@ -250,5 +242,34 @@ public enum AgendaRailLanePolicy {
     /// The Feed's trailing inset for the current lane state.
     public static func feedTrailingInset(reservesLane: Bool) -> Double {
         reservesLane ? laneWidth : 0
+    }
+}
+
+/// The width the macOS Feed uses while a divider or the window edge is dragged.
+///
+/// Each new width lays out every message again, so the Feed keeps the width it had and takes the lane's
+/// once the drag ends. It can not keep a width the lane no longer has room for: the ends of the lines
+/// would be cut off. It then steps below the lane's width, with room for the next part of the drag.
+public struct FeedWidthHold: Equatable, Sendable {
+    /// How far below a narrowing lane the Feed goes at once.
+    public static let narrowingStep: Double = 48
+
+    private var held: Double?
+
+    public init() {}
+
+    /// The Feed's width for its lane's current width. Asking again with the same values changes nothing.
+    /// A Feed that is not visible has no text to cut off and just waits for the end of the drag.
+    public mutating func width(lane: Double, isResizing: Bool, isVisible: Bool) -> Double {
+        let width: Double
+        if let held, isResizing, held <= lane || !isVisible {
+            width = held
+        } else if held != nil, isResizing {
+            width = max(1, lane - Self.narrowingStep)
+        } else {
+            width = lane
+        }
+        held = width
+        return width
     }
 }
