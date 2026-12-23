@@ -62,6 +62,38 @@ struct StaleRefreshTests {
         await store.snapshotStream.stop()
     }
 
+    @Test("A snapshot held back while hidden never displaces a newer answer, and a newer one is not lost")
+    func heldBackSnapshotAndRefresh() async throws {
+        let interval = 0.05
+        for heldBackDuringRequest in [false, true] {
+            let (store, transport) = try await HeldTransport.makeStore(
+                applying: Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false),
+                hiddenInterval: heldBackDuringRequest ? 60 : interval
+            )
+            store.setAppPresentation(.hidden)
+            store.handleSnapshotEvent(.snapshot(Privacy.fleet(tag: "1", policy: .off, generatedAt: 2_000, vaultPreview: false)))
+            let heldBack = Privacy.fleet(
+                tag: "held", policy: .off, generatedAt: heldBackDuringRequest ? 9_000 : 3_000, vaultPreview: false
+            )
+            if !heldBackDuringRequest { store.handleSnapshotEvent(.snapshot(heldBack)) }
+
+            transport.holdNext("/api/snapshot")
+            let refresh = Task { await store.refreshNow() }
+            #expect(await transport.waitForHeld("/api/snapshot"))
+            if heldBackDuringRequest { store.handleSnapshotEvent(.snapshot(heldBack)) }
+            // Past the time at which a held-back snapshot applies by itself.
+            try await Task.sleep(for: .seconds(interval * 4))
+            let answer = Privacy.fleet(tag: "rest", policy: .off, generatedAt: 5_000, vaultPreview: false)
+            transport.release("/api/snapshot", with: (try JSONEncoder().encode(answer), 200))
+            await refresh.value
+            #expect(store.liveSpace(forKey: "alpha")?.feed.last?.text == "alpha rest")
+
+            store.setAppPresentation(.visible)
+            #expect(store.liveSpace(forKey: "alpha")?.feed.last?.text == (heldBackDuringRequest ? "alpha held" : "alpha rest"))
+            await store.snapshotStream.stop()
+        }
+    }
+
     @Test("A refresh that nothing overtakes is applied")
     func undisturbedRefreshIsApplied() async throws {
         let (store, transport) = try await HeldTransport.makeStore(

@@ -1131,6 +1131,9 @@ public final class DeskStore {
 
     public func refreshNow() async {
         guard isPaired else { return }
+        // Held back since before this request, so older than its answer: applied on the way, it would make
+        // the answer look overtaken.
+        flushPendingHiddenSnapshot()
         let basis = snapshotRequestBasis
         let refreshGen = await auth.currentPairingGeneration()
         do {
@@ -3003,8 +3006,7 @@ public final class DeskStore {
     private func applySnapshot(_ incoming: DeskSnapshot, fromREST: Bool = false) {
         let signpostState = DeskSignpost.signposter.beginInterval(DeskSignpost.snapshotApply)
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.snapshotApply, signpostState) }
-        if fromREST {
-            // A REST snapshot is newer than anything the socket handed in while hidden.
+        if fromREST, let pending = pendingHiddenSnapshot, pending.snapshot.generatedAt <= incoming.generatedAt {
             discardPendingHiddenSnapshot()
         }
         isApplyingSnapshot = true
