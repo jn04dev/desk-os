@@ -51,4 +51,47 @@ final class AutoCopyTests: XCTestCase {
         textView.copy(nil)
         XCTAssertEqual(DeskMacClipboard.copies, [DeskMacClipboard.Copy(text: "Plain words", isLocal: true)])
     }
+
+    /// A Space can turn private, or open again, while its messages stay on screen with the same text.
+    func testAPrivacyChangeAloneChangesHowTheSameTextIsCopied() throws {
+        FeedFinishedTextStore.shared.removeAll()
+        let privacy = PrivacyState()
+        let hosted = HostedWindow(ChangingPrivacyMessage(privacy: privacy), size: NSSize(width: 720, height: 600))
+        defer { hosted.close() }
+        let textView = try LinkRoutingTests.onlyTextView(in: hosted)
+        let target = (textView.string as NSString).range(of: "drag selection")
+        guard target.location != NSNotFound else { return XCTFail("fixture text has no \"drag selection\"") }
+        XCTAssertEqual(FeedFinishedTextStore.shared.stats.count, 1)
+
+        for isLocal in [true, false, true] {
+            privacy.isLocal = isLocal
+            MacHarness.settle(hosted.host)
+            XCTAssertTrue(try LinkRoutingTests.onlyTextView(in: hosted) === textView, "the row must stay mounted")
+            if isLocal {
+                XCTAssertEqual(FeedFinishedTextStore.shared.stats.count, 0, "text that turned private leaves the shared store")
+            }
+
+            DeskMacClipboard.reset()
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            let start = MacHarness.windowPoint(ofCharacterAt: target.location, in: textView, edge: .leading)
+            let end = MacHarness.windowPoint(ofCharacterAt: NSMaxRange(target) - 1, in: textView, edge: .trailing)
+            MacHarness.drag(textView, from: start, to: end)
+            textView.copy(nil)
+            let copy = DeskMacClipboard.Copy(text: "drag selection", isLocal: isLocal)
+            XCTAssertEqual(DeskMacClipboard.copies, [copy, copy], "one copy from the drag, one from Command-C")
+        }
+    }
+}
+
+@MainActor @Observable
+private final class PrivacyState {
+    var isLocal = false
+}
+
+private struct ChangingPrivacyMessage: View {
+    let privacy: PrivacyState
+
+    var body: some View {
+        SingleMessageView(text: FeedFixtures.linkMessage, isLocal: privacy.isLocal, openURL: LinkRecorder().action)
+    }
 }

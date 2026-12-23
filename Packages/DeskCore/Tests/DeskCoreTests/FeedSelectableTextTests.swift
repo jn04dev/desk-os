@@ -296,6 +296,34 @@ struct FeedSelectableTextSourceGuardTests {
         }
     }
 
+    /// Copies of private text are concealed from other devices and clipboard managers. The server marks a
+    /// Space private without marking each of its messages, and it can do so while a message is on screen.
+    @Test("Both message bubbles pass on that their Space is private, and a change of that alone redraws them", arguments: [
+        ("DeskMacApp/Views/MacFeedView.swift", "MacFeedBubbleView", "MacFeedOptimisticBubbleView", ["MacFeedBubbleRow", "MacFeedEntriesListView"]),
+        ("DeskApp/Views/FeedTabView.swift", "FeedBubbleView", "FeedOptimisticBubbleView", ["FeedBubbleView"]),
+    ])
+    func bubblesPassOnSpacePrivacy(path: String, bubble: String, pendingBubble: String, equatables: [String]) throws {
+        #expect(try MacSourceGuard.structSource(named: bubble, in: path).contains("isLocal: item.local || spaceIsPrivateLocal"))
+        #expect(try MacSourceGuard.structSource(named: pendingBubble, in: path).contains("isLocal: send.isLocal || spaceIsPrivateLocal"))
+        for name in equatables {
+            let source = try MacSourceGuard.structSource(named: name, in: path)
+            #expect(source.contains("lhs.spaceIsPrivateLocal == rhs.spaceIsPrivateLocal"), "\(name)")
+        }
+    }
+
+    @Test("The markdown views hand their privacy to the native view, and the one that is Equatable compares it")
+    func markdownViewsPassOnPrivacy() throws {
+        let mac = try MacSourceGuard.structSource(named: "MacRichMarkdownView", in: "DeskMacApp/Views/MacFeedView.swift")
+        let ios = try MacSourceGuard.structSource(named: "RichMarkdownView", in: "DeskApp/Views/FeedTabView.swift")
+        #expect(mac.contains("isLocal: isLocal,"))
+        #expect(!mac.contains("static func =="), "if it becomes Equatable it has to compare isLocal")
+        #expect(ios.contains("isLocal: isLocal,"))
+        #expect(ios.contains("lhs.isLocal == rhs.isLocal"))
+        for path in [Self.macPath, Self.iosPath] {
+            #expect(try MacSourceGuard.strippedSource(path).contains("coordinator.isLocal = isLocal"), "\(path)")
+        }
+    }
+
     @Test("The Feed views keep no text cache of their own, which locking would not empty", arguments: [
         "DeskMacApp/Views/MacFeedView.swift",
         "DeskApp/Views/FeedTabView.swift",

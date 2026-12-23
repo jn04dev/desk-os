@@ -587,6 +587,7 @@ struct MacFeedView: View, Equatable {
                                         ForEach(renderState.optimisticSends) { pending in
                                             MacFeedOptimisticBubbleView(
                                                 send: pending,
+                                                spaceIsPrivateLocal: renderState.isPrivateLocal,
                                                 referenceDate: renderNow,
                                                 isAnimating: isActive
                                             )
@@ -1353,6 +1354,7 @@ private struct MacFeedBubbleRow: View, Equatable {
         let _ = DeskBodyRunCounter.tick("MacFeedBubbleRow")
         MacFeedBubbleView(
             item: item,
+            spaceIsPrivateLocal: spaceIsPrivateLocal,
             isStreaming: isStreaming,
             isBookmarked: isBookmarked,
             referenceDate: referenceDate
@@ -1949,6 +1951,7 @@ private enum MacFeedLiveStatusMode: Equatable, Sendable {
 /// Immediate right-aligned user bubble shown on Send before `desk-v2`'s transcript poll adds the real item.
 private struct MacFeedOptimisticBubbleView: View {
     let send: OptimisticFeedSend
+    let spaceIsPrivateLocal: Bool
     var referenceDate: Date = Date()
     var isAnimating: Bool = true
     @Environment(\.deskPalette) private var palette
@@ -2001,7 +2004,7 @@ private struct MacFeedOptimisticBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                MacRichMarkdownView(text: send.text)
+                MacRichMarkdownView(text: send.text, isLocal: send.isLocal || spaceIsPrivateLocal)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -2395,6 +2398,7 @@ private struct MacFeedActivityGroupRow: View, Equatable {
 
 private struct MacFeedBubbleView: View {
     let item: FeedItem
+    let spaceIsPrivateLocal: Bool
     var isStreaming: Bool = false
     var isBookmarked: Bool = false
     var referenceDate: Date = Date()
@@ -2430,7 +2434,11 @@ private struct MacFeedBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                MacRichMarkdownView(text: item.text, isStreaming: isStreaming, isLocal: item.local)
+                MacRichMarkdownView(
+                    text: item.text,
+                    isStreaming: isStreaming,
+                    isLocal: item.local || spaceIsPrivateLocal
+                )
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -2523,6 +2531,7 @@ enum MacInlineMarkdown {
 struct MacRichMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
+    /// Whether the text is private, by itself or through its Space: decides how a copy of it is handled.
     var isLocal: Bool = false
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()

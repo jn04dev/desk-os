@@ -91,6 +91,24 @@ final class IOSLinkInteractionTests: XCTestCase {
         }
     }
 
+    /// A Space can turn private while its messages stay on screen: copies made after that, of text or of a
+    /// link, carry the new flag although the text is the same.
+    func testAPrivacyChangeAloneChangesHowTheSameTextIsCopied() throws {
+        let (hosted, textView, coordinator) = try hostedCoordinator(recorder: LinkRecorder())
+        defer { hosted.close() }
+        let url = try XCTUnwrap(URL(string: "https://example.com/docs"))
+        for isLocal in [true, false] {
+            coordinator.isLocal = isLocal
+            DeskIOSClipboard.reset()
+            textView.selectedRange = NSRange(location: 0, length: 4)
+            textView.copy(nil)
+            coordinator.linkMenu(for: url).children.compactMap { $0 as? UIAction }
+                .first { $0.title == "Copy Link" }?
+                .performWithSender(nil, target: nil)
+            XCTAssertEqual(DeskIOSClipboard.copies.map(\.isLocal), [isLocal, isLocal])
+        }
+    }
+
     /// The real `UITextViewDelegate` entry points UIKit calls on a tap and a long press: a link gets
     /// Desk's action (never UIKit's default, which hands the link to `UIApplication.open`) and Desk's
     /// menu; a non-link item keeps UIKit's default action and menu.

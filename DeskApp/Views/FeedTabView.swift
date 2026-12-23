@@ -200,7 +200,11 @@ struct FeedTabView: View {
 
                                 // Immediate optimistic sent bubbles bridging the 1.5-3s transcript poll gap
                                 ForEach(state.optimisticSends) { pending in
-                                    FeedOptimisticBubbleView(send: pending, referenceDate: renderNow)
+                                    FeedOptimisticBubbleView(
+                                        send: pending,
+                                        spaceIsPrivateLocal: state.isPrivateLocal,
+                                        referenceDate: renderNow
+                                    )
                                 }
 
                                 // Unified live status card: smoothly bridges Sending -> Waiting for reply -> Agent Working
@@ -745,6 +749,7 @@ private struct FeedEntriesListView: View, Equatable {
         case .message(let item):
             FeedBubbleView(
                 item: item,
+                spaceIsPrivateLocal: state.isPrivateLocal,
                 isStreaming: entry.id == state.streamingEntryID,
                 isBookmarked: bookmarkedEntryIDs.contains(entry.id),
                 referenceDate: referenceDate,
@@ -1691,6 +1696,7 @@ private enum FeedLiveStatusMode: Equatable {
 /// Immediate right-aligned user bubble shown on Send before `desk-v2`'s transcript poll adds the real item.
 private struct FeedOptimisticBubbleView: View {
     let send: OptimisticFeedSend
+    let spaceIsPrivateLocal: Bool
     var referenceDate: Date = Date()
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1737,7 +1743,7 @@ private struct FeedOptimisticBubbleView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                RichMarkdownView(text: send.text)
+                RichMarkdownView(text: send.text, isLocal: send.isLocal || spaceIsPrivateLocal)
                     .equatable()
             }
             .padding(.horizontal, 13)
@@ -2144,6 +2150,7 @@ private func feedBlockContextMenuButtons(
 
 private struct FeedBubbleView: View, Equatable {
     let item: FeedItem
+    let spaceIsPrivateLocal: Bool
     let isStreaming: Bool
     let isBookmarked: Bool
     let referenceDate: Date
@@ -2152,6 +2159,7 @@ private struct FeedBubbleView: View, Equatable {
 
     nonisolated static func == (lhs: FeedBubbleView, rhs: FeedBubbleView) -> Bool {
         lhs.isStreaming == rhs.isStreaming
+            && lhs.spaceIsPrivateLocal == rhs.spaceIsPrivateLocal
             && lhs.item == rhs.item
             && lhs.isBookmarked == rhs.isBookmarked
             && lhs.referenceDate == rhs.referenceDate
@@ -2207,7 +2215,11 @@ private struct FeedBubbleView: View, Equatable {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                RichMarkdownView(text: item.text, isStreaming: isStreaming, isLocal: item.local)
+                RichMarkdownView(
+                    text: item.text,
+                    isStreaming: isStreaming,
+                    isLocal: item.local || spaceIsPrivateLocal
+                )
                     .equatable()
             }
             .padding(.horizontal, 13)
@@ -2299,12 +2311,13 @@ enum IOSInlineMarkdown {
 struct RichMarkdownView: View, Equatable {
     let text: String
     var isStreaming: Bool = false
+    /// Whether the text is private, by itself or through its Space: decides how a copy of it is handled.
     var isLocal: Bool = false
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
     nonisolated static func == (lhs: RichMarkdownView, rhs: RichMarkdownView) -> Bool {
-        lhs.isStreaming == rhs.isStreaming && lhs.text == rhs.text
+        lhs.isStreaming == rhs.isStreaming && lhs.isLocal == rhs.isLocal && lhs.text == rhs.text
     }
 
     var body: some View {
