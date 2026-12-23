@@ -121,6 +121,9 @@ final class VoiceAudioPump: @unchecked Sendable {
         /// audio its jitter cushion held, or the player ran out of audio. The cushion delays playout
         /// by up to its hold limit, so Echo Guard's tail runs from the later of this and receipt.
         var lastPlayoutUptime: TimeInterval?
+        /// Receipt of the last audible frame, and how much silence has been received since.
+        var lastAudibleReceivedUptime: TimeInterval?
+        var silenceSinceAudible: TimeInterval = 0
         var playbackDropUntilUptime: TimeInterval?
         var echoGuardBypassUntilUptime: TimeInterval?
         var hasUnackedPlaybackTurn = false
@@ -153,7 +156,8 @@ final class VoiceAudioPump: @unchecked Sendable {
         }
 
         /// Start of Echo Guard's playback tail: the later of the last frame's receipt and its known
-        /// playout (`nil` when no playback is live this turn).
+        /// playout, or the last audible sound once everything has played (`nil` when no playback is
+        /// live this turn).
         var echoGuardTailAnchor: TimeInterval? {
             guard let received = lastPlaybackReceivedUptime else { return nil }
             return max(received, lastPlayoutUptime ?? received)
@@ -185,6 +189,16 @@ final class VoiceAudioPump: @unchecked Sendable {
         mutating func notePlayout(nowUptime: TimeInterval) {
             guard !closed, lastPlaybackReceivedUptime != nil else { return }
             lastPlayoutUptime = max(lastPlayoutUptime ?? nowUptime, nowUptime)
+        }
+
+        /// The player ran out of audio, so all that was received has been heard. A reply ends in about
+        /// 0.45 s of silence, which cannot echo: the tail runs from the last audible frame's end.
+        /// Never from before that frame arrived, in case the engine has not scheduled it yet.
+        mutating func notePlayedOut(nowUptime: TimeInterval) {
+            guard !closed, lastPlaybackReceivedUptime != nil else { return }
+            let audibleEnd = max(nowUptime - silenceSinceAudible, lastAudibleReceivedUptime ?? nowUptime)
+            lastPlaybackReceivedUptime = audibleEnd
+            lastPlayoutUptime = audibleEnd
         }
 
         mutating func forgetPlaybackTurn() {
@@ -623,6 +637,7 @@ final class VoiceAudioPump: @unchecked Sendable {
         let nowUptime = clock()
         let uiNow = uiClock()
         let rms = AudioFrameCodec.normalizedRMS(pcm16: frame.pcm16)
+        let audible = AudioFrameCodec.isAudible(pcm16: frame.pcm16)
 
         let (accepted, urgent): (Bool, Bool) = lock.withLock {
             guard !state.closed else { return (false, false) }
@@ -643,6 +658,12 @@ final class VoiceAudioPump: @unchecked Sendable {
             state.hasUnackedPlaybackTurn = true
             state.lastPlaybackReceivedAt = now
             state.lastPlaybackReceivedUptime = nowUptime
+            if audible {
+                state.lastAudibleReceivedUptime = nowUptime
+                state.silenceSinceAudible = 0
+            } else {
+                state.silenceSinceAudible += Double(frame.pcm16.count / 2) / Double(frame.sampleRate)
+            }
             var urgent = false
             let guardActive = state.echoGuardActive(nowUptime: nowUptime)
             if guardActive != state.lastEchoGuardActive {
@@ -797,8 +818,7 @@ final class VoiceAudioPump: @unchecked Sendable {
         }
         let nowUptime = clock()
         let action: Action = lock.withLock {
-            // The player just finished the turn's audio: Echo Guard's tail runs from here.
-            state.notePlayout(nowUptime: nowUptime)
+            state.notePlayedOut(nowUptime: nowUptime)
             guard !state.closed, state.hasUnackedPlaybackTurn else { return .none }
             state.drainedDebounceToken &+= 1
             if state.link.status != .speaking {

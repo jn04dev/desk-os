@@ -84,6 +84,16 @@ public enum AudioFrameCodec {
         return AudioFrame(sampleRate: sampleRate, flags: flags, pcm16: payload)
     }
 
+    /// Whether any sample reaches the level Desk Server counts as reply sound (`SIGNAL_PEAK_THRESHOLD`,
+    /// about -49 dBFS). Anything below it is the silence the audio bridge pads a reply with.
+    public static func isAudible(pcm16: Data) -> Bool {
+        pcm16.withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count - 1, by: 2).contains { offset in
+                Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: Int16.self)).magnitude >= 120
+            }
+        }
+    }
+
     /// Computes normalized RMS energy in [0.0, 1.0] for little-endian Int16 PCM bytes.
     public static func normalizedRMS(pcm16: Data) -> Float {
         let sampleCount = pcm16.count / 2

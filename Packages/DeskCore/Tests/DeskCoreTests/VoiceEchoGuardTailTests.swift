@@ -69,9 +69,13 @@ struct VoiceEchoGuardTailTests {
     }
 
     /// Pushes one downlink frame and waits until the engine has it.
-    private func receivePlayback(_ ws: MockWebSocketTask, _ audio: MockAudioDuplexEngine) async throws {
+    private func receivePlayback(
+        _ ws: MockWebSocketTask,
+        _ audio: MockAudioDuplexEngine,
+        pcm16: Data = Data(repeating: 0x30, count: 640)
+    ) async throws {
         let before = audio.playedFramesCount()
-        let frame = try AudioFrameCodec.pack(pcm16: Data(repeating: 0x30, count: 640), sampleRate: 24_000)
+        let frame = try AudioFrameCodec.pack(pcm16: pcm16, sampleRate: 24_000)
         ws.pushIncoming(.data(frame))
         for _ in 0..<80 {
             if audio.playedFramesCount() == before + 1 { break }
@@ -137,6 +141,103 @@ struct VoiceEchoGuardTailTests {
         #expect(open == Self.speechPCM)
 
         controller.hangUp()
+    }
+
+    /// Digital silence of `seconds` at the 24 kHz downlink rate.
+    private func silence(_ seconds: Double) -> Data {
+        Data(count: Int(seconds * 24_000) * 2)
+    }
+
+    @Test("Once the player drains, the silence that ended the reply counts towards the tail")
+    func trailingSilenceDoesNotExtendTheTail() async throws {
+        let clock = FakeMonotonicClock(4_000.0)
+        let (controller, ws, audio) = try await startNativeCall(clock: clock)
+
+        // The reply's last sound, then 0.40 s of silence, all played out at t = 4000.50: the sound
+        // itself ended at t = 4000.10, so the tail ends at t = 4000.55.
+        try await receivePlayback(ws, audio)
+        try await receivePlayback(ws, audio, pcm16: silence(0.40))
+        clock.advance(by: 0.50)
+        audio.emitPlayoutDrained()
+
+        clock.advance(by: 0.049)
+        let guarded = try await sendSpeech(ws, audio)
+        #expect(guarded == Data(count: 640))
+
+        clock.advance(by: 0.002)
+        let open = try await sendSpeech(ws, audio)
+        #expect(open == Self.speechPCM)
+
+        // The next sound shuts the mic again on receipt, before it is played.
+        try await receivePlayback(ws, audio)
+        let nextReply = try await sendSpeech(ws, audio)
+        #expect(nextReply == Data(count: 640))
+
+        controller.hangUp()
+    }
+
+    @Test("Silence keeps the mic shut until the player has drained, and while the server is still speaking")
+    func silenceAloneDoesNotOpenTheMic() async throws {
+        let clock = FakeMonotonicClock(5_000.0)
+        let (controller, ws, audio) = try await startNativeCall(clock: clock)
+        ws.pushIncoming(.text(#"{"type":"state","state":"speaking"}"#))
+
+        // Sound is still queued behind a slow player when the silence arrives 0.5 s later.
+        try await receivePlayback(ws, audio)
+        clock.advance(by: 0.5)
+        try await receivePlayback(ws, audio, pcm16: silence(0.45))
+        clock.advance(by: 0.44)
+        let queued = try await sendSpeech(ws, audio)
+        #expect(queued == Data(count: 640))
+
+        // Drained, and the sound is over 0.45 s old, but this may only be a pause in the reply.
+        clock.advance(by: 0.1)
+        audio.emitPlayoutDrained()
+        clock.advance(by: 0.01)
+        let speaking = try await sendSpeech(ws, audio)
+        #expect(speaking == Data(count: 640))
+
+        ws.pushIncoming(.text(#"{"type":"state","state":"listening"}"#))
+        for _ in 0..<80 where controller.status != .listening {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let open = try await sendSpeech(ws, audio)
+        #expect(open == Self.speechPCM)
+
+        controller.hangUp()
+    }
+
+    @Test("A drain reported just after new sound arrived does not date the tail from before that sound")
+    func drainRacingNewSoundKeepsFullTail() async throws {
+        let clock = FakeMonotonicClock(6_000.0)
+        let (controller, ws, audio) = try await startNativeCall(clock: clock)
+
+        // A delayed burst: sound and the silence after it arrive together, and the player reports the
+        // end of the audio before them.
+        try await receivePlayback(ws, audio)
+        clock.advance(by: 0.3)
+        try await receivePlayback(ws, audio)
+        try await receivePlayback(ws, audio, pcm16: silence(0.45))
+        audio.emitPlayoutDrained()
+
+        clock.advance(by: 0.449)
+        let guarded = try await sendSpeech(ws, audio)
+        #expect(guarded == Data(count: 640))
+
+        controller.hangUp()
+    }
+
+    @Test("Audible means the server's own signal level: a peak of 120 of 32768")
+    func audibleThresholdMatchesServer() {
+        func frame(peak: Int16) -> Data {
+            [0, 3, peak, -2].withUnsafeBufferPointer { Data(buffer: $0) }
+        }
+        #expect(!AudioFrameCodec.isAudible(pcm16: Data()))
+        #expect(!AudioFrameCodec.isAudible(pcm16: frame(peak: 119)))
+        #expect(!AudioFrameCodec.isAudible(pcm16: frame(peak: -119)))
+        #expect(AudioFrameCodec.isAudible(pcm16: frame(peak: 120)))
+        #expect(AudioFrameCodec.isAudible(pcm16: frame(peak: -120)))
+        #expect(AudioFrameCodec.isAudible(pcm16: frame(peak: .min)))
     }
 
     @Test("Barge-in still opens the mic at once, and a late release from the flushed turn cannot re-arm the guard")
