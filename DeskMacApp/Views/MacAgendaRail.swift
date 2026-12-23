@@ -103,7 +103,9 @@ struct MacAgendaRail: View {
             undoQueue.commitNow()
         }
         .onChange(of: router.isAgendaRailExpanded) { _, expanded in
-            if !expanded { undoQueue.commitNow() }
+            // Collapsing the rail sends the pending answer. Opening a file does not: an Allow or Deny keeps
+            // its whole undo window (Esc) although the preview hides the rail.
+            if !expanded, !router.sidebars.isHiddenForPreview(.agenda) { undoQueue.commitNow() }
         }
         .accessibilityIdentifier("desk.telemetry-agenda-rail")
         .sheet(item: $selectedRow) { row in
@@ -679,7 +681,7 @@ private struct MacAgendaUndoToast: View {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53,
-                  router.isAgendaRailExpanded,
+                  router.isAgendaRailExpanded || router.sidebars.isHiddenForPreview(.agenda),
                   router.destination != .roadmap,
                   !router.showQuickJump,
                   !router.showSettings,

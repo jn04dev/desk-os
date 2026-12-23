@@ -25,6 +25,11 @@ public struct WorkspaceSidebars: Equatable, Sendable {
         expanded.contains(sidebar)
     }
 
+    /// Whether the open preview hid this sidebar, rather than the user.
+    public func isHiddenForPreview(_ sidebar: Sidebar) -> Bool {
+        hiddenForPreview.contains(sidebar)
+    }
+
     /// The user shows or hides a sidebar.
     public mutating func setExpanded(_ isExpanded: Bool, _ sidebar: Sidebar) {
         guard isExpanded != expanded.contains(sidebar) else { return }

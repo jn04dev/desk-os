@@ -141,6 +141,27 @@ struct WorkspaceSidebarsTests {
         Self.expect(sidebars, spaces: true, agenda: false)
     }
 
+    @Test("What a preview hid is told apart from what the user hid")
+    func hiddenByWhom() {
+        var sidebars = Self.sidebars(spaces: false, agenda: true)
+        #expect(!sidebars.isHiddenForPreview(.agenda))
+        sidebars.filePreviewChanged(isOpen: true, autoHides: true)
+        #expect(sidebars.isHiddenForPreview(.agenda))
+        #expect(!sidebars.isHiddenForPreview(.spaces))
+        sidebars.setExpanded(true, .agenda)
+        sidebars.setExpanded(false, .agenda)
+        #expect(!sidebars.isHiddenForPreview(.agenda))
+        sidebars.filePreviewChanged(isOpen: false, autoHides: true)
+        #expect(!sidebars.isHiddenForPreview(.agenda))
+    }
+
+    @Test("Opening a file never cuts short the undo window of an Allow or Deny")
+    func autoHideKeepsTheUndoWindow() throws {
+        let rail = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacAgendaRail.swift")
+        #expect(rail.contains("if !expanded, !router.sidebars.isHiddenForPreview(.agenda) { undoQueue.commitNow() }"))
+        #expect(rail.contains("router.isAgendaRailExpanded || router.sidebars.isHiddenForPreview(.agenda),"), "Esc still undoes")
+    }
+
     @Test("The setting is on until it is turned off, and is kept on this device")
     func settingPersists() throws {
         let suite = "desk.tests.auto-hide-sidebars.\(UUID().uuidString)"
@@ -200,12 +221,15 @@ struct FilePreviewLinkTests {
         "file:///Users/demo/01%20JN%20VAULT/Plan%20Notes/plan.md",
     ])
     func linksOpenThePreview(link: String) throws {
+        let suite = "desk.tests.preview-links.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let store = DeskStore(
             auth: DeskAuthManager(secretStore: InMemorySecretStore(), hardwareKeyStore: InMemoryHardwareKeyStore()),
             transport: MockHTTPTransport(),
             wsFactory: MockWebSocketFactory(),
             audioEngine: MockAudioDuplexEngine(),
-            defaults: try #require(UserDefaults(suiteName: "desk.tests.preview-links.\(UUID().uuidString)"))
+            defaults: defaults
         )
         var sidebars = WorkspaceSidebars()
         _ = store.openFileLink(try #require(URL(string: link)))
