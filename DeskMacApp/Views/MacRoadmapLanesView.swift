@@ -1,6 +1,33 @@
 import DeskCore
 import SwiftUI
 
+/// The row under the pointer. An object read only by the row backgrounds, so that moving the pointer
+/// repaints those and not the whole list.
+@MainActor @Observable
+private final class MacLaneHover {
+    var rowId: String?
+}
+
+private struct MacLaneRowBackground: View {
+    let hover: MacLaneHover
+    let rowId: String
+    let isProject: Bool
+    let index: Int
+    @Environment(\.deskPalette) private var palette
+
+    private var color: Color {
+        if hover.rowId == rowId { return palette.accent.opacity(0.07) }
+        if isProject { return palette.surface.opacity(0.65) }
+        return index % 2 == 1
+            ? (palette.isDark ? Color.white.opacity(0.015) : Color.black.opacity(0.014))
+            : Color.clear
+    }
+
+    var body: some View {
+        color
+    }
+}
+
 /// Collapsible `Project -> Milestone -> Parent -> Issue` outline paired with 6 live stage columns
 /// (`Backlog | Staged | Building | Review | Ready | Done`), matching `desk-v2`'s `LinearLanesMatrix`.
 struct MacRoadmapLanesView: View {
@@ -12,7 +39,7 @@ struct MacRoadmapLanesView: View {
     let onInspect: (LinearRoadmapInspectTarget) -> Void
 
     @Environment(\.deskPalette) private var palette
-    @State private var hoveredRowId: String?
+    @State private var hover = MacLaneHover()
 
     private let outlineMinWidth: CGFloat = 310
     private let stageColumnWidth: CGFloat = 96
@@ -87,14 +114,7 @@ struct MacRoadmapLanesView: View {
 
     @ViewBuilder
     private func laneRowView(_ row: LinearLaneRow, index: Int) -> some View {
-        let isHovered = hoveredRowId == row.id
-        let zebraBg: Color = {
-            if isHovered { return palette.accent.opacity(0.07) }
-            if case .project = row { return palette.surface.opacity(0.65) }
-            return index % 2 == 1
-                ? (palette.isDark ? Color.white.opacity(0.015) : Color.black.opacity(0.014))
-                : Color.clear
-        }()
+        let isProject = if case .project = row { true } else { false }
 
         HStack(spacing: 0) {
             outlineCell(for: row)
@@ -105,12 +125,16 @@ struct MacRoadmapLanesView: View {
             stageCells(for: row)
         }
         .frame(height: rowHeight)
-        .background(zebraBg)
+        .background(MacLaneRowBackground(hover: hover, rowId: row.id, isProject: isProject, index: index))
         .overlay(alignment: .bottom) {
             Rectangle().fill(palette.hairline.opacity(0.7)).frame(height: 0.75)
         }
         .onHover { hovering in
-            hoveredRowId = hovering ? row.id : (hoveredRowId == row.id ? nil : hoveredRowId)
+            if hovering {
+                hover.rowId = row.id
+            } else if hover.rowId == row.id {
+                hover.rowId = nil
+            }
         }
     }
 

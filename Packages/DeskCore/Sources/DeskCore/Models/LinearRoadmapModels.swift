@@ -107,18 +107,6 @@ public enum LinearIssueStateCategory: String, Equatable, Hashable, Sendable {
     public var isFinished: Bool {
         self == .completed || self == .canceled
     }
-
-    public var sortRank: Int {
-        switch self {
-        case .started: return 0
-        case .unstarted: return 1
-        case .triage: return 2
-        case .backlog: return 3
-        case .unknown: return 4
-        case .completed: return 5
-        case .canceled: return 6
-        }
-    }
 }
 
 public struct LinearIssue: Codable, Identifiable, Equatable, Hashable, Sendable {

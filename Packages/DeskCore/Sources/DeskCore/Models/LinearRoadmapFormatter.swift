@@ -43,36 +43,14 @@ public struct LinearDateSpan: Equatable, Hashable, Sendable {
     }
 }
 
-public struct LinearMilestoneMarker: Identifiable, Equatable, Hashable, Sendable {
-    public let milestone: LinearMilestone
-    public let date: Date?
-    public let totalIssues: Int
-    public let completedIssues: Int
-
-    public var id: String { milestone.id }
-
-    public init(milestone: LinearMilestone, date: Date?, totalIssues: Int, completedIssues: Int) {
-        self.milestone = milestone
-        self.date = date
-        self.totalIssues = totalIssues
-        self.completedIssues = completedIssues
-    }
-}
-
+/// A project the filters keep. `visibleIssues` are the issues its scope keeps, in roadmap order; they decide
+/// the inferred span and so the project order. The Lanes show every issue of the project.
 public struct LinearFilteredProject: Identifiable, Equatable, Sendable {
     public let project: LinearProject
     public let span: LinearDateSpan?
-    public let milestones: [LinearMilestone]
-    public let issuesByMilestoneId: [String: [LinearIssue]]
-    public let ungroupedIssues: [LinearIssue]
     public let visibleIssues: [LinearIssue]
-    public let milestoneMarkers: [LinearMilestoneMarker]
 
     public var id: String { project.id }
-
-    public var completedIssueCount: Int {
-        visibleIssues.filter { $0.stateCategory == .completed }.count
-    }
 }
 
 public struct LinearRGBColor: Equatable, Hashable, Sendable {
@@ -145,10 +123,11 @@ public enum LinearRoadmapFormatter {
     /// into a UTC start-of-day `Date` so calendar dates never shift across local timezones.
     public static func parseDate(_ raw: String?) -> Date? {
         guard let raw else { return nil }
+        if let day = parseServerDate(raw) { return day }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // Fast path: YYYY-MM-DD (exact 10 chars)
+        // YYYY-MM-DD (exact 10 chars)
         if trimmed.count == 10, let ymd = parseYMD(trimmed) {
             return ymd
         }
@@ -166,6 +145,54 @@ public enum LinearRoadmapFormatter {
             }
         }
         return nil
+    }
+
+    /// The two shapes the server sends, `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM:SS[.mmm]Z`, read with integer
+    /// arithmetic because a roadmap can hold thousands of them. Returns nil for anything else (another
+    /// offset, an impossible date or time, a year near the start of the Gregorian calendar), which
+    /// `parseDate` then hands to Foundation.
+    private static func parseServerDate(_ raw: String) -> Date? {
+        var raw = raw
+        return raw.withUTF8 { text -> Date? in
+            func number(_ range: Range<Int>) -> Int? {
+                var value = 0
+                for byte in text[range] {
+                    guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) else { return nil }
+                    value = value * 10 + Int(byte - UInt8(ascii: "0"))
+                }
+                return value
+            }
+
+            guard [10, 20, 24].contains(text.count),
+                  text[4] == UInt8(ascii: "-"), text[7] == UInt8(ascii: "-"),
+                  let year = number(0..<4), year >= 1600,
+                  let month = number(5..<7), (1...12).contains(month),
+                  let day = number(8..<10), day >= 1
+            else { return nil }
+            let isLeapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            let daysInMonth = switch month {
+            case 2: isLeapYear ? 29 : 28
+            case 4, 6, 9, 11: 30
+            default: 31
+            }
+            guard day <= daysInMonth else { return nil }
+
+            if text.count > 10 {
+                guard text[10] == UInt8(ascii: "T"), text[13] == UInt8(ascii: ":"), text[16] == UInt8(ascii: ":"),
+                      text[text.count - 1] == UInt8(ascii: "Z"),
+                      let hour = number(11..<13), hour < 24,
+                      let minute = number(14..<16), minute < 60,
+                      let second = number(17..<19), second < 60,
+                      text.count == 20 || (text[19] == UInt8(ascii: ".") && number(20..<23) != nil)
+                else { return nil }
+            }
+
+            // Days since 1970-01-01, counted from 1 March so that the leap day ends the year.
+            let shiftedYear = month > 2 ? year : year - 1
+            let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+            let days = shiftedYear * 365 + shiftedYear / 4 - shiftedYear / 100 + shiftedYear / 400 + dayOfYear - 719_468
+            return Date(timeIntervalSince1970: Double(days) * 86_400)
+        }
     }
 
     private static func parseYMD(_ text: String) -> Date? {
@@ -430,56 +457,11 @@ public enum LinearRoadmapFormatter {
                 }
             }
 
-            // 3. Sort milestones and partition issues into milestones vs ungrouped
-            let sortedMilestones = sortMilestones(project.milestones)
-            let validMilestoneIds = Set(sortedMilestones.map(\.id))
-
-            var grouped: [String: [LinearIssue]] = [:]
-            var ungrouped: [LinearIssue] = []
-
-            for issue in scopedIssues {
-                if let mId = issue.milestoneId, validMilestoneIds.contains(mId) {
-                    grouped[mId, default: []].append(issue)
-                } else {
-                    ungrouped.append(issue)
-                }
-            }
-
-            for mId in grouped.keys {
-                grouped[mId] = sortIssues(grouped[mId] ?? [])
-            }
-            let sortedUngrouped = sortIssues(ungrouped)
-            let sortedAllIssues = sortIssues(scopedIssues)
-
-            // Under `.myWork` when a project itself isn't owned by viewer, only show milestones containing viewer's issues
-            let displayedMilestones: [LinearMilestone]
-            if case .myWork = scope, !project.isMine {
-                displayedMilestones = sortedMilestones.filter { !(grouped[$0.id] ?? []).isEmpty }
-            } else {
-                displayedMilestones = sortedMilestones
-            }
-
-            let markers = displayedMilestones.map { m in
-                let mIssues = grouped[m.id] ?? []
-                let doneCount = mIssues.filter { $0.stateCategory == .completed }.count
-                return LinearMilestoneMarker(
-                    milestone: m,
-                    date: parseDate(m.targetDate),
-                    totalIssues: mIssues.count,
-                    completedIssues: doneCount
-                )
-            }
-
-            let span = projectSpan(for: project, issues: sortedAllIssues, today: today)
             results.append(
                 LinearFilteredProject(
                     project: project,
-                    span: span,
-                    milestones: displayedMilestones,
-                    issuesByMilestoneId: grouped,
-                    ungroupedIssues: sortedUngrouped,
-                    visibleIssues: sortedAllIssues,
-                    milestoneMarkers: markers
+                    span: projectSpan(for: project, issues: scopedIssues, today: today),
+                    visibleIssues: scopedIssues
                 )
             )
         }
@@ -519,37 +501,6 @@ public enum LinearRoadmapFormatter {
                 return lhs.milestone.name.localizedCaseInsensitiveCompare(rhs.milestone.name) == .orderedAscending
             }
         }.map(\.milestone)
-    }
-
-    public static func sortIssues(_ issues: [LinearIssue]) -> [LinearIssue] {
-        // Precompute state rank, priority rank, and parsed dueDate once
-        let keyed = issues.map { issue in
-            (
-                issue: issue,
-                stateRank: issue.stateCategory.sortRank,
-                priRank: normalizedPriorityRank(issue.priority),
-                dueDate: parseDate(issue.dueDate)
-            )
-        }
-        return keyed.sorted { lhs, rhs in
-            if lhs.stateRank != rhs.stateRank { return lhs.stateRank < rhs.stateRank }
-            if lhs.priRank != rhs.priRank { return lhs.priRank < rhs.priRank }
-            switch (lhs.dueDate, rhs.dueDate) {
-            case let (l?, r?) where l != r:
-                return l < r
-            case (.some, .none):
-                return true
-            case (.none, .some):
-                return false
-            default:
-                return lhs.issue.identifier.localizedStandardCompare(rhs.issue.identifier) == .orderedAscending
-            }
-        }.map(\.issue)
-    }
-
-    private static func normalizedPriorityRank(_ priority: Int) -> Int {
-        // Linear priority: 1=Urgent, 2=High, 3=Medium, 4=Low, 0=None
-        priority == 0 ? 99 : priority
     }
 
     /// Resolves blocker IDs to matching issues within the snapshot for read-only display.

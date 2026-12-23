@@ -14,27 +14,23 @@ struct RoadmapContentView: View {
     @State private var expandedProjectIds: Set<String> = []
     @State private var expandedMilestoneIds: Set<String> = []
     @State private var expandedParentIds: Set<String> = []
+    @State private var lanesCache = LinearLanesModelCache()
 
     private var roadmap: LinearRoadmapSnapshot? { store.linearRoadmap }
 
     var body: some View {
-        let filteredProjects: [LinearFilteredProject] = {
-            guard let roadmap, roadmap.available else { return [] }
-            return LinearRoadmapFormatter.filterProjects(
-                from: roadmap,
-                scope: scope,
-                status: statusFilter
-            )
-        }()
-        let rawProjects = filteredProjects.map(\.project)
-        let nightlySummary = LinearLanesFormatter.computeNightlyGoalsSummary(projects: rawProjects)
-        let laneExpandable = LinearLanesFormatter.collectLaneExpandableIds(projects: rawProjects, goalsOnly: goalsOnly)
-        let laneRows = LinearLanesFormatter.buildLaneTreeRows(
-            projects: rawProjects,
+        let lanes = lanesCache.model(
+            roadmap: roadmap,
+            scope: scope,
+            status: statusFilter,
+            goalsOnly: goalsOnly
+        )
+        let nightlySummary = lanes.nightlySummary
+        let laneExpandable = lanes.expandableIds
+        let laneRows = lanes.rows(
             expandedProjects: expandedProjectIds,
             expandedMilestones: expandedMilestoneIds,
-            expandedParents: expandedParentIds,
-            goalsOnly: goalsOnly
+            expandedParents: expandedParentIds
         )
         let isAllExpanded: Bool = {
             guard !laneExpandable.projectIds.isEmpty else { return false }
@@ -45,7 +41,7 @@ struct RoadmapContentView: View {
 
         VStack(spacing: 0) {
             filterHeader(
-                filteredProjects: filteredProjects,
+                filteredProjects: lanes.projects,
                 nightlySummary: nightlySummary,
                 isAllExpanded: isAllExpanded,
                 laneExpandable: laneExpandable
@@ -68,7 +64,7 @@ struct RoadmapContentView: View {
                 .background(palette.waiting.opacity(0.10))
             }
 
-            contentList(filteredProjects: filteredProjects, laneRows: laneRows, nightlySummary: nightlySummary)
+            contentList(filteredProjects: lanes.projects, laneRows: laneRows, nightlySummary: nightlySummary)
         }
         .task {
             await store.loadLinearRoadmap()
@@ -78,7 +74,7 @@ struct RoadmapContentView: View {
     // MARK: - Compact Lanes Filter Header
 
     private func filterHeader(
-        filteredProjects: [LinearFilteredProject],
+        filteredProjects: [LinearProject],
         nightlySummary: LinearNightlyGoalsSummary,
         isAllExpanded: Bool,
         laneExpandable: LinearLaneExpandableIds
@@ -265,7 +261,7 @@ struct RoadmapContentView: View {
 
     @ViewBuilder
     private func contentList(
-        filteredProjects: [LinearFilteredProject],
+        filteredProjects: [LinearProject],
         laneRows: [LinearLaneRow],
         nightlySummary: LinearNightlyGoalsSummary
     ) -> some View {
