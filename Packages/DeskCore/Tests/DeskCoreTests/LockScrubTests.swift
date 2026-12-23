@@ -27,6 +27,7 @@ struct LockScrubTests {
             var space = space
             space["summary"] = "Private local Space (content hidden on remote view)"
             space["lastLine"] = nil
+            space["gitBranch"] = nil
             space["panes"] = (space["panes"] as? [[String: Any]])?.map {
                 $0.merging(["title": "[Private local pane]", "cwd": NSNull(), "local": true]) { $1 }
             }
@@ -91,6 +92,55 @@ struct LockScrubTests {
         )))
         #expect(try Privacy.leakedText(store).isEmpty)
         #expect(store.privateContentRevision == lockedRevision, "locked already: nothing more to clear")
+        await store.snapshotStream.stop()
+    }
+
+    @Test("The snapshot that locks is redacted even when only part of it still shows private content")
+    func partlyHiddenSnapshotIsRedacted() async throws {
+        typealias F = DeskChromeStateTests
+        let (store, _) = try await HeldTransport.makeStore(
+            applying: Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false)
+        )
+        let hidden = try Self.hiddenByServer(Privacy.fleet(tag: "1", policy: .timeout15m, generatedAt: 2_000, vaultPreview: false))
+        let prompt = PermissionPrompt(
+            id: "perm", spaceKey: "vault", spaceLabel: "VAULT", paneId: "w-vault:p1", agent: .claude,
+            promptText: "\(Privacy.marker)prompt", kind: .approval, detectedAt: 1, local: true
+        )
+        store.handleSnapshotEvent(.snapshot(F.snapshot(
+            hidden.spaces, permissions: [prompt], generatedAt: 2_000, security: hidden.resolvedSecurity
+        )))
+        #expect(try Privacy.leakedText(store).isEmpty)
+        #expect(store.snapshot.permissions.isEmpty)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("What the old connection still had to say is dropped, and the stream starts over")
+    func oldConnectionIsDropped() async throws {
+        let socket = MockWebSocketTask()
+        socket.pushIncoming(try Privacy.encodeWsSnapshot(
+            Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false)
+        ))
+        let factory = CountingSocketFactory(first: socket)
+        let store = DeskStore(
+            auth: try await Privacy.makePairedAuth(),
+            transport: HeldTransport(),
+            wsFactory: factory,
+            audioEngine: MockAudioDuplexEngine(),
+            defaults: UserDefaults(suiteName: "LockScrub-\(UUID().uuidString)")!,
+            startupSnapshotFallbackDelay: 0.5
+        )
+        await store.bootstrap()
+        #expect(try !Privacy.leakedText(store).isEmpty)
+
+        socket.pushIncoming(try Privacy.encodeWsSnapshot(
+            Privacy.fleet(tag: "1", policy: .timeout15m, generatedAt: 2_000, vaultPreview: false)
+        ))
+        socket.pushIncoming(try Privacy.encodeWsSnapshot(
+            Privacy.fleet(tag: "2", policy: .timeout15m, generatedAt: 3_000, vaultPreview: false)
+        ))
+        #expect(await pollUntil { factory.count == 2 })
+        #expect(store.localLockMode == .timeout15m)
+        #expect(try Privacy.leakedText(store).isEmpty)
         await store.snapshotStream.stop()
     }
 
@@ -210,5 +260,23 @@ struct LockScrubTests {
         #expect(style(isDark: false, isPrivate: true) == text)
         #expect(!FeedFinishedTextStore.shared.holds(key(isDark: false)))
         await store.snapshotStream.stop()
+    }
+}
+
+/// Hands out `first`, then silent sockets.
+private final class CountingSocketFactory: DeskWebSocketFactory, @unchecked Sendable {
+    private let lock = NSLock()
+    private let first: MockWebSocketTask
+    private var made = 0
+
+    init(first: MockWebSocketTask) { self.first = first }
+
+    var count: Int { lock.withLock { made } }
+
+    func makeTask(with request: URLRequest) -> DeskWebSocketTaskProtocol {
+        lock.withLock {
+            made += 1
+            return made == 1 ? first : MockWebSocketTask()
+        }
     }
 }

@@ -1487,15 +1487,16 @@ public final class DeskStore {
         {
             return true
         }
-        let lockedAwayKeys = Set(incoming.spaces.filter(\.isLockedAway).map(\.spaceKey))
+        let lockedAwayKeys = Set(incoming.spaces.filter(\.hasPlaceholders).map(\.spaceKey))
         guard !lockedAwayKeys.isEmpty else { return false }
-        return untrackedSnapshot.spaces.contains { lockedAwayKeys.contains($0.spaceKey) && !$0.isLockedAway }
+        return untrackedSnapshot.spaces.contains { lockedAwayKeys.contains($0.spaceKey) && !$0.isFullyLockedAway }
     }
 
     /// The lock for a tightening that arrives with `incoming`. Runs before anything of `incoming` is
-    /// applied and returns what may be applied: a snapshot the server sent out just before it began to hide
-    /// private content is redacted here.
+    /// applied and returns what may be applied: the server can have put the snapshot together just before it
+    /// began to hide private content, so it is redacted here whatever it holds.
     private func lockForServerTightening(_ incoming: DeskSnapshot) -> DeskSnapshot {
+        let wasUnlocked = isLocalUnlocked
         localUnlockExpiryTask?.cancel()
         localUnlockExpiryTask = nil
         isLocalUnlocked = false
@@ -1503,20 +1504,27 @@ public final class DeskStore {
         backgroundedSinceLocalUnlock = false
         localUnlockGeneration &+= 1
         securityPolicyEpoch &+= 1
+        // As for a lock made here: the stream starts over below, and what is left of this one is dropped.
+        snapshotStreamGeneration &+= 1
         // A Space that only now turned private is private in `incoming` alone.
         redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces + incoming.spaces)
         let shouldDisconnectTerminal = incoming.spaces.contains {
             $0.spaceKey == effectiveSelectedSpaceKey && $0.isPrivateLocal
         }
+        let pairing = pairingGeneration
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.pairingGeneration == pairing else { return }
             await self.auth.clearLocalUnlockSession()
             if shouldDisconnectTerminal {
                 await self.terminalStream.disconnect()
             }
+            if wasUnlocked {
+                _ = try? await self.api.localLock()
+            }
+            guard self.isPaired, self.pairingGeneration == pairing else { return }
+            await self.reconnectSnapshotStream()
         }
-        let isAlreadyRedacted = incoming.spaces.allSatisfy { !$0.isPrivateLocal || $0.isLockedAway }
-        return isAlreadyRedacted ? incoming : Self.redactedSnapshotForLockedState(incoming)
+        return Self.redactedSnapshotForLockedState(incoming)
     }
 
     public func lockLocalSpaces(notifyServer: Bool = true, showFeedback: Bool = true) async {

@@ -12,11 +12,20 @@ enum LockedAwayContent {
 }
 
 extension Space {
-    /// Whether this private Space came with placeholders in place of its content.
-    var isLockedAway: Bool {
+    /// Whether any part of this private Space is a placeholder: whoever sent it does not show private content.
+    var hasPlaceholders: Bool {
         isPrivateLocal
             && (LockedAwayContent.summaries.contains(summary)
                 || panes.contains { LockedAwayContent.paneTitles.contains($0.title) }
-                || feed.contains { $0.local && LockedAwayContent.feedTexts.contains($0.text) })
+                || feed.contains { LockedAwayContent.feedTexts.contains($0.text) })
+    }
+
+    /// Whether nothing but placeholders is left of this private Space's content.
+    var isFullyLockedAway: Bool {
+        isPrivateLocal
+            && LockedAwayContent.summaries.contains(summary)
+            && panes.allSatisfy { LockedAwayContent.paneTitles.contains($0.title) && $0.cwd == nil }
+            && feed.allSatisfy { LockedAwayContent.feedTexts.contains($0.text) }
+            && lastLine == nil && gitBranch == nil && activeQueuedPrompts.isEmpty
     }
 }
