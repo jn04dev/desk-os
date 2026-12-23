@@ -85,6 +85,7 @@ private struct MacFeedRenderState {
     let workingPhaseText: String
     let tailSignature: FeedTailSignature
     let feedRevision: UInt64
+    let sliceGeneration: UInt64
     let entriesRevision: UInt64
     let metadataRevision: UInt64
 
@@ -112,6 +113,7 @@ private struct MacFeedRenderState {
             feedRevision: 0
         ),
         feedRevision: 0,
+        sliceGeneration: 0,
         entriesRevision: 0,
         metadataRevision: 0
     )
@@ -153,6 +155,7 @@ private struct MacFeedRenderState {
             workingPhaseText: slice.workingPhaseText,
             tailSignature: slice.tailSignature,
             feedRevision: slice.feedRevision,
+            sliceGeneration: slice.generation,
             entriesRevision: slice.entriesRevision,
             metadataRevision: slice.metadataRevision
         )
@@ -575,6 +578,7 @@ struct MacFeedView: View, Equatable {
                                             isWorking: renderState.isActivelyWorking
                                         ),
                                         showEmptyPlaceholder: showEmptyPlaceholder,
+                                        sliceGeneration: renderState.sliceGeneration,
                                         entriesRevision: renderState.entriesRevision,
                                         metadataRevision: renderState.metadataRevision,
                                         bookmarkedEntryIDs: bookmarkedEntryIDs,
@@ -1127,6 +1131,8 @@ private struct MacFeedEntriesListView: View, Equatable {
     /// The assistant reply being streamed right now (`FeedStreamingTail`), if any.
     let streamingEntryId: String?
     let showEmptyPlaceholder: Bool
+    /// Tells apart two slices of one Space, whose revisions both start at zero.
+    let sliceGeneration: UInt64
     let entriesRevision: UInt64
     let metadataRevision: UInt64
     let bookmarkedEntryIDs: Set<String>
@@ -1147,6 +1153,7 @@ private struct MacFeedEntriesListView: View, Equatable {
             && lhs.openDecisionCount == rhs.openDecisionCount
             && lhs.showEmptyPlaceholder == rhs.showEmptyPlaceholder
             && lhs.streamingEntryId == rhs.streamingEntryId
+            && lhs.sliceGeneration == rhs.sliceGeneration
             && lhs.entriesRevision == rhs.entriesRevision
             && lhs.metadataRevision == rhs.metadataRevision
             && lhs.bookmarkedEntryIDs == rhs.bookmarkedEntryIDs
