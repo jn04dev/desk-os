@@ -66,12 +66,12 @@ public final class DeskStore {
 
     public static let defaultStartupSnapshotFallbackDelay: TimeInterval = 1.5
     public static let defaultLazyFeedRestFallbackDelay: TimeInterval = 0.4
+    /// While no Desk window is visible, snapshots are applied at most this often (newest wins).
+    public static let defaultHiddenSnapshotApplyInterval: TimeInterval = 1.0
     /// How long nothing must have been opened before feeds are loaded ahead of time.
     public static let defaultFeedPrefetchDelay: TimeInterval = 2
     /// At most this many Spaces are loaded ahead and still unopened.
     static let maxUnopenedPrefetchedFeeds = 3
-    /// While no Desk window is visible, snapshots are applied at most this often (newest wins).
-    public static let defaultHiddenSnapshotApplyInterval: TimeInterval = 1.0
 
     // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
     public private(set) var localLockMode: LocalLockMode = .off
