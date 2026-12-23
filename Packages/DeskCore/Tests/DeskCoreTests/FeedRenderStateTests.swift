@@ -52,6 +52,16 @@ struct FeedRenderStateTests {
         #expect(finished.hasSameList(as: before))
     }
 
+    @Test("A Space that went away and came back draws again, even at the same revision")
+    func rebuiltSliceDrawsAgain() {
+        let before = SpaceFeedSlice(spaceKey: "alpha")
+        Self.update(before, F.space("alpha", number: 1, status: .idle, feed: F.feed("alpha", count: 5)))
+        let after = SpaceFeedSlice(spaceKey: "alpha")
+        Self.update(after, F.space("alpha", number: 1, status: .idle, feed: F.feed("alpha", count: 5, tail: "Newer reply")))
+        #expect(before.entriesRevision == after.entriesRevision)
+        #expect(!FeedRenderState(slice: after).hasSameList(as: FeedRenderState(slice: before)))
+    }
+
     @Test("Everything the list draws makes it draw again")
     func changesInsideTheListReachIt() {
         let slice = SpaceFeedSlice(spaceKey: "alpha")

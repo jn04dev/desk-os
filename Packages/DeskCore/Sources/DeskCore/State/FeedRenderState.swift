@@ -14,6 +14,7 @@ public struct FeedRenderState: Sendable {
     public let artifacts: [ArtifactPreview]
     public let entries: [FeedDisplayEntry]
     public let entriesRevision: UInt64
+    public let sliceGeneration: UInt64
     public let optimisticSends: [OptimisticFeedSend]
     public let isActivelyWorking: Bool
     public let workingPhaseText: String
@@ -36,6 +37,7 @@ public struct FeedRenderState: Sendable {
         artifacts = slice?.artifacts ?? []
         self.entries = entries
         entriesRevision = slice?.entriesRevision ?? 0
+        sliceGeneration = slice?.generation ?? 0
         optimisticSends = slice?.optimisticSends ?? []
         isActivelyWorking = isWorking
         workingPhaseText = slice?.workingPhaseText ?? ""
@@ -65,11 +67,12 @@ public struct FeedRenderState: Sendable {
     }
 
     /// True when the list would draw the same as for `other`, without walking its rows: `entriesRevision`
-    /// changes with every change to `entries`. Only what the list shows counts, so an optimistic send, a new
+    /// changes with every change to a slice's `entries`, and `sliceGeneration` tells slices apart. Only what the list shows counts, so an optimistic send, a new
     /// phase text or a status flip leaves up to 150 rows alone.
     public func hasSameList(as other: FeedRenderState) -> Bool {
         hasSlice == other.hasSlice
             && spaceKey == other.spaceKey
+            && sliceGeneration == other.sliceGeneration
             && entriesRevision == other.entriesRevision
             && streamingEntryID == other.streamingEntryID
             && showsEmptyPlaceholder == other.showsEmptyPlaceholder

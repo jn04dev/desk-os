@@ -158,8 +158,9 @@ struct FeedTabView: View {
             store: store,
             openArtifact: onOpenArtifact,
             openDecisions: onOpenDecisions,
-            presentSendToSpace: { sendToSpacePayload = $0 },
-            presentShare: { shareMarkdownItem = $0 }
+            // Only the bindings: capturing the view would keep `runtimeCache` and its Feed copy alive for good.
+            presentSendToSpace: { [payload = $sendToSpacePayload] in payload.wrappedValue = $0 },
+            presentShare: { [item = $shareMarkdownItem] in item.wrappedValue = $0 }
         )
         runtimeCache.rowActions = created
         return created
