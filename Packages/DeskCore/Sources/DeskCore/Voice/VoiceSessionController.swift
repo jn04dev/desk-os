@@ -292,6 +292,15 @@ public final class VoiceSessionController {
     @ObservationIgnored private var micLivenessTask: Task<Void, Never>?
     @ObservationIgnored private var listeningWatchdogBaselineUptime: TimeInterval?
     @ObservationIgnored private var sampleRateIn: Int = 16_000
+    /// True from the start of a call until the server's first `ready`.
+    @ObservationIgnored private var isAwaitingFirstReady = false
+    /// The user's mute choice made while `isAwaitingFirstReady`; sent to the server once `ready` arrives.
+    @ObservationIgnored private var pendingMute: Bool? {
+        didSet {
+            let next = pendingMute
+            pump?.updateLink { $0.pendingMute = next }
+        }
+    }
 
     public init(
         api: DeskAPIClient,
@@ -377,6 +386,8 @@ public final class VoiceSessionController {
         isDirectLocalAudio = false
         activeSessionId = nil
         isMuted = false
+        isAwaitingFirstReady = true
+        pendingMute = nil
         isAudioPaused = false
         isAutoRecoveringMic = false
         autoMicRecoveryAttempts = 0
@@ -422,6 +433,9 @@ public final class VoiceSessionController {
                     errorMessage = "\(presentation.title): \(presentation.message)"
                     status = .off
                     isOpen = false
+                    isMuted = false
+                    isAwaitingFirstReady = false
+                    pendingMute = nil
                     syncNowPlaying()
                     return
                 }
@@ -466,6 +480,18 @@ public final class VoiceSessionController {
                 engineStatus = eng
             }
             isDirectLocalAudio = resp.audioTransport == .direct
+            if isDirectLocalAudio, isMuted {
+                // Desk cannot mute the Mac's own microphone in a direct call, so a call the user already
+                // muted must not go live. The voice socket is not open yet, so nothing has been captured.
+                hangUp()
+                errorMessage = "Live Voice stopped: You muted before it connected, and this call uses the Mac's own microphone, which Desk cannot mute. Start Live Voice again, then press f6 in agy to mute."
+                status = .error
+                syncNowPlaying()
+                return
+            }
+            if isDirectLocalAudio {
+                pendingMute = nil
+            }
 
             // Build WS upgrade request with Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>,
             // opt-in voice-dtx-v1 capability negotiation, and NO X-Desk-Local-Unlock header.
@@ -546,6 +572,8 @@ public final class VoiceSessionController {
                 return
             }
 
+            // Starting the engine clears its mute flag: put back a mute chosen while it was starting.
+            audioEngine.setMuted(isMuted)
             audioDiagnostics = audioEngine.currentDiagnostics()
             sessionPump.startSendLoop()
             startPingLoop(ws: ws, generation: myGen)
@@ -571,6 +599,15 @@ public final class VoiceSessionController {
 
     public func setMuted(_ muted: Bool) {
         guard isOpen, !isDirectLocalAudio else { return }
+        if isAwaitingFirstReady {
+            // Still connecting: mute locally now and hold the command until `ready`. Status stays
+            // `.connecting`, because the call is not listening yet either way.
+            pendingMute = muted
+            isMuted = muted
+            audioEngine.setMuted(muted)
+            syncNowPlaying()
+            return
+        }
         isMuted = muted
         if !muted {
             audioEngine.resumeIfNeeded()
@@ -730,6 +767,8 @@ public final class VoiceSessionController {
         activeSessionId = nil
         status = .off
         isMuted = false
+        isAwaitingFirstReady = false
+        pendingMute = nil
         isAudioPaused = false
         isAutoRecoveringMic = false
         autoMicRecoveryAttempts = 0
@@ -761,6 +800,7 @@ public final class VoiceSessionController {
             status: status,
             engineKind: engineStatus.engine,
             isMuted: isMuted,
+            pendingMute: pendingMute,
             isAudioPaused: isAudioPaused,
             echoGuardEnabled: echoGuardEnabled,
             echoGuardTailInterval: echoGuardTailInterval,
@@ -1073,10 +1113,14 @@ public final class VoiceSessionController {
         isApplyingServerEvent = true
         defer { isApplyingServerEvent = false }
         switch event {
-        case .ready(let sessionId, let mode, let muted, let speakReplies, let spaceKey, let label, let paneId, let engine, _, let capabilities):
+        case .ready(let sessionId, let mode, let serverMuted, let speakReplies, let spaceKey, let label, let paneId, let engine, _, let capabilities):
             if !sessionId.isEmpty {
                 self.activeSessionId = sessionId
             }
+            // A mute chosen while connecting outranks the server's starting value.
+            let muted = pendingMute ?? serverMuted
+            isAwaitingFirstReady = false
+            pendingMute = nil
             self.serverSupportsVoiceDTX = capabilities.contains(DeskProtocolConstants.voiceDTXCapability)
             self.mode = mode
             self.isMuted = muted
@@ -1088,6 +1132,9 @@ public final class VoiceSessionController {
             self.status = muted ? .muted : .listening
             self.detail = engine.engine == .nativeCli ? "Live CLI Voice connected" : "Connected"
             self.audioEngine.setMuted(muted)
+            if muted != serverMuted {
+                sendCommand(.setMute(muted))
+            }
             self.isEchoGuardActive = shouldApplyEchoGuard(nowUptime: monotonicClock())
             if engine.engine == .nativeCli {
                 sendCommand(.setEchoGuard(echoGuardEnabled))

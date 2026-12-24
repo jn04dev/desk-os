@@ -255,6 +255,8 @@ public final class DeskStore {
 
     // Transient UI feedback
     public var toast: DeskToast?
+    /// How many error toasts were shown. Lets `reportingFailure` tell whether an action gave its own reason.
+    @ObservationIgnored private var errorToastCount: UInt64 = 0
     public private(set) var activeFilePreviewRequest: FilePreviewSheetRequest?
     public private(set) var filePreviewHistory = FilePreviewHistoryStack()
     public var reviewQueueNeedsUnlock: Bool = false
@@ -2906,6 +2908,7 @@ public final class DeskStore {
 
     public func showToast(_ message: String, isError: Bool = false) {
         let next = DeskToast(message: message, isError: isError)
+        if isError { errorToastCount &+= 1 }
         toast = next
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(isError ? 5.5 : 2.8))
@@ -2913,6 +2916,21 @@ public final class DeskStore {
                 self?.toast = nil
             }
         }
+    }
+
+    /// Runs `operation` and, if it fails without showing an error of its own, shows `fallback`.
+    /// The server's reason for a refusal is never replaced by the generic text.
+    @discardableResult
+    public func reportingFailure(
+        fallback: String,
+        _ operation: @MainActor () async -> Bool
+    ) async -> Bool {
+        let errorsBefore = errorToastCount
+        let succeeded = await operation()
+        if !succeeded, errorToastCount == errorsBefore {
+            showToast(fallback, isError: true)
+        }
+        return succeeded
     }
 
     // MARK: - Internal Snapshot Handling

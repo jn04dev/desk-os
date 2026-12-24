@@ -120,6 +120,8 @@ struct MacAgendaRail: View {
                 store: store,
                 router: router,
                 row: row,
+                initialReply: responseDrafts[row.id] ?? "",
+                isReplyBusy: inFlightActionIDs.contains(row.id),
                 onDismiss: { selectedRow = nil },
                 onAllow: {
                     if case .permission(let prompt) = row {
@@ -148,6 +150,17 @@ struct MacAgendaRail: View {
                     if case .decision(let card) = row {
                         scheduleDecisive(id: "decision:\(card.id)", label: "Approve · \(card.space)", failure: "Could not send that answer.") {
                             await store.answerDecision(card, yes: true)
+                        }
+                    }
+                },
+                onReply: { text in
+                    if case .permission(let prompt) = row {
+                        // Kept as the row's draft until it is delivered, so a failure loses nothing.
+                        responseDrafts[row.id] = text
+                        runAction(id: row.id, failure: "Could not send that reply.") {
+                            await store.respondToPermission(prompt, responseText: text)
+                        } onSuccess: {
+                            responseDrafts.removeValue(forKey: row.id)
                         }
                     }
                 },
@@ -286,7 +299,7 @@ struct MacAgendaRail: View {
                     .lineLimit(1)
                 if isPending {
                     pendingRowNote
-                } else if prompt.kind == .approval {
+                } else if prompt.offersAllowDeny {
                     HStack(spacing: 8) {
                         railActionButton("Allow", tint: palette.working, prominent: true) {
                             scheduleDecisive(id: actionID, label: "Allow · \(prompt.spaceLabel)", failure: "Could not allow that request.") {
@@ -551,13 +564,9 @@ struct MacAgendaRail: View {
     ) async {
         guard !inFlightActionIDs.contains(id) else { return }
         inFlightActionIDs.insert(id)
-        let succeeded = await operation()
+        let succeeded = await store.reportingFailure(fallback: failure, operation)
         inFlightActionIDs.remove(id)
-        if succeeded {
-            onSuccess?()
-        } else {
-            store.showToast(failure, isError: true)
-        }
+        if succeeded { onSuccess?() }
     }
 
     private func performScheduled(
@@ -565,9 +574,8 @@ struct MacAgendaRail: View {
         failure: String,
         operation: @escaping @MainActor () async -> Bool
     ) async {
-        let succeeded = await operation()
+        await store.reportingFailure(fallback: failure, operation)
         inFlightActionIDs.remove(id)
-        if !succeeded { store.showToast(failure, isError: true) }
     }
 
     private func cancelPendingAction() {
@@ -895,13 +903,17 @@ private struct MacAgendaDetailSheet: View {
     let store: DeskStore
     let router: DeskMacRouter
     let row: MacAgendaRailRow
+    let initialReply: String
+    let isReplyBusy: Bool
     let onDismiss: () -> Void
     let onAllow: () -> Void
     let onDeny: () -> Void
     let onApprove: () -> Void
+    let onReply: (String) -> Void
     let onComplete: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
+    @State private var replyText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -918,7 +930,7 @@ private struct MacAgendaDetailSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     detailBody
                     HStack(spacing: 8) {
-                            if let spaceKey {
+                        if let spaceKey, !isOpenQuestion {
                             Button("Jump to Space") {
                                 router.selectSpace(byKey: spaceKey, store: store, tab: .feed)
                                 close()
@@ -945,6 +957,7 @@ private struct MacAgendaDetailSheet: View {
         .padding(22)
         .frame(width: 520, height: 420)
         .background(palette.surface)
+        .onAppear { replyText = initialReply }
     }
 
     @ViewBuilder
@@ -981,6 +994,20 @@ private struct MacAgendaDetailSheet: View {
     @ViewBuilder
     private var actionButtons: some View {
         switch row {
+        case .permission(let prompt) where !prompt.offersAllowDeny:
+            HStack(spacing: 8) {
+                TextField("Reply", text: $replyText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(sendReply)
+                Button("Send", action: sendReply)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isReplyBusy || trimmedReply.isEmpty)
+                Button("Open") {
+                    router.selectSpace(byKey: prompt.spaceKey, store: store, tab: .feed)
+                    close()
+                }
+                .buttonStyle(.bordered)
+            }
         case .permission:
             HStack {
                 Button { onAllow(); close() } label: { Text("Allow") }
@@ -1007,10 +1034,27 @@ private struct MacAgendaDetailSheet: View {
 
     private var title: String {
         switch row {
-        case .permission: return "Permission details"
+        case .permission: return isOpenQuestion ? "Question details" : "Permission details"
         case .decision: return "Decision details"
         case .review(let item): return item.title
         }
+    }
+
+    /// A prompt that wants a written answer, not an Allow or Deny.
+    private var isOpenQuestion: Bool {
+        if case .permission(let prompt) = row { return !prompt.offersAllowDeny }
+        return false
+    }
+
+    private var trimmedReply: String {
+        replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func sendReply() {
+        let text = trimmedReply
+        guard !isReplyBusy, !text.isEmpty else { return }
+        onReply(text)
+        close()
     }
 
     private var spaceKey: String? {
