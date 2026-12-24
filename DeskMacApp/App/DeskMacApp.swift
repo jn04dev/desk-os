@@ -143,6 +143,12 @@ private struct DeskMacCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(!store.isPaired)
 
+            Button("Files") {
+                router.destination = .files
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(!store.isPaired)
+
             Divider()
 
             // Stored, already sorted order: no re-sort of the Spaces per menu entry.
@@ -172,12 +178,6 @@ private struct DeskMacCommands: Commands {
             .keyboardShortcut("2", modifiers: [.command, .option])
             .disabled(!store.isPaired)
 
-            Button("Files & Artifacts") {
-                store.selectedTab = .files
-            }
-            .keyboardShortcut("3", modifiers: [.command, .option])
-            .disabled(!store.isPaired)
-
             Button("Bookmarks...") {
                 router.showBookmarks = true
             }
@@ -201,6 +201,9 @@ private struct DeskMacCommands: Commands {
             Divider()
 
             Button("Refresh Now") {
+                if router.destination == .files {
+                    store.masterFiles.load(rescan: true)
+                }
                 Task {
                     await store.refreshNow()
                     if router.destination == .roadmap {

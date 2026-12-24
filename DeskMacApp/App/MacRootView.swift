@@ -73,7 +73,7 @@ struct MacRootView: View {
             let activeSpaceKey: String? = switch router.destination {
             case .space(let key): key
             case .none: store.selectedSpaceKey
-            case .roadmap: nil
+            case .roadmap, .files: nil
             }
             let isViewingStaleSpaceFeed = store.voice.staleAgySpaceKey != nil
                 && store.voice.staleAgySpaceKey == activeSpaceKey

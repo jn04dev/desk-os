@@ -1,12 +1,20 @@
 import Foundation
 import Observation
 
-public enum SpaceTab: String, CaseIterable, Identifiable, Sendable {
+public enum SpaceTab: String, CaseIterable, Identifiable, Codable, Sendable {
     case feed = "Feed"
     case terminal = "Terminal"
-    case files = "Files"
 
     public var id: String { rawValue }
+
+    /// A tab stored by an earlier Desk. The retired "Files" tab, like anything unknown, opens the Feed.
+    public init(stored rawValue: String) {
+        self = SpaceTab(rawValue: rawValue) ?? .feed
+    }
+
+    public init(from decoder: Decoder) throws {
+        self.init(stored: try decoder.singleValueContainer().decode(String.self))
+    }
 }
 
 public enum DeskAppearance: String, CaseIterable, Identifiable, Sendable {
@@ -49,6 +57,8 @@ public final class DeskStore {
     public let snapshotStream: SnapshotStreamClient
     public let terminalStream: TerminalStreamClient
     public let voice: VoiceSessionController
+    /// The Files destination: the cross-project Master File Index (JND-148).
+    public let masterFiles: MasterFileIndexStore
     public weak var notifier: DeskAlertNotifier?
 
     // Auth & connection
@@ -362,6 +372,7 @@ public final class DeskStore {
         self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
         self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
         self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
+        self.masterFiles = MasterFileIndexStore(api: self.api)
         self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
         self.defaults = defaults
         self.nowProvider = nowProvider
@@ -849,6 +860,7 @@ public final class DeskStore {
         hasLocalUnlockCapability = false
         hasDeviceHardwareKey = false
         hasBiometricHardwareKey = false
+        masterFiles.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -902,6 +914,7 @@ public final class DeskStore {
         isLocalUnlocked = false
         localUnlockExpiresAt = nil
         backgroundedSinceLocalUnlock = false
+        masterFiles.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -977,6 +990,7 @@ public final class DeskStore {
         inFlightFeedHydrations.removeAll()
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
+        masterFiles.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         isLoadingRoadmap = false
@@ -1483,6 +1497,7 @@ public final class DeskStore {
         if !isLocalLoopbackSession {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
+            masterFiles.reset()
         }
         dropPrivateContentCopies()
         DeskArtifactExporter.cleanupAll()
