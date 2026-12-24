@@ -58,6 +58,7 @@ struct MacComposerTextView: NSViewRepresentable {
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.autoresizingMask = [.width]
+        textView.registerForDraggedTypes(textView.acceptableDragTypes)
 
         let coordinator = context.coordinator
         coordinator.lastIsEnabled = isEnabled
@@ -144,12 +145,11 @@ struct MacComposerTextView: NSViewRepresentable {
             if textView.hasMarkedText() {
                 textView.unmarkText()
             }
-            let wasEmpty = text.isEmpty
             textView.string = text
-            if wasEmpty {
-                textView.setSelectedRange(NSRange(location: 0, length: 0))
-                textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
-            }
+            let endLocation = (text as NSString).length
+            let endRange = NSRange(location: endLocation, length: 0)
+            textView.setSelectedRange(endRange)
+            textView.scrollRangeToVisible(endRange)
             coordinator.isUpdatingProgrammatically = false
             coordinator.scheduleRecalculateHeight()
         } else if abs(coordinator.lastMaxHeight - maxHeight) > 0.5 {
@@ -304,5 +304,27 @@ final class ComposerNSTextView: NSTextView {
     override func paste(_ sender: Any?) {
         // Always paste plain text so copied rich HTML/web text never injects stray fonts or colors.
         pasteAsPlainText(sender)
+    }
+
+    /// Decline file URL drags so the enclosing whole-Feed drop target handles them once
+    /// without flickering or duplicate insertion when dragging over the composer.
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes.filter {
+            $0 != .fileURL && $0.rawValue != "NSFilenamesPboardType"
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+            return []
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+            return false
+        }
+        return super.performDragOperation(sender)
     }
 }

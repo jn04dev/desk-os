@@ -1,6 +1,7 @@
 import AppKit
 import DeskCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Non-`@Observable` cache preserving the last active feed render snapshot so hidden `MacFeedView`
 /// instances (e.g. while viewing Terminal, Files, Queue, Roadmap, or Fleet) read zero `@Observable`
@@ -169,15 +170,22 @@ private final class MacFeedRowActionBridge {
     let store: DeskStore
     let router: DeskMacRouter
     var onPresentSendToSpace: (MacSendToSpacePayload) -> Void
+    var onReferenceCodeTapped: (String) -> Void
 
     init(
         store: DeskStore,
         router: DeskMacRouter,
-        onPresentSendToSpace: @escaping (MacSendToSpacePayload) -> Void
+        onPresentSendToSpace: @escaping (MacSendToSpacePayload) -> Void,
+        onReferenceCodeTapped: @escaping (String) -> Void
     ) {
         self.store = store
         self.router = router
         self.onPresentSendToSpace = onPresentSendToSpace
+        self.onReferenceCodeTapped = onReferenceCodeTapped
+    }
+
+    func handleReferenceCodeTap(_ code: String) {
+        onReferenceCodeTapped(code)
     }
 
     func openArtifact(_ artifact: ArtifactPreview) {
@@ -484,6 +492,7 @@ struct MacFeedView: View, Equatable {
     @State private var bookmarkedEntryIDs: Set<String> = []
     @State private var freezeCache = MacFeedFreezeCache()
     @State private var voiceEligibilityWarning: VoiceEligibility?
+    @State private var isFileDropTargeted: Bool = false
 
     private static let bottomAnchorID = "mac-feed-bottom-anchor"
     private static let liveStatusCardID = "mac-feed-live-status-card"
@@ -524,6 +533,13 @@ struct MacFeedView: View, Equatable {
             // Only the binding: capturing the view would keep `freezeCache` and its Feed copy alive for good.
             onPresentSendToSpace: { [presented = $sendToSpacePayload] payload in
                 presented.wrappedValue = payload
+            },
+            onReferenceCodeTapped: { [store, focused = $composerFocused] code in
+                let targetSpaceKey = store.currentFeedSlice?.spaceKey ?? store.selectedSpaceKey
+                let current = store.composerDraft(for: targetSpaceKey)
+                let updated = FeedComposerDraftInsertion.appendReferenceCode(code, to: current)
+                store.setComposerDraft(updated, for: targetSpaceKey)
+                focused.wrappedValue = true
             }
         )
         freezeCache.actionBridge = created
@@ -684,6 +700,7 @@ struct MacFeedView: View, Equatable {
                         scrollController.isFeedActive = active
                         if !active {
                             composerFocused = false
+                            isFileDropTargeted = false
                             scrollController.cancelPendingScroll()
                         } else {
                             store.markSpaceFeedViewed(renderState.space)
@@ -781,6 +798,15 @@ struct MacFeedView: View, Equatable {
                 )
                 .disabled(!isActive)
             }
+            .overlay {
+                if isFileDropTargeted && isActive {
+                    fileDropOverlay(spaceLabel: renderState.label)
+                }
+            }
+            .animation(.easeOut(duration: 0.14), value: isFileDropTargeted)
+            .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
+                handleDroppedFileProviders(providers, spaceKey: renderState.space?.spaceKey)
+            }
         }
         .background {
             if isActive {
@@ -801,6 +827,115 @@ struct MacFeedView: View, Equatable {
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
+    }
+
+    private func fileDropOverlay(spaceLabel: String) -> some View {
+        let trimmed = spaceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetLabel = trimmed.isEmpty ? "Space" : trimmed
+        return ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(palette.canvas.opacity(palette.isDark ? 0.55 : 0.65))
+
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    palette.accent,
+                    style: StrokeStyle(lineWidth: 2, dash: [8, 6])
+                )
+                .padding(14)
+
+            VStack(spacing: 8) {
+                Image(systemName: "doc.badge.plus")
+                    .font(.system(size: 32, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                Text("Drop to add file path to \(targetLabel)")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Text("Inserts the file path into your message")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+            .background(palette.surfaceElevated.opacity(0.94), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(palette.hairlineStrong, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 14, y: 6)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func handleDroppedFileProviders(_ providers: [NSItemProvider], spaceKey: String?) -> Bool {
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard isActive, !fileProviders.isEmpty else { return false }
+
+        @MainActor
+        final class MainActorDropSink {
+            private let handler: ([URL]) -> Void
+            init(handler: @escaping ([URL]) -> Void) { self.handler = handler }
+            func deliver(_ urls: [URL]) { handler(urls) }
+        }
+
+        final class DropCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var results: [URL?]
+            private var remaining: Int
+            private let sink: MainActorDropSink
+
+            init(count: Int, sink: MainActorDropSink) {
+                self.results = Array(repeating: nil, count: count)
+                self.remaining = count
+                self.sink = sink
+            }
+
+            func set(_ url: URL?, at index: Int) {
+                let finished: [URL]?
+                lock.lock()
+                results[index] = url
+                remaining -= 1
+                finished = remaining == 0 ? results.compactMap { $0 } : nil
+                lock.unlock()
+                if let finished {
+                    let targetSink = sink
+                    Task { @MainActor in
+                        targetSink.deliver(finished)
+                    }
+                }
+            }
+        }
+
+        let sink = MainActorDropSink { [store, freezeCache, focused = $composerFocused] urls in
+            guard freezeCache.isActive, !urls.isEmpty else { return }
+            let targetSpaceKey = spaceKey ?? store.currentFeedSlice?.spaceKey ?? store.selectedSpaceKey
+            let current = store.composerDraft(for: targetSpaceKey)
+            let updated = FeedComposerDraftInsertion.appendFilePaths(urls, to: current)
+            store.setComposerDraft(updated, for: targetSpaceKey)
+            focused.wrappedValue = true
+        }
+        let collector = DropCollector(count: fileProviders.count, sink: sink)
+
+        for (index, provider) in fileProviders.enumerated() {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let directURL = item as? URL {
+                    url = directURL
+                } else if let nsURL = item as? NSURL {
+                    url = nsURL as URL
+                } else if let string = item as? String {
+                    url = URL(string: string)
+                } else {
+                    url = nil
+                }
+                collector.set(url?.isFileURL == true ? url : nil, at: index)
+            }
+        }
+        return true
     }
 
     private static func feedScrollPhase(from phase: ScrollPhase) -> FeedScrollPhase {
@@ -1361,7 +1496,8 @@ private struct MacFeedBubbleRow: View, Equatable {
             spaceIsPrivateLocal: spaceIsPrivateLocal,
             isStreaming: isStreaming,
             isBookmarked: isBookmarked,
-            referenceDate: referenceDate
+            referenceDate: referenceDate,
+            onReferenceCodeTapped: actions.handleReferenceCodeTap
         )
         .contextMenu {
             MacFeedItemContextMenuContent(
@@ -2406,6 +2542,7 @@ private struct MacFeedBubbleView: View {
     var isStreaming: Bool = false
     var isBookmarked: Bool = false
     var referenceDate: Date = Date()
+    var onReferenceCodeTapped: ((String) -> Void)? = nil
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -2441,7 +2578,8 @@ private struct MacFeedBubbleView: View {
                 MacRichMarkdownView(
                     text: item.text,
                     isStreaming: isStreaming,
-                    isLocal: item.local || spaceIsPrivateLocal
+                    isLocal: item.local || spaceIsPrivateLocal,
+                    onReferenceCodeTapped: onReferenceCodeTapped
                 )
             }
             .padding(.horizontal, 14)
@@ -2537,6 +2675,7 @@ struct MacRichMarkdownView: View {
     var isStreaming: Bool = false
     /// Whether the text is private, by itself or through its Space: decides how a copy of it is handled.
     var isLocal: Bool = false
+    var onReferenceCodeTapped: ((String) -> Void)? = nil
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
@@ -2564,7 +2703,8 @@ struct MacRichMarkdownView: View {
                 fontSize: 13.5,
                 foregroundColor: NSColor(palette.inkPrimary),
                 isDark: palette.isDark,
-                linkColor: NSColor(palette.accent)
+                linkColor: NSColor(palette.accent),
+                onReferenceCodeTapped: onReferenceCodeTapped
             )
                 .fixedSize(horizontal: false, vertical: true)
         }
