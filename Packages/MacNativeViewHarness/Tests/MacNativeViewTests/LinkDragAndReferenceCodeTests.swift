@@ -189,6 +189,38 @@ final class LinkDragAndReferenceCodeTests: XCTestCase {
         XCTAssertEqual(tappedCodes, ["JND-143", "PAT-42", "J-029"], "dragging from a reference code must not trigger tap callback")
         XCTAssertEqual(DeskMacClipboard.copies.count, 1)
         XCTAssertEqual(DeskMacClipboard.copies.first?.text, "JND-144 for drag selection")
+
+        // Shift-click and Control-click on a reference code or link must not activate it.
+        let window = try XCTUnwrap(textView.window)
+        let codeRange = nsText.range(of: "JND-143")
+        let codePoint = MacHarness.windowPoint(ofCharacterAt: codeRange.location + 2, in: textView)
+        for modifier in [NSEvent.ModifierFlags.shift, NSEvent.ModifierFlags.control] {
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: codePoint,
+                modifierFlags: modifier,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 9001,
+                clickCount: 1,
+                pressure: 1
+            ))
+            let up = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: codePoint,
+                modifierFlags: modifier,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 9002,
+                clickCount: 1,
+                pressure: 0
+            ))
+            NSApp.postEvent(up, atStart: false)
+            textView.mouseDown(with: down)
+        }
+        XCTAssertEqual(tappedCodes, ["JND-143", "PAT-42", "J-029"], "modified clicks must not trigger reference code tap")
     }
 }
 

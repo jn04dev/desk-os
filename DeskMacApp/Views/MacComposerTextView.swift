@@ -19,6 +19,8 @@ struct MacComposerTextView: NSViewRepresentable {
     let maxHeight: CGFloat
     let onSubmit: () -> Void
     let onSteer: () -> Void
+    var onFileDropTargetedChanged: ((Bool) -> Void)? = nil
+    var onFileURLsDropped: (([URL]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -58,7 +60,7 @@ struct MacComposerTextView: NSViewRepresentable {
         textView.minSize = NSSize(width: 0, height: minHeight)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.autoresizingMask = [.width]
-        textView.registerForDraggedTypes(textView.acceptableDragTypes)
+        textView.registerForDraggedTypes(textView.acceptableDragTypes + [.fileURL])
 
         let coordinator = context.coordinator
         coordinator.lastIsEnabled = isEnabled
@@ -83,6 +85,12 @@ struct MacComposerTextView: NSViewRepresentable {
         }
         textView.onBoundsWidthChanged = { [weak coordinator] in
             coordinator?.scheduleRecalculateHeight()
+        }
+        textView.onFileDropTargetedChanged = { [weak coordinator] targeted in
+            coordinator?.parent.onFileDropTargetedChanged?(targeted)
+        }
+        textView.onFileURLsDropped = { [weak coordinator] urls in
+            coordinator?.parent.onFileURLsDropped?(urls)
         }
 
         scrollView.documentView = textView
@@ -243,7 +251,10 @@ final class ComposerNSTextView: NSTextView {
     var onSteer: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
     var onBoundsWidthChanged: (() -> Void)?
+    var onFileDropTargetedChanged: ((Bool) -> Void)?
+    var onFileURLsDropped: (([URL]) -> Void)?
     private var lastWidth: CGFloat = 0
+    private var isTrackingFileDrop = false
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -306,24 +317,65 @@ final class ComposerNSTextView: NSTextView {
         pasteAsPlainText(sender)
     }
 
-    /// Decline file URL drags so the enclosing whole-Feed drop target handles them once
-    /// without flickering or duplicate insertion when dragging over the composer.
-    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        super.acceptableDragTypes.filter {
-            $0 != .fileURL && $0.rawValue != "NSFilenamesPboardType"
+    /// Forward Finder file URL drops to the shared Feed file-path insertion handler so dropping
+    /// anywhere over the composer inserts the path once with no dead zone or duplicate insertion.
+    private static func droppedFileURLs(from sender: NSDraggingInfo) -> [URL] {
+        guard let objects = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else {
+            return []
         }
+        return objects.filter(\.isFileURL)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
-            return []
+        if onFileURLsDropped != nil, !Self.droppedFileURLs(from: sender).isEmpty {
+            if !isTrackingFileDrop {
+                isTrackingFileDrop = true
+                onFileDropTargetedChanged?(true)
+            }
+            return .copy
         }
         return super.draggingEntered(sender)
     }
 
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if isTrackingFileDrop || (onFileURLsDropped != nil && !Self.droppedFileURLs(from: sender).isEmpty) {
+            if !isTrackingFileDrop {
+                isTrackingFileDrop = true
+                onFileDropTargetedChanged?(true)
+            }
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if isTrackingFileDrop {
+            isTrackingFileDrop = false
+            onFileDropTargetedChanged?(false)
+        }
+        super.draggingExited(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if isTrackingFileDrop {
+            isTrackingFileDrop = false
+            onFileDropTargetedChanged?(false)
+        }
+        super.concludeDragOperation(sender)
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        if sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
-            return false
+        if let onFileURLsDropped {
+            let urls = Self.droppedFileURLs(from: sender)
+            if !urls.isEmpty {
+                isTrackingFileDrop = false
+                onFileDropTargetedChanged?(false)
+                onFileURLsDropped(urls)
+                return true
+            }
         }
         return super.performDragOperation(sender)
     }

@@ -381,12 +381,14 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             pendingReferenceCodeDownPoint = nil
             gesture.begin(selection: currentSelection)
 
-            if event.clickCount == 1, let hit = linkHit(at: event.locationInWindow) {
+            let hasSelectionOrContextModifier = !event.modifierFlags.intersection([.shift, .control]).isEmpty
+
+            if event.clickCount == 1, !hasSelectionOrContextModifier, let hit = linkHit(at: event.locationInWindow) {
                 trackLinkMouseDown(event: event, hit: hit)
                 return
             }
 
-            if event.clickCount == 1, let code = referenceCode(at: event.locationInWindow) {
+            if event.clickCount == 1, !hasSelectionOrContextModifier, let code = referenceCode(at: event.locationInWindow) {
                 pendingReferenceCode = code
                 pendingReferenceCodeDownPoint = event.locationInWindow
                 pendingReferenceCodeTimestamp = event.timestamp

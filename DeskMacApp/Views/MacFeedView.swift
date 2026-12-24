@@ -493,6 +493,7 @@ struct MacFeedView: View, Equatable {
     @State private var freezeCache = MacFeedFreezeCache()
     @State private var voiceEligibilityWarning: VoiceEligibility?
     @State private var isFileDropTargeted: Bool = false
+    @State private var isComposerFileDropTargeted: Bool = false
 
     private static let bottomAnchorID = "mac-feed-bottom-anchor"
     private static let liveStatusCardID = "mac-feed-live-status-card"
@@ -701,6 +702,7 @@ struct MacFeedView: View, Equatable {
                         if !active {
                             composerFocused = false
                             isFileDropTargeted = false
+                            isComposerFileDropTargeted = false
                             scrollController.cancelPendingScroll()
                         } else {
                             store.markSpaceFeedViewed(renderState.space)
@@ -799,11 +801,11 @@ struct MacFeedView: View, Equatable {
                 .disabled(!isActive)
             }
             .overlay {
-                if isFileDropTargeted && isActive {
+                if (isFileDropTargeted || isComposerFileDropTargeted) && isActive {
                     fileDropOverlay(spaceLabel: renderState.label)
                 }
             }
-            .animation(.easeOut(duration: 0.14), value: isFileDropTargeted)
+            .animation(.easeOut(duration: 0.14), value: isFileDropTargeted || isComposerFileDropTargeted)
             .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
                 handleDroppedFileProviders(providers, spaceKey: renderState.space?.spaceKey)
             }
@@ -1057,6 +1059,17 @@ struct MacFeedView: View, Equatable {
                             case .steerPrompt:
                                 Task { await submitBusyDraft(space: renderState.space, mode: .steer) }
                             }
+                        },
+                        onFileDropTargetedChanged: { targeted in
+                            isComposerFileDropTargeted = targeted
+                        },
+                        onFileURLsDropped: { urls in
+                            guard isActive, !urls.isEmpty else { return }
+                            let targetSpaceKey = spaceKeyForDraft ?? store.currentFeedSlice?.spaceKey ?? store.selectedSpaceKey
+                            let current = store.composerDraft(for: targetSpaceKey)
+                            let updated = FeedComposerDraftInsertion.appendFilePaths(urls, to: current)
+                            store.setComposerDraft(updated, for: targetSpaceKey)
+                            composerFocused = true
                         }
                     )
                     .frame(height: max(36, min(maxHeight, composerHeight)))

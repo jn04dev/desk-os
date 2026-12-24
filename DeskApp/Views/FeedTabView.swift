@@ -881,6 +881,8 @@ private struct FeedComposerSection: View {
     @State private var isSending = false
     @State private var voiceEligibilityWarning: VoiceEligibility?
     @State private var composerSelection: TextSelection?
+    @State private var composerSelectionSpaceKey: String?
+    @State private var composerSelectionExpectedText: String?
     @FocusState private var composerFocused: Bool
 
     var body: some View {
@@ -928,18 +930,27 @@ private struct FeedComposerSection: View {
         }
         .onChange(of: inputs.spaceKey) { _, _ in
             voiceEligibilityWarning = nil
+            clearComposerSelection()
         }
         .onChange(of: runtimeCache.referenceCodeTrigger.sequence) { _, _ in
             let code = runtimeCache.referenceCodeTrigger.code
             guard isActive, !code.isEmpty else { return }
-            let targetSpaceKey = store.currentFeedSlice?.spaceKey ?? store.selectedSpaceKey
+            let targetSpaceKey = inputs.spaceKey
             let current = store.composerDraft(for: targetSpaceKey)
             let updated = FeedComposerDraftInsertion.appendReferenceCode(code, to: current)
             store.setComposerDraft(updated, for: targetSpaceKey)
+            composerSelectionSpaceKey = targetSpaceKey
+            composerSelectionExpectedText = updated
             composerSelection = TextSelection(insertionPoint: updated.endIndex)
             composerFocused = true
             DeskHaptics.light()
         }
+    }
+
+    private func clearComposerSelection() {
+        composerSelection = nil
+        composerSelectionSpaceKey = nil
+        composerSelectionExpectedText = nil
     }
 
     private func composerBar(_ inputs: FeedComposerInputs) -> some View {
@@ -966,14 +977,37 @@ private struct FeedComposerSection: View {
         )
         let maxLines = FeedComposerPolicy.maxVisibleLines(isVoiceOpen: isVoiceOpen)
 
+        let currentDraft = store.composerDraft(for: spaceKey)
+        let selectionBinding = Binding<TextSelection?>(
+            get: {
+                guard composerSelectionSpaceKey == spaceKey,
+                      composerSelectionExpectedText == currentDraft
+                else {
+                    return nil
+                }
+                return composerSelection
+            },
+            set: { newValue in
+                composerSelectionSpaceKey = spaceKey
+                composerSelectionExpectedText = store.composerDraft(for: spaceKey)
+                composerSelection = newValue
+            }
+        )
+
         return HStack(alignment: .bottom, spacing: 8) {
             TextField(
                 placeholder,
                 text: Binding(
                     get: { store.composerDraft(for: spaceKey) },
-                    set: { store.setComposerDraft($0, for: spaceKey) }
+                    set: { newText in
+                        if composerSelectionExpectedText != newText {
+                            composerSelectionExpectedText = newText
+                            composerSelectionSpaceKey = spaceKey
+                        }
+                        store.setComposerDraft(newText, for: spaceKey)
+                    }
                 ),
-                selection: $composerSelection,
+                selection: selectionBinding,
                 axis: .vertical
             )
             .focused($composerFocused)
@@ -1125,6 +1159,7 @@ private struct FeedComposerSection: View {
     private func submitBusyDraft(mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
+        clearComposerSelection()
         guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         DeskHaptics.light()
@@ -1154,6 +1189,7 @@ private struct FeedComposerSection: View {
     private func sendDraft() async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
+        clearComposerSelection()
         guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
