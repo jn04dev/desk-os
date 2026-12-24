@@ -70,7 +70,7 @@ struct MasterFilesContentView: View, Equatable {
                 message(
                     "No matching files",
                     icon: "magnifyingglass",
-                    detail: "Nothing in the index matches these filters.",
+                    detail: files.refreshError == nil ? "Nothing in the index matches these filters." : "Only the loaded files were searched.",
                     action: "Clear Filters"
                 ) {
                     files.clearFilters()

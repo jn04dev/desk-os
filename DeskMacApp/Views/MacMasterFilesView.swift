@@ -65,7 +65,7 @@ struct MacMasterFilesView: View {
                     ContentUnavailableView(
                         "No Matching Files",
                         systemImage: "magnifyingglass",
-                        description: Text("Nothing in the index matches these filters.")
+                        description: Text(files.refreshError.map { "Only the loaded files were searched: \($0)" } ?? "Nothing in the index matches these filters.")
                     )
                     .fixedSize(horizontal: false, vertical: true)
                     Button("Clear Filters") { files.clearFilters() }
