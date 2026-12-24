@@ -63,7 +63,10 @@ struct AgendaSheetView: View {
                 }
             }
             .sheet(item: $selectedDetail) { detail in
-                AgendaDetailSheet(store: store, detail: detail) { link in
+                AgendaDetailSheet(store: store, detail: detail, onOpenSpace: { spaceKey in
+                    selectedDetail = nil
+                    selectLiveWorkSpace(spaceKey)
+                }) { link in
                     selectedDetail = nil
                     dismiss()
                     DispatchQueue.main.async {
@@ -310,10 +313,12 @@ private enum AgendaDetail: Identifiable {
 private struct AgendaDetailSheet: View {
     let store: DeskStore
     let detail: AgendaDetail
+    let onOpenSpace: (String) -> Void
     let onOpenLink: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
     @State private var isSubmitting = false
+    @State private var replyText = ""
     @State private var undoQueue = DeskUndoableActionQueue()
 
     var body: some View {
@@ -349,7 +354,7 @@ private struct AgendaDetailSheet: View {
 
     private var title: String {
         switch detail {
-        case .permission: return "Permission request"
+        case .permission(let prompt): return prompt.offersAllowDeny ? "Permission request" : "Open question"
         case .decision: return "Open decision"
         case .review(let item): return item.title
         }
@@ -385,6 +390,17 @@ private struct AgendaDetailSheet: View {
     @ViewBuilder
     private var actions: some View {
         switch detail {
+        case .permission(let prompt) where !prompt.offersAllowDeny:
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Reply", text: $replyText, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...5)
+                    .disabled(isSubmitting)
+                HStack {
+                    Button("Send") { sendReply(to: prompt) }.buttonStyle(.borderedProminent).disabled(isSubmitting || trimmedReply.isEmpty)
+                    Button("Open") { onOpenSpace(prompt.spaceKey) }.buttonStyle(.bordered)
+                }
+            }
         case .permission(let prompt):
             HStack {
                 Button("Allow") { scheduleDecisive(id: "permission:\(prompt.id)", label: "Allow · \(prompt.spaceLabel)") { await store.respondToPermission(prompt, responseText: "allow_once") } }.buttonStyle(.borderedProminent).disabled(isSubmitting || undoQueue.isPending(targetID: "permission:\(prompt.id)"))
@@ -404,6 +420,21 @@ private struct AgendaDetailSheet: View {
                         onOpenLink(link)
                     }.buttonStyle(.bordered).disabled(isSubmitting)
                 }
+            }
+        }
+    }
+
+    private var trimmedReply: String {
+        replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The sheet stays open with the typed text until the reply is delivered.
+    private func sendReply(to prompt: PermissionPrompt) {
+        let text = trimmedReply
+        guard !text.isEmpty else { return }
+        respond {
+            await store.reportingFailure(fallback: "Could not send that reply.") {
+                await store.respondToPermission(prompt, responseText: text)
             }
         }
     }
@@ -433,13 +464,9 @@ private struct AgendaDetailSheet: View {
         guard !isSubmitting, !undoQueue.isPending(targetID: id) else { return }
         isSubmitting = true
         undoQueue.schedule(targetID: id, label: label) {
-            let ok = await operation()
+            let ok = await store.reportingFailure(fallback: "Could not complete that agenda action.", operation)
             isSubmitting = false
-            if ok {
-                dismiss()
-            } else {
-                store.showToast("Could not complete that agenda action.", isError: true)
-            }
+            if ok { dismiss() }
         }
     }
 

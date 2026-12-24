@@ -796,6 +796,12 @@ public struct PermissionPrompt: Codable, Sendable, Identifiable, Hashable {
         allowOther ?? true
     }
 
+    /// Whether the agenda may offer Allow and Deny. Only a real approval takes them: on an open question
+    /// or a menu, Deny can press Escape and cancel the agent, so those get a written reply instead.
+    public var offersAllowDeny: Bool {
+        kind == .approval
+    }
+
     public init(
         id: String,
         spaceKey: String,

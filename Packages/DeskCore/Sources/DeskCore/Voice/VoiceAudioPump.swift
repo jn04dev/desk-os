@@ -30,6 +30,9 @@ final class VoiceAudioPump: @unchecked Sendable {
         var status: VoiceStatus = .connecting
         var engineKind: VoiceEngineKind = .unconfigured
         var isMuted = false
+        /// The user's mute choice made before the server's `ready`. It outranks the `muted` that `ready`
+        /// carries, so no microphone frame slips out before the main actor has seen the event.
+        var pendingMute: Bool?
         var isAudioPaused = false
         var echoGuardEnabled = true
         var echoGuardTailInterval: TimeInterval = 0.45
@@ -680,8 +683,9 @@ final class VoiceAudioPump: @unchecked Sendable {
             lock.withLock {
                 guard !state.closed else { return }
                 if !sessionId.isEmpty { state.link.sessionId = sessionId }
-                state.link.isMuted = muted
-                state.link.status = muted ? .muted : .listening
+                let effectiveMuted = state.link.pendingMute ?? muted
+                state.link.isMuted = effectiveMuted
+                state.link.status = effectiveMuted ? .muted : .listening
                 state.link.engineKind = engineStatus.engine
                 state.link.serverSupportsDTX = capabilities.contains(DeskProtocolConstants.voiceDTXCapability)
                 state.dtx.resetPauseState()
