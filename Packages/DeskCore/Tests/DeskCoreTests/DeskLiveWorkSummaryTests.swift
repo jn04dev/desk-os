@@ -314,7 +314,10 @@ struct DeskLiveWorkSummaryTests {
         #expect(result.finishedToday.map(\.spaceKey) == ["proj-1", "proj-2", "proj-3", "proj-4", "proj-5", "proj-6"])
         #expect(result.finishedToday.allSatisfy { $0.state == .finishedToday })
         #expect(result.finishedToday.allSatisfy { $0.finishedAt != nil })
-        #expect(!result.finishedToday.contains(where: { $0.spaceKey == "stale" || $0.spaceKey == "desk" || $0.spaceKey == "athena" }))
+        let finishedKeys = Set(result.finishedToday.map(\.spaceKey))
+        #expect(!finishedKeys.contains("stale"))
+        #expect(!finishedKeys.contains("desk"))
+        #expect(!finishedKeys.contains("athena"))
     }
 
     @Test("doneUnread Space appears in finishedToday even if lastFinishedAt is older than 12h")
