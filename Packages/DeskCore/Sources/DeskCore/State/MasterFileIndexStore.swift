@@ -78,6 +78,8 @@ public final class MasterFileIndexStore {
     @ObservationIgnored private var unfiltered: MasterFileIndexResponse?
     @ObservationIgnored private var latest: Answer?
     @ObservationIgnored private var limit = MasterFileIndexStore.pageSize
+    /// The limit of the last answer. A failed Load more goes back to it, so trying again skips nothing.
+    @ObservationIgnored private var answeredLimit = MasterFileIndexStore.pageSize
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
     @ObservationIgnored private var fetchGeneration: UInt64 = 0
     /// A rescan the user asked for that no answer has covered yet: a search typed meanwhile must not lose it.
@@ -158,11 +160,13 @@ public final class MasterFileIndexStore {
         guard generation == fetchGeneration else { return }
         let filter = self.filter
         let rescan = owesRescan
+        let requestedLimit = limit
         do {
-            let result = try await api.fetchMasterFileIndex(filter: filter, limit: limit, refresh: rescan)
+            let result = try await api.fetchMasterFileIndex(filter: filter, limit: requestedLimit, refresh: rescan)
             guard generation == fetchGeneration else { return }
             isLoading = false
             refreshError = nil
+            answeredLimit = requestedLimit
             if rescan { owesRescan = false }
             switch result {
             case .loaded(let response):
@@ -180,6 +184,7 @@ public final class MasterFileIndexStore {
         } catch {
             guard generation == fetchGeneration else { return }
             isLoading = false
+            limit = answeredLimit
             if latest == nil {
                 status = .failed(error.localizedDescription)
             } else {
@@ -194,6 +199,7 @@ public final class MasterFileIndexStore {
         fetchTask = nil
         dropFiles()
         limit = Self.pageSize
+        answeredLimit = Self.pageSize
         owesRescan = false
         selectedProject = nil
         kindFilter = .all

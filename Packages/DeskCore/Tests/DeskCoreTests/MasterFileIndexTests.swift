@@ -299,6 +299,12 @@ struct MasterFileIndexStoreTests {
         await store.waitForFetch()
         await store.loadMore()?.value
         #expect(Self.query(transport.recordedRequests.last!) == ["limit": "1000"])
+
+        // A failed page is asked for again, not skipped.
+        transport.handler = { _ in (Data(), 500) }
+        await store.loadMore()?.value
+        await store.loadMore()?.value
+        #expect(transport.recordedRequests.suffix(2).map { Self.query($0)["limit"] } == ["1500", "1500"])
     }
 
     @Test("A rescan interrupted by a search is still asked for")

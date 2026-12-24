@@ -145,7 +145,7 @@ public struct MasterFileItem: Codable, Sendable, Identifiable, Hashable {
     }
 
     /// The file itself is pinned, not only its project.
-    public var isFilePinned: Bool { pinKind == .file || bucket == .pinned }
+    public var isFilePinned: Bool { pinKind == .file || (pinKind == nil && bucket == .pinned) }
 
     func withPin(_ kind: MasterFilePinTarget?, nowMs: Double) -> MasterFileItem {
         MasterFileItem(
