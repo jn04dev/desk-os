@@ -982,6 +982,14 @@ private struct FeedComposerSection: View {
             composerFocused = true
             DeskHaptics.light()
         }
+        .onChange(of: inputs.voiceEligibility) { oldEligibility, nextEligibility in
+            if oldEligibility?.isSupported == false && nextEligibility?.isSupported == true {
+                voiceEligibilityWarning = nil
+                if store.voice.staleAgySpaceKey == inputs.spaceKey {
+                    store.voice.dismissStaleAgyPrompt()
+                }
+            }
+        }
     }
 
     private func clearComposerSelection() {
@@ -1000,14 +1008,6 @@ private struct FeedComposerSection: View {
             }
         @unknown default:
             return false
-        }
-        .onChange(of: inputs.voiceEligibility) { oldEligibility, nextEligibility in
-            if oldEligibility?.isSupported == false && nextEligibility?.isSupported == true {
-                voiceEligibilityWarning = nil
-                if store.voice.staleAgySpaceKey == inputs.spaceKey {
-                    store.voice.dismissStaleAgyPrompt()
-                }
-            }
         }
     }
 
