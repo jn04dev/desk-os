@@ -3,10 +3,24 @@ import SwiftUI
 import UIKit
 
 @MainActor
+@Observable
+private final class FeedReferenceCodeTrigger {
+    var sequence: UInt64 = 0
+    var code: String = ""
+
+    func fire(_ code: String) {
+        self.code = code
+        self.sequence &+= 1
+    }
+}
+
+@MainActor
 private final class FeedTabRuntimeCache {
     var isActive: Bool = false
     /// Written by `FeedComposerSection`, so a tap on the conversation can tell without observing focus.
     var isComposerFocused: Bool = false
+    var lastReferenceCodeTapAt: TimeInterval = 0
+    let referenceCodeTrigger = FeedReferenceCodeTrigger()
     var openURLAction: OpenURLAction?
     var rowActions: FeedRowActions?
     let hiddenState = HiddenContentCache<FeedRenderState>()
@@ -160,7 +174,11 @@ struct FeedTabView: View {
             openDecisions: onOpenDecisions,
             // Only the bindings: capturing the view would keep `runtimeCache` and its Feed copy alive for good.
             presentSendToSpace: { [payload = $sendToSpacePayload] in payload.wrappedValue = $0 },
-            presentShare: { [item = $shareMarkdownItem] in item.wrappedValue = $0 }
+            presentShare: { [item = $shareMarkdownItem] in item.wrappedValue = $0 },
+            onReferenceCodeTapped: { [cache = runtimeCache] code in
+                cache.lastReferenceCodeTapAt = ProcessInfo.processInfo.systemUptime
+                cache.referenceCodeTrigger.fire(code)
+            }
         )
         runtimeCache.rowActions = created
         return created
@@ -223,7 +241,8 @@ struct FeedTabView: View {
                     .contentShape(Rectangle())
                     .simultaneousGesture(
                         TapGesture().onEnded {
-                            if runtimeCache.isComposerFocused {
+                            if runtimeCache.isComposerFocused,
+                               ProcessInfo.processInfo.systemUptime - runtimeCache.lastReferenceCodeTapAt > 0.3 {
                                 dismissKeyboard()
                             }
                         }
@@ -444,19 +463,26 @@ private final class FeedRowActions {
     var openDecisions: () -> Void
     let presentSendToSpace: (SendToSpacePayload) -> Void
     let presentShare: (FeedMarkdownShareItem) -> Void
+    let onReferenceCodeTapped: (String) -> Void
 
     init(
         store: DeskStore,
         openArtifact: @escaping (ArtifactPreview) -> Void,
         openDecisions: @escaping () -> Void,
         presentSendToSpace: @escaping (SendToSpacePayload) -> Void,
-        presentShare: @escaping (FeedMarkdownShareItem) -> Void
+        presentShare: @escaping (FeedMarkdownShareItem) -> Void,
+        onReferenceCodeTapped: @escaping (String) -> Void
     ) {
         self.store = store
         self.openArtifact = openArtifact
         self.openDecisions = openDecisions
         self.presentSendToSpace = presentSendToSpace
         self.presentShare = presentShare
+        self.onReferenceCodeTapped = onReferenceCodeTapped
+    }
+
+    func handleReferenceCodeTap(_ code: String) {
+        onReferenceCodeTapped(code)
     }
 
     func handleItemAction(
@@ -761,7 +787,8 @@ private struct FeedEntriesListView: View, Equatable {
                         item: item,
                         entryId: entry.id
                     )
-                }
+                },
+                onReferenceCodeTapped: actions.handleReferenceCodeTap
             )
             .equatable()
         case .activityGroup(let group):
@@ -853,6 +880,9 @@ private struct FeedComposerSection: View {
     @State private var hiddenInputs = HiddenContentCache<FeedComposerInputs>()
     @State private var isSending = false
     @State private var voiceEligibilityWarning: VoiceEligibility?
+    @State private var composerSelection: TextSelection?
+    @State private var composerSelectionSpaceKey: String?
+    @State private var composerSelectionExpectedText: String?
     @FocusState private var composerFocused: Bool
 
     var body: some View {
@@ -937,6 +967,39 @@ private struct FeedComposerSection: View {
         }
         .onChange(of: inputs.spaceKey) { _, _ in
             voiceEligibilityWarning = nil
+            clearComposerSelection()
+        }
+        .onChange(of: runtimeCache.referenceCodeTrigger.sequence) { _, _ in
+            let code = runtimeCache.referenceCodeTrigger.code
+            guard isActive, !code.isEmpty else { return }
+            let targetSpaceKey = inputs.spaceKey
+            let current = store.composerDraft(for: targetSpaceKey)
+            let updated = FeedComposerDraftInsertion.appendReferenceCode(code, to: current)
+            store.setComposerDraft(updated, for: targetSpaceKey)
+            composerSelectionSpaceKey = targetSpaceKey
+            composerSelectionExpectedText = updated
+            composerSelection = TextSelection(insertionPoint: updated.endIndex)
+            composerFocused = true
+            DeskHaptics.light()
+        }
+    }
+
+    private func clearComposerSelection() {
+        composerSelection = nil
+        composerSelectionSpaceKey = nil
+        composerSelectionExpectedText = nil
+    }
+
+    private static func selectionFits(_ selection: TextSelection, in text: String) -> Bool {
+        switch selection.indices {
+        case .selection(let range):
+            return range.lowerBound >= text.startIndex && range.upperBound <= text.endIndex
+        case .multiSelection(let rangeSet):
+            return rangeSet.ranges.allSatisfy {
+                $0.lowerBound >= text.startIndex && $0.upperBound <= text.endIndex
+            }
+        @unknown default:
+            return false
         }
         .onChange(of: inputs.voiceEligibility) { oldEligibility, nextEligibility in
             if oldEligibility?.isSupported == false && nextEligibility?.isSupported == true {
@@ -972,13 +1035,39 @@ private struct FeedComposerSection: View {
         )
         let maxLines = FeedComposerPolicy.maxVisibleLines(isVoiceOpen: isVoiceOpen)
 
+        let currentDraft = store.composerDraft(for: spaceKey)
+        let selectionBinding = Binding<TextSelection?>(
+            get: {
+                guard composerSelectionSpaceKey == spaceKey,
+                      composerSelectionExpectedText == currentDraft,
+                      let selection = composerSelection,
+                      Self.selectionFits(selection, in: currentDraft)
+                else {
+                    return nil
+                }
+                return selection
+            },
+            set: { newValue in
+                composerSelectionSpaceKey = spaceKey
+                composerSelectionExpectedText = store.composerDraft(for: spaceKey)
+                composerSelection = newValue
+            }
+        )
+
         return HStack(alignment: .bottom, spacing: 8) {
             TextField(
                 placeholder,
                 text: Binding(
                     get: { store.composerDraft(for: spaceKey) },
-                    set: { store.setComposerDraft($0, for: spaceKey) }
+                    set: { newText in
+                        if composerSelectionExpectedText != newText {
+                            composerSelectionExpectedText = newText
+                            composerSelectionSpaceKey = spaceKey
+                        }
+                        store.setComposerDraft(newText, for: spaceKey)
+                    }
                 ),
+                selection: selectionBinding,
                 axis: .vertical
             )
             .focused($composerFocused)
@@ -1142,6 +1231,7 @@ private struct FeedComposerSection: View {
     private func submitBusyDraft(mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
+        clearComposerSelection()
         guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         DeskHaptics.light()
@@ -1171,6 +1261,7 @@ private struct FeedComposerSection: View {
     private func sendDraft() async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
+        clearComposerSelection()
         guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
@@ -2276,6 +2367,7 @@ private struct FeedBubbleView: View, Equatable {
     let isBookmarked: Bool
     let referenceDate: Date
     let onContextAction: @MainActor (FeedBlockContextAction) -> Void
+    var onReferenceCodeTapped: (@MainActor (String) -> Void)? = nil
     @Environment(\.deskPalette) private var palette
 
     nonisolated static func == (lhs: FeedBubbleView, rhs: FeedBubbleView) -> Bool {
@@ -2339,7 +2431,8 @@ private struct FeedBubbleView: View, Equatable {
                 RichMarkdownView(
                     text: item.text,
                     isStreaming: isStreaming,
-                    isLocal: item.local || spaceIsPrivateLocal
+                    isLocal: item.local || spaceIsPrivateLocal,
+                    onReferenceCodeTapped: onReferenceCodeTapped
                 )
                     .equatable()
             }
@@ -2434,6 +2527,7 @@ struct RichMarkdownView: View, Equatable {
     var isStreaming: Bool = false
     /// Whether the text is private, by itself or through its Space: decides how a copy of it is handled.
     var isLocal: Bool = false
+    var onReferenceCodeTapped: (@MainActor (String) -> Void)? = nil
     @Environment(\.deskPalette) private var palette
     @State private var renderer = StreamingMarkdownRenderer()
 
@@ -2465,7 +2559,8 @@ struct RichMarkdownView: View, Equatable {
                 fontSize: 14,
                 foregroundColor: UIColor(palette.inkPrimary),
                 isDark: palette.isDark,
-                linkColor: UIColor(palette.accent)
+                linkColor: UIColor(palette.accent),
+                onReferenceCodeTapped: onReferenceCodeTapped
             )
                 .fixedSize(horizontal: false, vertical: true)
         }

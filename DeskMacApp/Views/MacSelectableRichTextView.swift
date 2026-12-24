@@ -26,6 +26,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     let isDark: Bool
     var linkColor: NSColor = .linkColor
     var onCopied: (() -> Void)? = nil
+    var onReferenceCodeTapped: ((String) -> Void)? = nil
 
     /// Every input the attributed string depends on; the text is replaced only when one changes.
     private var contentKey: FeedTextKey {
@@ -41,6 +42,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             }
         }
         var onCopied: (() -> Void)?
+        var onReferenceCodeTapped: ((String) -> Void)?
         var openURL: OpenURLAction?
         var appliedLinkColor: NSColor?
         private var contentKey: FeedTextKey?
@@ -120,6 +122,9 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         view.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
             coordinator?.copy(selected)
         }
+        view.onReferenceCodeTapped = { [weak coordinator = context.coordinator] code in
+            coordinator?.onReferenceCodeTapped?(code)
+        }
         // Text is in place (and measurable) before SwiftUI first asks for a size.
         if let attributed = context.coordinator.content(for: contentKey, build: makeAttributedString) {
             view.textStorage?.setAttributedString(attributed)
@@ -131,6 +136,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.isLocal = isLocal
         coordinator.onCopied = onCopied
+        coordinator.onReferenceCodeTapped = onReferenceCodeTapped
         coordinator.openURL = context.environment.openURL
         if coordinator.appliedLinkColor != linkColor {
             coordinator.appliedLinkColor = linkColor
@@ -162,18 +168,58 @@ struct MacSelectableRichTextView: NSViewRepresentable {
 
     private func makeAttributedString() -> NSAttributedString {
         let output = NSMutableAttributedString()
+        var excludedRanges: [NSRange] = []
         let blocks = MarkdownBlockParser.parse(text)
         for (index, block) in blocks.enumerated() {
-            append(block, to: output)
+            append(block, to: output, excludedRanges: &excludedRanges)
             if index + 1 < blocks.count { output.append(NSAttributedString(string: "\n\n")) }
         }
         if output.length == 0 { output.append(NSAttributedString(string: text)) }
         let range = NSRange(location: 0, length: output.length)
         output.addAttribute(.foregroundColor, value: foregroundColor, range: range)
+        output.enumerateAttribute(.link, in: range) { value, linkRange, _ in
+            if value != nil {
+                excludedRanges.append(linkRange)
+            }
+        }
+        applyReferenceCodeStyling(to: output, excludingRanges: excludedRanges)
         return output
     }
 
-    private func append(_ block: MarkdownBlock, to output: NSMutableAttributedString, quoteDepth: Int = 0) {
+    private func applyReferenceCodeStyling(
+        to output: NSMutableAttributedString,
+        excludingRanges: [NSRange]
+    ) {
+        let matches = FeedReferenceCodeRules.matches(in: output.string, excludingRanges: excludingRanges)
+        guard !matches.isEmpty else { return }
+        let accent = Self.referenceCodeColor(isDark: isDark)
+        let background = accent.withAlphaComponent(0.12)
+        let chipFont = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 0.5), weight: .medium)
+        for match in matches {
+            output.addAttributes([
+                .font: chipFont,
+                .foregroundColor: accent,
+                .backgroundColor: background,
+                .cursor: NSCursor.pointingHand,
+                AutoCopyTextView.referenceCodeAttributeKey: match.code,
+            ], range: match.utf16Range)
+            output.removeAttribute(.underlineStyle, range: match.utf16Range)
+        }
+    }
+
+    private static func referenceCodeColor(isDark: Bool) -> NSColor {
+        if isDark {
+            return NSColor(srgbRed: 94.0 / 255.0, green: 234.0 / 255.0, blue: 212.0 / 255.0, alpha: 1.0)
+        }
+        return NSColor(srgbRed: 14.0 / 255.0, green: 116.0 / 255.0, blue: 144.0 / 255.0, alpha: 1.0)
+    }
+
+    private func append(
+        _ block: MarkdownBlock,
+        to output: NSMutableAttributedString,
+        excludedRanges: inout [NSRange],
+        quoteDepth: Int = 0
+    ) {
         switch block {
         case .heading(let level, let value):
             appendInline(value, to: output, font: NSFont.boldSystemFont(ofSize: max(14, fontSize + CGFloat(7 - level))))
@@ -197,15 +243,17 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             let start = output.length
             for (index, nested) in inner.enumerated() {
                 output.append(NSAttributedString(string: "> "))
-                append(nested, to: output, quoteDepth: quoteDepth + 1)
+                append(nested, to: output, excludedRanges: &excludedRanges, quoteDepth: quoteDepth + 1)
                 if index + 1 < inner.count { output.append(NSAttributedString(string: "\n")) }
             }
             output.addAttribute(.foregroundColor, value: foregroundColor.withAlphaComponent(0.78), range: NSRange(location: start, length: output.length - start))
         case .codeBlock(_, let code):
+            let start = output.length
             output.append(NSAttributedString(
                 string: code,
                 attributes: [.font: NSFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)]
             ))
+            excludedRanges.append(NSRange(location: start, length: output.length - start))
         case .thematicBreak:
             appendInline("────────", to: output, font: NSFont.systemFont(ofSize: fontSize))
         }
@@ -267,12 +315,50 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     }
 
     final class AutoCopyTextView: NSTextView {
+        static let referenceCodeAttributeKey = NSAttributedString.Key(FeedReferenceCodeRules.attributeKeyName)
+        static let linkDragThreshold: CGFloat = 4.0
+
         var onSelectionReleased: ((String) -> Void)?
+        var onReferenceCodeTapped: ((String) -> Void)?
+        /// Harness seam: production starts a real AppKit `NSDraggingSession`; tests can observe the
+        /// exact `URL` and `NSDraggingItem` without entering WindowServer's modal drag loop.
+        var beginLinkDragHandler: ((URL, [NSDraggingItem], NSEvent) -> Bool)?
+
         private var gesture = FeedSelectionGesture()
+        private var isDraggingLink = false
+        private var pendingReferenceCode: String?
+        private var pendingReferenceCodeDownPoint: NSPoint?
+        private var pendingReferenceCodeTimestamp: TimeInterval = 0
 
         /// Called by the coordinator when this gesture clicked a link, so its release never copies.
         func noteLinkActivated() {
             gesture.noteLinkActivated()
+        }
+
+        static func linkDragOperationMask(for context: NSDraggingContext) -> NSDragOperation {
+            context == .outsideApplication ? .copy : []
+        }
+
+        override func draggingSession(
+            _ session: NSDraggingSession,
+            sourceOperationMaskFor context: NSDraggingContext
+        ) -> NSDragOperation {
+            if isDraggingLink {
+                return Self.linkDragOperationMask(for: context)
+            }
+            return super.draggingSession(session, sourceOperationMaskFor: context)
+        }
+
+        override func draggingSession(
+            _ session: NSDraggingSession,
+            endedAt screenPoint: NSPoint,
+            operation: NSDragOperation
+        ) {
+            if isDraggingLink {
+                isDraggingLink = false
+                return
+            }
+            super.draggingSession(session, endedAt: screenPoint, operation: operation)
         }
 
         private var currentSelection: FeedTextSelection {
@@ -290,26 +376,241 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
+            isDraggingLink = false
+            pendingReferenceCode = nil
+            pendingReferenceCodeDownPoint = nil
             gesture.begin(selection: currentSelection)
+
+            let hasSelectionOrContextModifier = !event.modifierFlags.intersection([.shift, .control]).isEmpty
+
+            if event.clickCount == 1, !hasSelectionOrContextModifier, let hit = linkHit(at: event.locationInWindow) {
+                trackLinkMouseDown(event: event, hit: hit)
+                return
+            }
+
+            if event.clickCount == 1, !hasSelectionOrContextModifier, let code = referenceCode(at: event.locationInWindow) {
+                pendingReferenceCode = code
+                pendingReferenceCodeDownPoint = event.locationInWindow
+                pendingReferenceCodeTimestamp = event.timestamp
+            }
+
             super.mouseDown(with: event)
             // NSTextView tracks a click or drag inside `mouseDown` and returns once the button is up;
             // if it returned with the button still held, `mouseUp` ends the gesture instead.
             if NSEvent.pressedMouseButtons & 1 == 0 {
-                finishGesture()
+                finishGesture(upEvent: nil)
             }
         }
 
         override func mouseUp(with event: NSEvent) {
             super.mouseUp(with: event)
-            finishGesture()
+            finishGesture(upEvent: event)
         }
 
-        private func finishGesture() {
+        private func finishGesture(upEvent: NSEvent?) {
+            let candidateCode = pendingReferenceCode
+            let downPoint = pendingReferenceCodeDownPoint
+            let downTimestamp = pendingReferenceCodeTimestamp
+            pendingReferenceCode = nil
+            pendingReferenceCodeDownPoint = nil
+
             let range = selectedRange()
-            guard gesture.end(selection: currentSelection),
-                  let value = textStorage?.attributedSubstring(from: range).string
-            else { return }
-            onSelectionReleased?(value)
+            if gesture.end(selection: currentSelection),
+               let value = textStorage?.attributedSubstring(from: range).string {
+                onSelectionReleased?(value)
+                return
+            }
+
+            guard let candidateCode, range.length == 0 else { return }
+            if let downPoint,
+               let releaseEvent = matchingReleaseEvent(explicit: upEvent, since: downTimestamp) {
+                let distance = hypot(
+                    releaseEvent.locationInWindow.x - downPoint.x,
+                    releaseEvent.locationInWindow.y - downPoint.y
+                )
+                guard distance < Self.linkDragThreshold else { return }
+            }
+            onReferenceCodeTapped?(candidateCode)
+        }
+
+        private func matchingReleaseEvent(explicit: NSEvent?, since timestamp: TimeInterval) -> NSEvent? {
+            if let explicit, explicit.type == .leftMouseUp {
+                return explicit
+            }
+            if let current = NSApp.currentEvent,
+               current.type == .leftMouseUp,
+               current.timestamp >= timestamp,
+               current.windowNumber == window?.windowNumber {
+                return current
+            }
+            return nil
+        }
+
+        private struct LinkHit {
+            let linkValue: Any
+            let charIndex: Int
+            let range: NSRange
+            let routableURL: URL?
+        }
+
+        private func trackLinkMouseDown(event: NSEvent, hit: LinkHit) {
+            guard let window else {
+                _ = delegate?.textView?(self, clickedOnLink: hit.linkValue, at: hit.charIndex)
+                return
+            }
+            let downPoint = event.locationInWindow
+            let mask: NSEvent.EventTypeMask = [.leftMouseUp, .leftMouseDragged, .keyDown, .rightMouseDown]
+            while let nextEvent = window.nextEvent(
+                matching: mask,
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                switch nextEvent.type {
+                case .leftMouseDragged:
+                    let distance = hypot(
+                        nextEvent.locationInWindow.x - downPoint.x,
+                        nextEvent.locationInWindow.y - downPoint.y
+                    )
+                    if distance >= Self.linkDragThreshold {
+                        gesture.noteLinkActivated()
+                        if let url = hit.routableURL {
+                            startLinkDrag(url: url, range: hit.range, event: nextEvent)
+                        }
+                        return
+                    }
+                case .leftMouseUp:
+                    _ = delegate?.textView?(self, clickedOnLink: hit.linkValue, at: hit.charIndex)
+                    return
+                case .keyDown, .rightMouseDown:
+                    gesture.noteLinkActivated()
+                    return
+                default:
+                    break
+                }
+            }
+        }
+
+        private func startLinkDrag(url: URL, range: NSRange, event: NSEvent) {
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let rawLabel = (textStorage?.string as NSString?)?.substring(with: range) ?? ""
+            let label = Self.dragPillLabel(rawLabel: rawLabel, url: url)
+            let image = Self.makeLinkDragImage(label: label)
+            let localPoint = convert(event.locationInWindow, from: nil)
+            let frame = NSRect(
+                x: localPoint.x - image.size.width / 2,
+                y: localPoint.y - image.size.height / 2,
+                width: max(1, image.size.width),
+                height: max(1, image.size.height)
+            )
+            item.setDraggingFrame(frame, contents: image)
+
+            if let beginLinkDragHandler {
+                _ = beginLinkDragHandler(url, [item], event)
+                return
+            }
+            isDraggingLink = true
+            beginDraggingSession(with: [item], event: event, source: self)
+        }
+
+        private static func dragPillLabel(rawLabel: String, url: URL) -> String {
+            let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let base: String
+            if !trimmed.isEmpty {
+                base = trimmed
+            } else if let host = url.host, !host.isEmpty {
+                base = host
+            } else {
+                base = url.lastPathComponent.isEmpty ? url.absoluteString : url.lastPathComponent
+            }
+            if base.count > 44 {
+                return String(base.prefix(43)) + "..."
+            }
+            return base
+        }
+
+        private static func makeLinkDragImage(label: String) -> NSImage {
+            let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            let measuredSize = (label as NSString).size(withAttributes: [.font: font])
+            let width = min(280, max(48, ceil(measuredSize.width) + 22))
+            let height: CGFloat = 24
+            let textHeight = measuredSize.height
+            let size = NSSize(width: width, height: height)
+
+            return NSImage(size: size, flipped: false) { rect in
+                let pillRect = rect.insetBy(dx: 0.5, dy: 0.5)
+                let path = NSBezierPath(roundedRect: pillRect, xRadius: 8, yRadius: 8)
+                NSColor.windowBackgroundColor.withAlphaComponent(0.92).setFill()
+                path.fill()
+                NSColor.separatorColor.setStroke()
+                path.lineWidth = 1
+                path.stroke()
+
+                let drawAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                    .foregroundColor: NSColor.labelColor,
+                ]
+                let drawRect = NSRect(
+                    x: 11,
+                    y: (height - textHeight) / 2,
+                    width: width - 22,
+                    height: textHeight
+                )
+                (label as NSString).draw(in: drawRect, withAttributes: drawAttrs)
+                return true
+            }
+        }
+
+        private func linkHit(at windowPoint: NSPoint) -> LinkHit? {
+            guard let charIndex = characterIndex(at: windowPoint),
+                  let textStorage
+            else { return nil }
+            var effectiveRange = NSRange(location: 0, length: 0)
+            guard let linkValue = textStorage.attribute(.link, at: charIndex, effectiveRange: &effectiveRange) else {
+                return nil
+            }
+            let routable = FeedSelectableLinkRules.routableURL(fromLinkAttribute: linkValue)
+            return LinkHit(
+                linkValue: linkValue,
+                charIndex: charIndex,
+                range: effectiveRange,
+                routableURL: routable
+            )
+        }
+
+        private func referenceCode(at windowPoint: NSPoint) -> String? {
+            guard let charIndex = characterIndex(at: windowPoint),
+                  let textStorage
+            else { return nil }
+            return textStorage.attribute(Self.referenceCodeAttributeKey, at: charIndex, effectiveRange: nil) as? String
+        }
+
+        private func characterIndex(at windowPoint: NSPoint) -> Int? {
+            guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else {
+                return nil
+            }
+            layoutManager.ensureLayout(for: textContainer)
+            let localPoint = convert(windowPoint, from: nil)
+            let containerPoint = NSPoint(
+                x: localPoint.x - textContainerOrigin.x,
+                y: localPoint.y - textContainerOrigin.y
+            )
+            guard containerPoint.x >= 0, containerPoint.y >= 0 else { return nil }
+            var fraction: CGFloat = 0
+            let glyphIndex = layoutManager.glyphIndex(
+                for: containerPoint,
+                in: textContainer,
+                fractionOfDistanceThroughGlyph: &fraction
+            )
+            guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+            let glyphRect = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                in: textContainer
+            )
+            guard glyphRect.insetBy(dx: -1, dy: -1).contains(containerPoint) else { return nil }
+            let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+            guard charIndex < textStorage.length else { return nil }
+            return charIndex
         }
 
         /// Lays the visible text out at exactly the frame width SwiftUI sets.
