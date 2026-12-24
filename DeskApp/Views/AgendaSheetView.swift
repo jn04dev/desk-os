@@ -37,6 +37,10 @@ struct AgendaSheetView: View {
                         }
                     }
 
+                    AgendaLiveWorkSection(store: store) { spaceKey in
+                        selectLiveWorkSpace(spaceKey)
+                    }
+
                     agendaSection(title: "TODAY'S AGENDA", tint: palette.accent) {
                         ForEach(store.chrome.agenda.agendaReviewItems) { item in
                             AgendaRow(title: item.title, subtitle: item.subtitle ?? item.spaceLabel ?? "Daily task", tint: palette.accent) {
@@ -90,6 +94,11 @@ struct AgendaSheetView: View {
         }
     }
 
+    private func selectLiveWorkSpace(_ spaceKey: String) {
+        _ = store.selectSpace(byKey: spaceKey, tab: .feed)
+        dismiss()
+    }
+
     private func agendaSection<Content: View>(title: String, tint: Color, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -121,6 +130,140 @@ struct AgendaSheetView: View {
             if !(await store.createReviewTask(title: title)) {
                 newTaskTitle = title
             }
+        }
+    }
+}
+
+private struct AgendaLiveWorkSection: View {
+    let store: DeskStore
+    let onSelectSpace: (String) -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        let liveWork = store.chrome.liveWork
+        let badgeTint = liveWork.activeCount > 0 ? palette.working : palette.inkTertiary
+        let badgeText = liveWork.activeCount > 0 ? "\(liveWork.activeCount) live" : "0"
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("LIVE WORK")
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(palette.inkTertiary)
+                Spacer()
+                Text(badgeText)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(badgeTint)
+            }
+
+            if liveWork.isEmpty {
+                Text("No active work right now")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.inkTertiary)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(liveWork.inMotion) { item in
+                    Button {
+                        onSelectSpace(item.spaceKey)
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Circle()
+                                .fill(dotColor(for: item.state))
+                                .frame(width: 8, height: 8)
+                                .padding(.top, 5)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(item.label)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .lineLimit(1)
+                                    if let tag = item.activeOffload ?? item.gitBranch {
+                                        Text(tag)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(item.activeOffload != nil ? palette.accent : palette.inkTertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Text(item.activitySummary)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(palette.inkSecondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.inkTertiary)
+                                .padding(.top, 4)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !liveWork.finishedToday.isEmpty {
+                    if !liveWork.inMotion.isEmpty {
+                        Divider().overlay(palette.hairline)
+                    }
+                    Text("COMPLETED TODAY")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.inkTertiary)
+                        .padding(.top, 2)
+
+                    ForEach(liveWork.finishedToday) { item in
+                        Button {
+                            onSelectSpace(item.spaceKey)
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.working)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(item.label)
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(palette.inkPrimary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        if let finishedAt = item.finishedAt {
+                                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                                Text(DeskLiveWorkSummary.compactRelativeTime(since: finishedAt, now: context.date))
+                                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                                    .foregroundStyle(palette.inkTertiary)
+                                            }
+                                        }
+                                    }
+                                    Text(item.activitySummary)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(palette.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.inkTertiary)
+                                    .padding(.top, 4)
+                            }
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(badgeTint.opacity(0.24), lineWidth: 1))
+    }
+
+    private func dotColor(for state: LiveWorkState) -> Color {
+        switch state {
+        case .blocked: return palette.blocked
+        case .working: return palette.working
+        case .offloading: return palette.accent
+        case .finishedToday: return palette.working
         }
     }
 }

@@ -245,6 +245,11 @@ public final class DeskChromeState {
     /// Reassigned only when one of them, or the privacy state that filters them, changes; never by
     /// feed text, telemetry ticks or Space status churn (JND-114).
     public private(set) var agenda: DeskAgendaQueue = .empty
+    /// Live-derived work projection (active Spaces in motion and Spaces completed today).
+    /// Reassigned only when active/completed Space states, cleaned summaries, branches, offloads or
+    /// privacy access change; feed deltas that do not change a Space's derived summary leave it
+    /// untouched (JND-114 / JND-144).
+    public private(set) var liveWork: DeskLiveWorkSummary = .empty
     /// Ordered waiting Spaces (`DeskStore.waitingSpaces`, without the `Space` values).
     public private(set) var waitingSpaces: [WaitingSpaceRef] = []
     public private(set) var fleetRollup = FleetRollupSummary(blockedCount: 0, doneUnreadCount: 0, workingCount: 0)
@@ -403,6 +408,21 @@ public final class DeskChromeState {
         let (nextWaiting, nextRollup) = Self.waitingAndRollup(sorted: sorted)
         if waitingSpaces != nextWaiting { waitingSpaces = nextWaiting }
         if fleetRollup != nextRollup { fleetRollup = nextRollup }
+
+        // 5b. Live-derived work projection for the Agenda rail and sheet (JND-144).
+        // Uses parsed `lastFinishedAt` Dates rather than formatted relative strings so `Equatable`
+        // stays stable across ticks and only notifies readers on genuine work changes.
+        var doneUnreadKeys = Set<String>()
+        for summary in sorted where summary.attention == .doneUnread {
+            doneUnreadKeys.insert(summary.spaceKey)
+        }
+        let nextLiveWork = DeskLiveWorkSummary.make(
+            spaces: spaces,
+            privateSpaceKeys: privateKeys,
+            canAccessLocalSpaces: inputs.canAccessLocalSpaces,
+            doneUnreadSpaceKeys: doneUnreadKeys
+        )
+        if liveWork != nextLiveWork { liveWork = nextLiveWork }
 
         // 6. Fleet health dot.
         let healthInputs = HealthInputs(telemetry: snapshot.telemetry, voice: snapshot.voice, herdrOnline: snapshot.herdrOnline)
