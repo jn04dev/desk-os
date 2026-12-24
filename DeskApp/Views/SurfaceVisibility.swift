@@ -5,7 +5,7 @@ import SwiftUI
 //
 // `RootView` puts the app presentation (`DeskStore.appPresentation`) into the environment; each
 // container that hides a subtree without removing it (opacity 0, like the Feed behind the
-// Terminal or Files tab) adds cover with `.deskSurfaceCovered(when:)`. Leaf views read
+// Terminal tab) adds cover with `.deskSurfaceCovered(when:)`. Leaf views read
 // `\.deskSurfaceVisibility` and the DeskCore rules (`isOnScreen`, `allowsRepeatingAnimation`).
 //
 // Repeating decorations are Core Animation (`MotionDecorationView`), never SwiftUI `repeatForever`, which

@@ -2,184 +2,98 @@ import AppKit
 import DeskCore
 import SwiftUI
 
-struct MacFilesView: View {
-    @Bindable var store: DeskStore
-    @Binding var selectedArtifactId: String?
+/// One Space artifact, opened from the artifact strip of the Feed.
+struct MacArtifactPreviewSheet: View {
+    let store: DeskStore
+    let artifact: ArtifactPreview
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
     @State private var loadedContent: ArtifactContentResponse?
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var blockedNavigationNote: String?
     @State private var loadGeneration: UInt64 = 0
 
-    private var space: Space? { store.currentSpace }
-    private var artifacts: [ArtifactPreview] { space?.artifacts ?? [] }
-
-    private var activeArtifact: ArtifactPreview? {
-        if let id = selectedArtifactId, let match = artifacts.first(where: { $0.id == id }) {
-            return match
-        }
-        return artifacts.first
-    }
-
     var body: some View {
-        Group {
-            if let space {
-                if artifacts.isEmpty {
-                    ContentUnavailableView(
-                        "No Artifacts Discovered",
-                        systemImage: "folder",
-                        description: Text("Handovers, HTML reports, Markdown summaries, and renders in \(space.label) appear here automatically.")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    HSplitView {
-                        artifactListColumn
-                            .frame(minWidth: 230, idealWidth: 270, maxWidth: 360)
-
-                        artifactPreviewColumn
-                            .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-            } else {
-                ProgressView("Loading Spaces...")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        preview
+            .frame(minWidth: 680, idealWidth: 860, minHeight: 480, idealHeight: 640)
+            .task(id: artifact.id) {
+                await loadArtifact()
             }
-        }
-        .background(palette.canvas)
-        .task(id: activeArtifact?.id ?? "none") {
-            await loadActiveArtifact()
-        }
+            // A link in the artifact opens in the split preview behind this sheet.
+            .onChange(of: store.activeFilePreviewRequest) { _, request in
+                if request != nil { dismiss() }
+            }
+            // A privacy lock takes private content off the screen at once.
+            .onChange(of: store.privateContentRevision) { _, _ in
+                dismiss()
+            }
     }
 
-    private var artifactListColumn: some View {
-        ScrollView {
-            LazyVStack(spacing: 6) {
-                ForEach(artifacts) { art in
-                    let isSelected = activeArtifact?.id == art.id
-                    Button {
-                        selectedArtifactId = art.id
-                    } label: {
-                        HStack(spacing: 10) {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(badgeColor(for: art.kind).opacity(0.16))
-                                .frame(width: 30, height: 30)
-                                .overlay(
-                                    Image(systemName: icon(for: art.kind))
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(badgeColor(for: art.kind))
-                                )
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(art.title)
-                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                        .foregroundStyle(palette.inkPrimary)
-                                        .lineLimit(1)
-                                    if art.local {
-                                        Image(systemName: "lock.fill")
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(palette.accent)
-                                    }
-                                }
-                                HStack(spacing: 6) {
-                                    Text(art.kind.rawValue.uppercased())
-                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(badgeColor(for: art.kind))
-                                    Text(formatBytes(art.sizeBytes))
-                                        .font(.system(size: 10.5).monospacedDigit())
-                                        .foregroundStyle(palette.inkTertiary)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(
-                            isSelected ? palette.surfaceElevated : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isSelected ? palette.hairlineStrong : Color.clear, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button("Save Copy...") {
-                            Task { await saveCopy(for: art) }
-                        }
-                    }
-                }
-            }
-            .padding(10)
-        }
-        .background(palette.surface)
-    }
-
-    private var artifactPreviewColumn: some View {
-        let canShareCurrent = !isLoading && activeArtifact != nil && loadedContent?.ok == true
+    private var preview: some View {
+        let canShareCurrent = !isLoading && loadedContent?.ok == true
 
         return VStack(spacing: 0) {
-            if let art = activeArtifact {
-                HStack(spacing: 8) {
-                    Text(art.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(1)
-                    Text(art.relativePath)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
-                    Spacer()
+            HStack(spacing: 8) {
+                Text(artifact.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
+                Text(artifact.relativePath)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(palette.inkTertiary)
+                    .lineLimit(1)
+                Spacer()
 
-                    MacArtifactShareButton(isEnabled: canShareCurrent) { anchorView in
-                        presentSharePicker(from: anchorView, artifact: art)
-                    }
-                    .frame(width: 68, height: 24)
-                    .help("Share \(art.title)")
-
-                    Button {
-                        Task { await saveCopy(for: art) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.down.doc")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("Save")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(canShareCurrent ? palette.inkPrimary : palette.inkTertiary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.hairline, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(MacScalePressButtonStyle())
-                    .disabled(!canShareCurrent)
-                    .help("Save a copy of \(art.title)")
-
-                    Button {
-                        Task { await loadActiveArtifact() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.inkSecondary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Reload artifact")
+                MacArtifactShareButton(isEnabled: canShareCurrent) { anchorView in
+                    presentSharePicker(from: anchorView)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(palette.surface)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(palette.hairline).frame(height: 1)
+                .frame(width: 68, height: 24)
+                .help("Share \(artifact.title)")
+
+                Button {
+                    Task { await saveCopy() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Save")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(canShareCurrent ? palette.inkPrimary : palette.inkTertiary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.hairline, lineWidth: 1)
+                    )
                 }
+                .buttonStyle(MacScalePressButtonStyle())
+                .disabled(!canShareCurrent)
+                .help("Save a copy of \(artifact.title)")
+
+                Button {
+                    Task { await loadArtifact() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("Reload artifact")
+
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(palette.surface)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(palette.hairline).frame(height: 1)
             }
 
             Group {
@@ -188,9 +102,9 @@ struct MacFilesView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorMessage {
                     VStack(spacing: 12) {
-                        Image(systemName: activeArtifact?.local == true ? "lock.shield" : "exclamationmark.triangle")
+                        Image(systemName: artifact.local ? "lock.shield" : "exclamationmark.triangle")
                             .font(.system(size: 28))
-                            .foregroundStyle(activeArtifact?.local == true ? palette.inkSecondary : palette.accent)
+                            .foregroundStyle(artifact.local ? palette.inkSecondary : palette.accent)
                         Text(errorMessage)
                             .font(.system(size: 13))
                             .foregroundStyle(palette.inkSecondary)
@@ -245,7 +159,7 @@ struct MacFilesView: View {
                         }
                     }
                 } else {
-                    ContentUnavailableView("Select an Artifact", systemImage: "doc.text.magnifyingglass")
+                    Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -253,18 +167,13 @@ struct MacFilesView: View {
         .background(palette.canvas)
     }
 
-    private func loadActiveArtifact() async {
+    private func loadArtifact() async {
         loadGeneration &+= 1
         let myGen = loadGeneration
 
         blockedNavigationNote = nil
         loadedContent = nil
         errorMessage = nil
-
-        guard let art = activeArtifact else {
-            isLoading = false
-            return
-        }
 
         isLoading = true
         defer {
@@ -273,8 +182,8 @@ struct MacFilesView: View {
             }
         }
         do {
-            let res = try await store.api.readArtifact(id: art.id)
-            guard !Task.isCancelled, loadGeneration == myGen, activeArtifact?.id == art.id else { return }
+            let res = try await store.api.readArtifact(id: artifact.id)
+            guard !Task.isCancelled, loadGeneration == myGen else { return }
             if res.ok {
                 loadedContent = res
             } else {
@@ -289,7 +198,7 @@ struct MacFilesView: View {
         }
     }
 
-    private func presentSharePicker(from anchorView: NSView, artifact: ArtifactPreview) {
+    private func presentSharePicker(from anchorView: NSView) {
         guard let content = loadedContent, content.ok else { return }
         do {
             let fileURL = try DeskArtifactExporter.exportToTemporaryFile(artifact: artifact, response: content)
@@ -300,15 +209,15 @@ struct MacFilesView: View {
         }
     }
 
-    private func saveCopy(for art: ArtifactPreview) async {
+    private func saveCopy() async {
         do {
             let content: ArtifactContentResponse
-            if activeArtifact?.id == art.id, let loaded = loadedContent, loaded.ok {
+            if let loaded = loadedContent, loaded.ok {
                 content = loaded
             } else {
-                content = try await store.api.readArtifact(id: art.id)
+                content = try await store.api.readArtifact(id: artifact.id)
             }
-            let tempURL = try DeskArtifactExporter.exportToTemporaryFile(artifact: art, response: content)
+            let tempURL = try DeskArtifactExporter.exportToTemporaryFile(artifact: artifact, response: content)
             let panel = NSSavePanel()
             panel.nameFieldStringValue = tempURL.lastPathComponent
             panel.canCreateDirectories = true
@@ -320,29 +229,6 @@ struct MacFilesView: View {
         } catch {
             store.showToast(error.localizedDescription, isError: true)
         }
-    }
-
-    private func icon(for kind: ArtifactKind) -> String {
-        switch kind {
-        case .markdown: return "doc.text.fill"
-        case .image: return "photo.fill"
-        case .html: return "safari.fill"
-        }
-    }
-
-    private func badgeColor(for kind: ArtifactKind) -> Color {
-        switch kind {
-        case .markdown: return palette.accent
-        case .image: return palette.working
-        case .html: return palette.voiceActive
-        }
-    }
-
-    private func formatBytes(_ bytes: Int) -> String {
-        if bytes < 1024 { return "\(bytes) B" }
-        let kb = Double(bytes) / 1024.0
-        if kb < 1024 { return String(format: "%.1f KB", kb) }
-        return String(format: "%.1f MB", kb / 1024.0)
     }
 }
 

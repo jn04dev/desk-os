@@ -191,7 +191,7 @@ struct WorkspaceSidebarsTests {
     @Test("Every way to open a file goes through the store's preview request")
     func everyFileLinkOpensThePreview() throws {
         let workspace = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacWorkspaceView.swift")
-        // Feed and Files tab links share one action, which calls `openFileLink`.
+        // Feed links and links in an opened artifact share one action, which calls `openFileLink`.
         #expect(workspace.components(separatedBy: ".environment(\\.openURL, resolvedFeedOpenURLAction())").count == 3)
         #expect(workspace.contains("deskStore.openFileLink(url)"))
     }

@@ -7,6 +7,7 @@ enum NavigationShelfSection: String, CaseIterable, Identifiable {
 
     var displayTitle: String { self == .queue ? "Agenda" : rawValue }
     case roadmap = "Roadmap"
+    case files = "Files"
     case fleet = "Fleet"
 
     var id: String { rawValue }
@@ -21,7 +22,7 @@ final class NavigationShelfState {
     var section: NavigationShelfSection = .spaces
 }
 
-/// Lean 4-destination left slide-out navigation shelf (`Spaces`, `Queue`, `Roadmap`, `Fleet`)
+/// Lean 5-destination left slide-out navigation shelf (`Spaces`, `Queue`, `Roadmap`, `Files`, `Fleet`)
 /// with anchored Settings, Bookmarks, and Theme controls.
 struct NavigationShelfView: View {
     @Bindable var store: DeskStore
@@ -64,7 +65,7 @@ struct NavigationShelfView: View {
                 .fill(palette.hairline)
                 .frame(height: 1)
 
-            // Active Shelf Body: Spaces | Queue | Roadmap | Fleet
+            // Active Shelf Body: Spaces | Queue | Roadmap | Files | Fleet
             Group {
                 switch selectedSection {
                 case .spaces:
@@ -81,6 +82,9 @@ struct NavigationShelfView: View {
                         onInspect: onInspectRoadmap
                     )
                     .equatable()
+                case .files:
+                    MasterFilesContentView(store: store)
+                        .equatable()
                 case .fleet:
                     TelemetryContentView(
                         store: store,
@@ -239,6 +243,9 @@ struct NavigationShelfView: View {
                 .disabled(store.isLoadingRoadmap)
                 .accessibilityLabel("Refresh Linear roadmap")
 
+            case .files:
+                MasterFilesRefreshButton(files: store.masterFiles)
+
             case .fleet:
                 Button {
                     DeskHaptics.light()
@@ -260,7 +267,7 @@ struct NavigationShelfView: View {
         .padding(.bottom, 10)
     }
 
-    // MARK: - Section Switcher (Spaces | Queue | Roadmap | Fleet)
+    // MARK: - Section Switcher (Spaces | Queue | Roadmap | Files | Fleet)
 
     private var sectionSwitcher: some View {
         HStack(spacing: 3) {

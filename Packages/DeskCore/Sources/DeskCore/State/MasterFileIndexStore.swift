@@ -1,0 +1,282 @@
+import Foundation
+import Observation
+
+/// What the Files destination can show right now.
+public enum MasterFileIndexStatus: Sendable, Equatable {
+    /// Nothing asked for yet, or the first answer is on its way.
+    case loading
+    case ready
+    /// This Desk Server has no Master File Index.
+    case unsupportedServer
+    /// Private local access is locked on this device.
+    case locked
+    case failed(String)
+
+    /// Title and explanation shown instead of the list, nil while there is a list or a first load.
+    public var notice: (title: String, detail: String)? {
+        switch self {
+        case .loading, .ready:
+            return nil
+        case .unsupportedServer:
+            return ("Files need a newer Desk Server", "Update Desk Server to enable Master File Index")
+        case .locked:
+            return ("Files are locked", "Unlock local access on your Mac to browse indexed files")
+        case .failed(let message):
+            return ("Files could not be loaded", message)
+        }
+    }
+}
+
+/// State of the Files destination, one per `DeskStore`. Its own observable object, so typing in the search
+/// field or a new index never re-runs a view that only reads the Desk snapshot.
+///
+/// Every filter change shows a result at once from the files already here, then asks the server, which also
+/// searches the files that were not loaded.
+@MainActor
+@Observable
+public final class MasterFileIndexStore {
+    public nonisolated static let pageSize = 500
+    /// The server's own upper limit.
+    public nonisolated static let maxLimit = 10_000
+
+    public private(set) var status: MasterFileIndexStatus = .loading
+    public private(set) var sections: [MasterFileSection] = []
+    public private(set) var projects: [MasterFileProject] = []
+    public private(set) var visibleCount = 0
+    /// Files that match on the server. Equal to `visibleCount` until the server has answered this filter.
+    public private(set) var totalCount = 0
+    public private(set) var devDriveMounted = false
+    /// The server could not index everything, so a file can be missing here.
+    public private(set) var isIncomplete = false
+    public private(set) var isLoading = false
+    /// The last fetch failed while older files stay on screen.
+    public private(set) var refreshError: String?
+    /// Changes whenever everything here was dropped (lock, unpair, new pairing), so a visible view loads again.
+    public private(set) var resetRevision: UInt64 = 0
+    /// Pin targets being saved: paths and project names.
+    public private(set) var savingPinTargets: Set<String> = []
+
+    public var searchText = "" {
+        didSet { if searchText != oldValue { filterChanged(delay: searchDebounce) } }
+    }
+    public private(set) var selectedProject: String?
+    public private(set) var kindFilter: MasterFileKindFilter = .all
+
+    public var hasMore: Bool { totalCount > visibleCount && limit < Self.maxLimit }
+    public var filter: MasterFileFilter {
+        MasterFileFilter(search: searchText, project: selectedProject, kind: kindFilter)
+    }
+
+    private struct Answer {
+        let filter: MasterFileFilter
+        let response: MasterFileIndexResponse
+    }
+
+    @ObservationIgnored private let api: DeskAPIClient
+    @ObservationIgnored private let searchDebounce: Duration
+    /// The last answer without any filter, and the last answer of all.
+    @ObservationIgnored private var unfiltered: MasterFileIndexResponse?
+    @ObservationIgnored private var latest: Answer?
+    @ObservationIgnored private var limit = MasterFileIndexStore.pageSize
+    @ObservationIgnored private var fetchTask: Task<Void, Never>?
+    @ObservationIgnored private var fetchGeneration: UInt64 = 0
+    /// A rescan the user asked for that no answer has covered yet: a search typed meanwhile must not lose it.
+    @ObservationIgnored private var owesRescan = false
+
+    public init(api: DeskAPIClient, searchDebounce: Duration = .milliseconds(150)) {
+        self.api = api
+        self.searchDebounce = searchDebounce
+    }
+
+    // MARK: - Filters
+
+    public func selectKind(_ kind: MasterFileKindFilter) {
+        guard kind != kindFilter else { return }
+        kindFilter = kind
+        filterChanged(delay: nil)
+    }
+
+    /// Narrows the list to one project; choosing it again shows all of them.
+    public func toggleProject(_ name: String) {
+        selectedProject = selectedProject == name ? nil : name
+        filterChanged(delay: nil)
+    }
+
+    public func clearFilters() {
+        guard !filter.isEmpty || !searchText.isEmpty else { return }
+        selectedProject = nil
+        kindFilter = .all
+        searchText = ""
+        filterChanged(delay: nil)
+    }
+
+    private func filterChanged(delay: Duration?) {
+        rebuild()
+        fetch(after: delay)
+    }
+
+    // MARK: - Loading
+
+    /// Loads the index, keeping what is on screen until the answer is here. `rescan` makes the server look at
+    /// the disk again instead of answering from its last scan.
+    @discardableResult
+    public func load(rescan: Bool = false) -> Task<Void, Never> {
+        if rescan { owesRescan = true }
+        return fetch(after: nil)
+    }
+
+    @discardableResult
+    public func loadMore() -> Task<Void, Never>? {
+        guard hasMore, !isLoading else { return nil }
+        limit = min(limit + Self.pageSize, Self.maxLimit)
+        return fetch(after: nil)
+    }
+
+    /// Waits for the fetch in progress. Read by tests.
+    func waitForFetch() async {
+        await fetchTask?.value
+    }
+
+    @discardableResult
+    private func fetch(after delay: Duration?) -> Task<Void, Never> {
+        fetchTask?.cancel()
+        fetchGeneration &+= 1
+        let generation = fetchGeneration
+        isLoading = true
+        let task = Task { [weak self] in
+            if let delay {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled else { return }
+            await self?.performFetch(generation: generation)
+        }
+        fetchTask = task
+        return task
+    }
+
+    private func performFetch(generation: UInt64) async {
+        guard generation == fetchGeneration else { return }
+        let filter = self.filter
+        let rescan = owesRescan
+        do {
+            let result = try await api.fetchMasterFileIndex(filter: filter, limit: limit, refresh: rescan)
+            guard generation == fetchGeneration else { return }
+            isLoading = false
+            refreshError = nil
+            if rescan { owesRescan = false }
+            switch result {
+            case .loaded(let response):
+                if filter.isEmpty { unfiltered = response }
+                latest = Answer(filter: filter, response: response)
+                status = .ready
+            case .unsupportedServer:
+                dropFiles()
+                status = .unsupportedServer
+            case .locked:
+                dropFiles()
+                status = .locked
+            }
+            rebuild()
+        } catch {
+            guard generation == fetchGeneration else { return }
+            isLoading = false
+            if latest == nil {
+                status = .failed(error.localizedDescription)
+            } else {
+                refreshError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Forgets everything, filters included. Called when private access or the pairing ends.
+    public func reset() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        dropFiles()
+        limit = Self.pageSize
+        owesRescan = false
+        selectedProject = nil
+        kindFilter = .all
+        searchText = ""
+        // Last: clearing the search text starts a fetch, which must not outlive the reset.
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetchGeneration &+= 1
+        isLoading = false
+        refreshError = nil
+        savingPinTargets = []
+        status = .loading
+        rebuild()
+        resetRevision &+= 1
+    }
+
+    private func dropFiles() {
+        unfiltered = nil
+        latest = nil
+    }
+
+    // MARK: - Pins
+
+    /// Pins the file, or takes its own pin away. A pin on its project stays. Returns what went wrong, if anything.
+    public func toggleFilePin(_ item: MasterFileItem) async -> String? {
+        await togglePin(.file, target: item.path, label: item.name)
+    }
+
+    public func toggleProjectPin(_ project: MasterFileProject) async -> String? {
+        await togglePin(.project, target: project.name, label: project.name)
+    }
+
+    private func togglePin(_ type: MasterFilePinTarget, target: String, label: String) async -> String? {
+        guard let pins = latest?.response.pins, !savingPinTargets.contains(target) else { return nil }
+        let revision = resetRevision
+        savingPinTargets.insert(target)
+        defer { if revision == resetRevision { savingPinTargets.remove(target) } }
+
+        let existing = pins.first {
+            $0.targetType == type && (type == .file ? $0.target == target : $0.target.lowercased() == target.lowercased())
+        }
+        var failure: String?
+        do {
+            let answer = if let existing {
+                try await api.removeMasterFilePin(id: existing.id)
+            } else {
+                try await api.addMasterFilePin(MasterFilePinRequest(targetType: type, target: target, label: label))
+            }
+            guard revision == resetRevision else { return nil }
+            if let pins = answer.pins {
+                unfiltered = unfiltered?.applying(pins: pins)
+                latest = latest.map { Answer(filter: $0.filter, response: $0.response.applying(pins: pins)) }
+                rebuild()
+            }
+        } catch {
+            guard revision == resetRevision else { return nil }
+            failure = error.localizedDescription
+        }
+        // Also after a failure: the pins may have changed on another device.
+        fetch(after: nil)
+        return failure
+    }
+
+    // MARK: - What the views show
+
+    private func rebuild() {
+        let filter = self.filter
+        let items: [MasterFileItem]
+        if let latest, latest.filter == filter {
+            items = latest.response.items
+            totalCount = max(latest.response.totalCount, items.count)
+        } else {
+            // Not answered yet: search what is here. The last answer can hold files the first page does not.
+            var seen: Set<String> = []
+            let here = ((latest?.response.items ?? []) + (unfiltered?.items ?? [])).filter { seen.insert($0.path).inserted }
+            items = MasterFileIndexFormatter.filter(here, by: filter, roots: latest?.response.rootsScanned ?? [])
+            totalCount = items.count
+        }
+        visibleCount = items.count
+        let response = latest?.response
+        sections = MasterFileIndexFormatter.sections(items: items, nowMs: response?.generatedAt ?? 0)
+        projects = MasterFileIndexFormatter.orderedProjects(response?.projects ?? [])
+        devDriveMounted = response?.devDriveMounted ?? false
+        isIncomplete = response.map { $0.omittedCount > 0 || !$0.partialRoots.isEmpty } ?? false
+    }
+}

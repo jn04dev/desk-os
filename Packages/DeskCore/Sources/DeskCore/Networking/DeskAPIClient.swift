@@ -1316,6 +1316,50 @@ public final class DeskAPIClient: Sendable {
         throw apiError(status: http.statusCode, data: data)
     }
 
+    // MARK: - Master File Index (JND-148)
+
+    /// One page of the cross-project file index. An older Desk Server without the route and a locked
+    /// device are answers here, not errors.
+    public func fetchMasterFileIndex(
+        filter: MasterFileFilter = MasterFileFilter(),
+        limit: Int = MasterFileIndexStore.pageSize,
+        refresh: Bool = false
+    ) async throws -> MasterFileIndexFetchResult {
+        let built = try await buildRequest(
+            method: "GET",
+            path: "/api/files/index",
+            queryItems: filter.queryItems(limit: limit, refresh: refresh)
+        )
+        let (data, http) = try await executeRaw(built)
+        if http.statusCode == 404 || http.statusCode == 405 { return .unsupportedServer }
+        if http.statusCode == 403 || http.statusCode == 423, Self.isLockedPayload(data) { return .locked }
+        guard (200...299).contains(http.statusCode) else {
+            throw apiError(status: http.statusCode, data: data)
+        }
+        // A server that answers unknown paths with its web page.
+        if Self.looksLikeHTMLPayload(data) { return .unsupportedServer }
+        do {
+            return .loaded(try decoder.decode(MasterFileIndexResponse.self, from: data))
+        } catch {
+            throw DeskAPIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    public func addMasterFilePin(_ pin: MasterFilePinRequest) async throws -> MasterFilePinResponse {
+        let built = try await buildRequest(method: "POST", path: "/api/files/pins", body: try encoder.encode(pin))
+        return try await execute(built, decode: MasterFilePinResponse.self)
+    }
+
+    public func removeMasterFilePin(id: String) async throws -> MasterFilePinResponse {
+        let built = try await buildRequest(method: "DELETE", path: "/api/files/pins/\(encodePathSegment(id))")
+        return try await execute(built, decode: MasterFilePinResponse.self)
+    }
+
+    private static func isLockedPayload(_ data: Data) -> Bool {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return json?["locked"] as? Bool == true
+    }
+
     /// Builds an authenticated `URLRequest` for `GET /api/files/view/:token/*` (used by in-app `WKWebView` HTML previews).
     public func makeFileViewURLRequest(viewUrl: String, fragment: String? = nil) async throws -> URLRequest {
         let baseURL = await auth.currentServerURL()

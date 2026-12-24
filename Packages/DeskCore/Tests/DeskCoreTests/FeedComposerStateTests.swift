@@ -12,8 +12,6 @@ struct FeedComposerStateTests {
         #expect(FeedComposerPolicy.isComposerAvailable(selectedTab: .feed, isVoiceOpen: true))
         #expect(!FeedComposerPolicy.isComposerAvailable(selectedTab: .terminal, isVoiceOpen: false))
         #expect(!FeedComposerPolicy.isComposerAvailable(selectedTab: .terminal, isVoiceOpen: true))
-        #expect(!FeedComposerPolicy.isComposerAvailable(selectedTab: .files, isVoiceOpen: false))
-        #expect(!FeedComposerPolicy.isComposerAvailable(selectedTab: .files, isVoiceOpen: true))
     }
 
     @Test("Primary composer action never exposes Voice hang-up and preserves idle mic and local lock rules")

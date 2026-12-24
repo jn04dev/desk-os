@@ -868,6 +868,7 @@ private struct MacAgendaUndoToast: View {
             guard event.keyCode == 53,
                   router.isAgendaRailExpanded || router.sidebars.isHiddenForPreview(.agenda),
                   router.destination != .roadmap,
+                  router.destination != .files,
                   !router.showQuickJump,
                   !router.showSettings,
                   !router.showBookmarks,

@@ -6,7 +6,7 @@ import SwiftUI
 /// - On Feed (`.compactAboveComposer`), docks directly above the compact text/paste composer so you
 ///   can type or paste long text in 1 tap while Live Voice continues uninterrupted, with clean
 ///   keyboard avoidance and zero accidental hang-ups.
-/// - On Terminal and Files (`.floating`), anchors in the bottom safe-area slot.
+/// - On Terminal (`.floating`), anchors in the bottom safe-area slot.
 struct VoiceDockView: View {
     enum Presentation {
         case floating
