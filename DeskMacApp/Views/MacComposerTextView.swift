@@ -320,10 +320,12 @@ final class ComposerNSTextView: NSTextView {
     /// Forward Finder file URL drops to the shared Feed file-path insertion handler so dropping
     /// anywhere over the composer inserts the path once with no dead zone or duplicate insertion.
     private static func droppedFileURLs(from sender: NSDraggingInfo) -> [URL] {
-        guard let objects = sender.draggingPasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL] else {
+        guard sender.draggingSourceOperationMask.contains(.copy),
+              let objects = sender.draggingPasteboard.readObjects(
+                  forClasses: [NSURL.self],
+                  options: [.urlReadingFileURLsOnly: true]
+              ) as? [URL]
+        else {
             return []
         }
         return objects.filter(\.isFileURL)

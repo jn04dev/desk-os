@@ -953,6 +953,19 @@ private struct FeedComposerSection: View {
         composerSelectionExpectedText = nil
     }
 
+    private static func selectionFits(_ selection: TextSelection, in text: String) -> Bool {
+        switch selection.indices {
+        case .selection(let range):
+            return range.lowerBound >= text.startIndex && range.upperBound <= text.endIndex
+        case .multiSelection(let rangeSet):
+            return rangeSet.ranges.allSatisfy {
+                $0.lowerBound >= text.startIndex && $0.upperBound <= text.endIndex
+            }
+        @unknown default:
+            return false
+        }
+    }
+
     private func composerBar(_ inputs: FeedComposerInputs) -> some View {
         let isPrivateLocal = inputs.isPrivateLocal
         let isBusyTarget = inputs.isBusyTarget
@@ -981,11 +994,13 @@ private struct FeedComposerSection: View {
         let selectionBinding = Binding<TextSelection?>(
             get: {
                 guard composerSelectionSpaceKey == spaceKey,
-                      composerSelectionExpectedText == currentDraft
+                      composerSelectionExpectedText == currentDraft,
+                      let selection = composerSelection,
+                      Self.selectionFits(selection, in: currentDraft)
                 else {
                     return nil
                 }
-                return composerSelection
+                return selection
             },
             set: { newValue in
                 composerSelectionSpaceKey = spaceKey

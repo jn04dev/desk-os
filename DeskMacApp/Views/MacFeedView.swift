@@ -921,23 +921,34 @@ struct MacFeedView: View, Equatable {
         let collector = DropCollector(count: fileProviders.count, sink: sink)
 
         for (index, provider) in fileProviders.enumerated() {
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let directURL = item as? URL {
-                    url = directURL
-                } else if let nsURL = item as? NSURL {
-                    url = nsURL as URL
-                } else if let string = item as? String {
-                    url = URL(string: string)
-                } else {
-                    url = nil
-                }
-                collector.set(url?.isFileURL == true ? url : nil, at: index)
+            Self.loadDroppedFileURL(from: provider) { url in
+                collector.set(url, at: index)
             }
         }
         return true
+    }
+
+    /// Runs `NSItemProvider.loadItem` outside `@MainActor` isolation so background-thread
+    /// completion callbacks never hit Swift 6 main-actor executor assertions.
+    private nonisolated static func loadDroppedFileURL(
+        from provider: NSItemProvider,
+        completion: @escaping @Sendable (URL?) -> Void
+    ) {
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let directURL = item as? URL {
+                url = directURL
+            } else if let nsURL = item as? NSURL {
+                url = nsURL as URL
+            } else if let string = item as? String {
+                url = URL(string: string)
+            } else {
+                url = nil
+            }
+            completion(url?.isFileURL == true ? url : nil)
+        }
     }
 
     private static func feedScrollPhase(from phase: ScrollPhase) -> FeedScrollPhase {
