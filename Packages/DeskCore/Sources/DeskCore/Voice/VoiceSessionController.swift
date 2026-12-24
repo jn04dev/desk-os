@@ -489,6 +489,9 @@ public final class VoiceSessionController {
                 syncNowPlaying()
                 return
             }
+            if isDirectLocalAudio {
+                pendingMute = nil
+            }
 
             // Build WS upgrade request with Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>,
             // opt-in voice-dtx-v1 capability negotiation, and NO X-Desk-Local-Unlock header.
