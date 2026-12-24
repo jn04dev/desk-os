@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import DeskCore
 
@@ -315,16 +316,25 @@ struct MasterFileIndexStoreTests {
     func pinToggle() async throws {
         let path = "/Users/demo/scratch/desk/a.html"
         let pin = #"[{"id":"pin/1","targetType":"file","target":"\#(path)"}]"#
+        let pinned = OSAllocatedUnfairLock(initialState: false)
         let (store, transport) = try await makeStore { request in
             switch request.httpMethod {
-            case "POST": return (Data(#"{"ok":true,"pins":\#(pin)}"#.utf8), 201)
-            case "DELETE": return (Data(#"{"ok":true,"pins":[]}"#.utf8), 200)
-            default: return (Self.index([Self.row("a.html")]), 200)
+            case "POST":
+                pinned.withLock { $0 = true }
+                return (Data(#"{"ok":true,"pins":\#(pin)}"#.utf8), 201)
+            case "DELETE":
+                pinned.withLock { $0 = false }
+                return (Data(#"{"ok":true,"pins":[]}"#.utf8), 200)
+            default:
+                let isPinned = pinned.withLock { $0 }
+                return (Self.index([Self.row("a.html", pinKind: isPinned ? "file" : nil)], pins: isPinned ? pin : "[]"), 200)
             }
         }
         await store.load().value
         let file = try #require(store.sections.first?.items.first)
         #expect(await store.toggleFilePin(file) == nil)
+        #expect(store.sections.map(\.kind) == [.pinned])
+        await store.waitForFetch()
         #expect(store.sections.map(\.kind) == [.pinned])
         let post = try #require(transport.recordedRequests.last { $0.httpMethod == "POST" })
         let body = try #require(JSONSerialization.jsonObject(with: post.httpBody ?? Data()) as? [String: String])

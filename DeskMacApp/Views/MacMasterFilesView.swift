@@ -316,6 +316,7 @@ private struct MacMasterFilesList: View {
                             MacMasterFileRow(
                                 item: item,
                                 isSavingPin: files.savingPinTargets.contains(item.path),
+                                isOnThisMac: store.isLocalLoopbackSession,
                                 onOpen: { open(item) },
                                 onTogglePin: { togglePin(item) },
                                 onReveal: { reveal(item) }
@@ -381,8 +382,8 @@ private struct MacMasterFilesList: View {
     }
 
     private func reveal(_ item: MasterFileItem) {
-        guard FileManager.default.fileExists(atPath: item.path) else {
-            store.showToast("\(item.name) is not on this Mac.", isError: true)
+        guard store.isLocalLoopbackSession, FileManager.default.fileExists(atPath: item.path) else {
+            store.showToast("\(item.name) is not available on this Mac.", isError: true)
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
@@ -400,6 +401,8 @@ private struct MacMasterFilesList: View {
 private struct MacMasterFileRow: View {
     let item: MasterFileItem
     let isSavingPin: Bool
+    /// The index describes this Mac. For a remote server the same path here could be another file.
+    let isOnThisMac: Bool
     let onOpen: () -> Void
     let onTogglePin: () -> Void
     let onReveal: () -> Void
@@ -443,7 +446,7 @@ private struct MacMasterFileRow: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpen)
             .onDrag { dragProvider }
-            .help(item.previewable ? item.path : "\(item.path)\nDesk cannot preview this file. Click to show it in Finder.")
+            .help(helpText)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, onOpen)
@@ -472,11 +475,19 @@ private struct MacMasterFileRow: View {
             if item.previewable {
                 Button("Open in Desk", action: onOpen)
             }
-            Button("Reveal in Finder", action: onReveal)
-            Button("Copy Path") { DeskMacClipboard.copy(item.path, isLocal: false) }
+            if isOnThisMac {
+                Button("Reveal in Finder", action: onReveal)
+            }
+            // A remote server lists files only after an unlock, so their paths count as private.
+            Button("Copy Path") { DeskMacClipboard.copy(item.path, isLocal: !isOnThisMac) }
             Divider()
             Button(pinTitle, action: onTogglePin)
         }
+    }
+
+    private var helpText: String {
+        if item.previewable { return item.path }
+        return item.path + "\nDesk cannot preview this file." + (isOnThisMac ? " Click to show it in Finder." : "")
     }
 
     private var pinTitle: String {
@@ -486,7 +497,7 @@ private struct MacMasterFileRow: View {
 
     /// The file itself, for Safari, Finder or any other app. Empty when the file is on another Mac.
     private var dragProvider: NSItemProvider {
-        guard FileManager.default.fileExists(atPath: item.path) else { return NSItemProvider() }
+        guard isOnThisMac, FileManager.default.fileExists(atPath: item.path) else { return NSItemProvider() }
         return NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL)
     }
 

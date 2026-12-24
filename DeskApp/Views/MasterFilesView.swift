@@ -440,7 +440,8 @@ private struct MasterFileRow: View {
                 }
             }
             Button {
-                DeskIOSClipboard.copy(item.path, isLocal: false)
+                // The server lists files only after an unlock, so their paths count as private.
+                DeskIOSClipboard.copy(item.path, isLocal: true)
             } label: {
                 Label("Copy Path", systemImage: "doc.on.doc")
             }

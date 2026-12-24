@@ -278,7 +278,8 @@ public struct MasterFileIndexResponse: Decodable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            generatedAt: try c.decodeIfPresent(Double.self, forKey: .generatedAt) ?? 0,
+            // File ages are counted from this time, so a missing one becomes now.
+            generatedAt: try c.decodeIfPresent(Double.self, forKey: .generatedAt) ?? Date().timeIntervalSince1970 * 1000,
             totalCount: try c.decodeIfPresent(Int.self, forKey: .totalCount),
             projects: try c.decodeIfPresent(LenientList<MasterFileProject>.self, forKey: .projects)?.elements ?? [],
             pins: try c.decodeIfPresent(LenientList<MasterFilePin>.self, forKey: .pins)?.elements ?? [],
