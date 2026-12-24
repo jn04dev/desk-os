@@ -6,6 +6,7 @@ public typealias PaneAgent = AgentKind
 public enum VoiceEligibility: Equatable, Sendable, Hashable {
     case supported
     case privateLocal
+    case staleAgyBinary(spaceLabel: String)
     case unsupportedAgent(agent: PaneAgent, spaceLabel: String)
     case noLiveAgyPane(spaceLabel: String)
 
@@ -14,10 +15,16 @@ public enum VoiceEligibility: Equatable, Sendable, Hashable {
         return false
     }
 
+    public var isStaleAgyBinary: Bool {
+        if case .staleAgyBinary = self { return true }
+        return false
+    }
+
     public var headline: String {
         switch self {
         case .supported: return "Live Voice is ready"
         case .privateLocal: return "Live Voice is unavailable here"
+        case .staleAgyBinary: return "Quick refresh needed for Live Voice"
         case .unsupportedAgent: return "Live Voice requires a Gemini session"
         case .noLiveAgyPane: return "Live Voice requires a Gemini session"
         }
@@ -29,6 +36,10 @@ public enum VoiceEligibility: Equatable, Sendable, Hashable {
             return "This Space has an active Gemini session."
         case .privateLocal:
             return "Private local Spaces stay sealed, so Live Voice cannot be enabled here."
+        case .staleAgyBinary(let label):
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = trimmed.isEmpty ? "This Space" : trimmed
+            return "\(name) is still running an older Gemini session after an update. Refresh \(name) to restart it cleanly, and Live Voice will work right away."
         case .unsupportedAgent(let agent, let label):
             return "You're currently in \(label) (a \(agent.displayName) session). Live Voice only works in Gemini (Antigravity) sessions."
         case .noLiveAgyPane(let label):
@@ -66,8 +77,14 @@ public extension SpaceChromeSummary {
 public enum VoiceEligibilityResolver {
     static func classify(label: String, isPrivateLocal: Bool, panes: [Pane], primaryPane: Pane?) -> VoiceEligibility {
         if isPrivateLocal { return .privateLocal }
-        if panes.contains(where: { $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local }) {
+        let livePublicAgyPanes = panes.filter {
+            $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local
+        }
+        if livePublicAgyPanes.contains(where: { $0.staleAgyBinary != true }) {
             return .supported
+        }
+        if livePublicAgyPanes.contains(where: { $0.staleAgyBinary == true }) {
+            return .staleAgyBinary(spaceLabel: label)
         }
         if let primaryPane, primaryPane.agent != .agy {
             return .unsupportedAgent(agent: primaryPane.agent, spaceLabel: label)
@@ -113,22 +130,117 @@ public enum VoiceErrorPresenter {
         foundAgent: PaneAgent? = nil,
         spaceLabel: String? = nil
     ) -> VoiceErrorPresentation {
-        let text = [raw, errorCode].compactMap { $0?.lowercased() }.joined(separator: " ")
-        if text.contains("busy") || text.contains("already active") {
-            return VoiceErrorPresentation(title: "Live Voice is already in use", message: "Live Voice is active on another device. End that call or take over from a public Gemini Space.")
+        let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let rawLower = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let trimmedLabel = spaceLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+        let labelOrThisSpace = resolvedLabel ?? "This Space"
+        let inLabel = resolvedLabel.map { " in \($0)" } ?? ""
+
+        if code == "stale_agy_binary" || rawLower.contains("stale_agy") || rawLower.contains("older gemini") {
+            return VoiceErrorPresentation(
+                title: "Quick refresh needed for Live Voice",
+                message: "\(labelOrThisSpace) is still running an older Gemini session after an update. Refresh the Space (Roll Over) to turn Live Voice back on."
+            )
         }
-        if text.contains("coreaudio") || text.contains("audio") && text.contains("timed out") {
-            return VoiceErrorPresentation(title: "Audio could not start", message: "Your microphone or speaker took too long to become ready. Check the selected audio device and try again.")
+
+        if code == "router_agy_unsupported" || rawLower.contains("router_agy") || rawLower.contains("shared api router") {
+            return VoiceErrorPresentation(
+                title: "Switch Space for Live Voice",
+                message: "\(labelOrThisSpace) uses the shared API router, which does not support Live Voice. Switch to a direct Gemini Space like ATHENA to start Live Voice."
+            )
         }
-        if text.contains("agy") || text.contains("gemini") || text.contains("native cli") || text.contains("foundagent") {
-            let agent = foundAgent?.displayName ?? "Gemini"
-            let label = spaceLabel.map { " in \($0)" } ?? ""
-            return VoiceErrorPresentation(title: "Live Voice requires a Gemini session", message: "This Space\(label) is using \(agent). Switch to a Space with a live Gemini session and try again.")
+
+        if code == "private_space"
+            || code == "local_space"
+            || code == "sealed_space"
+            || code == "local_space_blocked"
+            || rawLower.contains("private_space")
+            || rawLower.contains("local_space")
+            || rawLower.contains("sealed_space")
+            || rawLower.contains("private local space")
+        {
+            return VoiceErrorPresentation(
+                title: "Live Voice is unavailable here",
+                message: "Private local Spaces stay sealed, so Live Voice cannot be enabled here."
+            )
         }
-        if text.contains("local_space") || text.contains("private_space") || text.contains("sealed_space") {
-            return VoiceErrorPresentation(title: "Live Voice is unavailable here", message: "Private local Spaces stay sealed, so Live Voice cannot be enabled here.")
+
+        if code == "private_mac_voice_active"
+            || rawLower.contains("private_mac_voice_active")
+            || (rawLower.contains("already running") && rawLower.contains("private space"))
+        {
+            return VoiceErrorPresentation(
+                title: "Live Voice is already in use",
+                message: "Live Voice is already running on your Mac in a private Space. Hang up there first, then try again."
+            )
         }
-        return VoiceErrorPresentation(title: "Live Voice could not start", message: "Check that a public Gemini session is active, then try again.")
+
+        if code == "mac_voice_active"
+            || code == "desk_session_active"
+            || code == "busy"
+            || rawLower.contains("busy")
+            || rawLower.contains("already active")
+            || rawLower.contains("already running")
+            || rawLower.contains("already in use")
+        {
+            return VoiceErrorPresentation(
+                title: "Live Voice is already in use",
+                message: "Live Voice is active on another device. End that call or take over from a public Gemini Space."
+            )
+        }
+
+        if code.contains("coreaudio")
+            || code.contains("audio_bridge")
+            || rawLower.contains("coreaudio")
+            || rawLower.contains("audio bridge")
+            || (rawLower.contains("audio") && (rawLower.contains("timed out") || rawLower.contains("stopped") || rawLower.contains("crashed")))
+        {
+            return VoiceErrorPresentation(
+                title: "Audio could not start",
+                message: "Your microphone or speaker took too long to become ready. Check the selected audio device and try again."
+            )
+        }
+
+        if code == "pane_stopped" || code == "pane_not_live" || rawLower.contains("no longer running") {
+            return VoiceErrorPresentation(
+                title: "Session is no longer running",
+                message: "That session stopped. Switch to an active Gemini Space or start a fresh session to use Live Voice."
+            )
+        }
+
+        if code == "voice_unavailable" {
+            return VoiceErrorPresentation(
+                title: "Live Voice is temporarily unavailable",
+                message: "Live Voice is turned off or Desk is restarting. Wait a moment and try again."
+            )
+        }
+
+        if code == "unsupported_agent"
+            || code == "no_agy_pane"
+            || rawLower.contains("requires a live agy")
+            || rawLower.contains("foundagent")
+            || rawLower.contains("native cli")
+            || rawLower.contains("doesn't have an active gemini")
+            || rawLower.contains("does not have an active gemini")
+            || rawLower.contains("not gemini")
+        {
+            if code != "no_agy_pane", let agent = foundAgent, agent != .agy {
+                return VoiceErrorPresentation(
+                    title: "Live Voice requires a Gemini session",
+                    message: "This Space\(inLabel) is using \(agent.displayName). Switch to a Space with a live Gemini session and try again."
+                )
+            }
+            return VoiceErrorPresentation(
+                title: "Live Voice requires a Gemini session",
+                message: "\(labelOrThisSpace) does not have a live Gemini session ready. Switch to a Gemini Space or refresh this Space and try again."
+            )
+        }
+
+        return VoiceErrorPresentation(
+            title: "Live Voice could not start",
+            message: "Check that a public Gemini session is active, then try again."
+        )
     }
 }
 

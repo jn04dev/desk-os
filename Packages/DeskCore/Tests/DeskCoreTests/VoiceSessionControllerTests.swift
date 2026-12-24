@@ -1848,4 +1848,122 @@ struct VoiceSessionControllerTests {
 
         controller.hangUp()
     }
+
+    @Test("Stale agy rejection preserves metadata, exposes refresh prompt state, and never says using Gemini")
+    func staleAgyRejectionSetsPromptStateAndCalmCopy() async throws {
+        let auth = DeskAuthManager(secretStore: InMemorySecretStore())
+        try await auth.savePairing(
+            serverURL: URL(string: "https://desk.example.ts.net/")!,
+            bearerToken: "bearer-secret-token-1234567890",
+            localUnlockSecret: nil,
+            device: nil
+        )
+        let transport = MockHTTPTransport()
+        transport.handler = { _ in
+            let resp = """
+            {"ok":false,"errorCode":"stale_agy_binary","staleAgyBinary":true,"spaceLabel":"ATHENA","error":"ATHENA is running an older Gemini session after an update. Restart that Space (or roll it over) to use Live Voice."}
+            """
+            return (Data(resp.utf8), 200)
+        }
+        let voice = VoiceSessionController(
+            api: DeskAPIClient(auth: auth, transport: transport),
+            wsFactory: MockWebSocketFactory(),
+            audioEngine: MockAudioDuplexEngine()
+        )
+
+        await voice.start(space: makeSpace(key: "athena", label: "ATHENA", local: false))
+        #expect(!voice.isOpen)
+        #expect(voice.status == .error)
+        #expect(voice.staleAgySpaceKey == "athena")
+        #expect(voice.staleAgySpaceLabel == "ATHENA")
+        let message = try #require(voice.errorMessage)
+        #expect(message.contains("Quick refresh needed for Live Voice"))
+        #expect(message.contains("ATHENA"))
+        #expect(!message.contains("using Gemini"))
+
+        voice.dismissStaleAgyPrompt()
+        #expect(voice.staleAgySpaceKey == nil)
+        #expect(voice.staleAgySpaceLabel == nil)
+        #expect(voice.errorMessage == nil)
+        #expect(voice.status == .off)
+    }
+
+    @Test("Unsupported agent rejection preserves foundAgent and spaceLabel from server response")
+    func unsupportedAgentRejectionPreservesMetadata() async throws {
+        let auth = DeskAuthManager(secretStore: InMemorySecretStore())
+        try await auth.savePairing(
+            serverURL: URL(string: "https://desk.example.ts.net/")!,
+            bearerToken: "bearer-secret-token-1234567890",
+            localUnlockSecret: nil,
+            device: nil
+        )
+        let transport = MockHTTPTransport()
+        transport.handler = { _ in
+            let resp = """
+            {"ok":false,"errorCode":"unsupported_agent","foundAgent":"claude","spaceLabel":"WEBAPP","error":"Live Voice isn't available in Claude sessions."}
+            """
+            return (Data(resp.utf8), 200)
+        }
+        let voice = VoiceSessionController(
+            api: DeskAPIClient(auth: auth, transport: transport),
+            wsFactory: MockWebSocketFactory(),
+            audioEngine: MockAudioDuplexEngine()
+        )
+
+        await voice.start(space: makeSpace(key: "webapp", label: "WEBAPP", local: false))
+        #expect(!voice.isOpen)
+        #expect(voice.status == .error)
+        #expect(voice.staleAgySpaceKey == nil)
+        let message = try #require(voice.errorMessage)
+        #expect(message.contains("This Space in WEBAPP is using Claude."))
+    }
+
+    @Test("WebSocket stale_agy_binary error closes session, keeps refresh prompt after socket close, and clears on dismiss")
+    func webSocketStaleAgyErrorSetsPromptState() async throws {
+        let auth = DeskAuthManager(secretStore: InMemorySecretStore())
+        try await auth.savePairing(
+            serverURL: URL(string: "https://desk.example.ts.net/")!,
+            bearerToken: "bearer-secret-token-1234567890",
+            localUnlockSecret: nil,
+            device: nil
+        )
+        let transport = MockHTTPTransport()
+        transport.handler = { _ in
+            let resp = """
+            {"ok":true,"ticket":"0123456789abcdef0123456789abcdef","sessionId":"sess-stale","target":{"spaceKey":"athena","label":"ATHENA","paneId":"w1:p1","isAthena":true}}
+            """
+            return (Data(resp.utf8), 200)
+        }
+        let ws = MockWebSocketTask()
+        let voice = VoiceSessionController(
+            api: DeskAPIClient(auth: auth, transport: transport),
+            wsFactory: MockWebSocketFactory(task: ws),
+            audioEngine: MockAudioDuplexEngine()
+        )
+
+        await voice.start(space: makeSpace(key: "athena", label: "ATHENA", local: false))
+        ws.pushIncoming(.text(#"{"type":"error","code":"stale_agy_binary","message":"ATHENA is running an older Gemini session after an update."}"#))
+        for _ in 0..<40 {
+            if voice.staleAgySpaceKey != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!voice.isOpen)
+        #expect(voice.status == .error)
+        #expect(voice.staleAgySpaceKey == "athena")
+        #expect(voice.staleAgySpaceLabel == "ATHENA")
+        #expect(voice.errorMessage?.contains("Quick refresh needed for Live Voice") == true)
+
+        // Closing the socket afterward must NOT clear the refresh prompt or overwrite the message.
+        ws.close(code: 1000, reason: "server closed after stale error")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(voice.staleAgySpaceKey == "athena")
+        #expect(voice.staleAgySpaceLabel == "ATHENA")
+        #expect(voice.errorMessage?.contains("Quick refresh needed for Live Voice") == true)
+
+        voice.dismissStaleAgyPrompt()
+        #expect(voice.staleAgySpaceKey == nil)
+        #expect(voice.staleAgySpaceLabel == nil)
+        #expect(voice.errorMessage == nil)
+        #expect(voice.status == .off)
+    }
 }

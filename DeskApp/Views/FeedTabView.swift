@@ -860,10 +860,19 @@ private struct FeedComposerSection: View {
         let inputs = hiddenInputs.content(isShown: isActive, store: store) {
             FeedComposerInputs(store: store)
         }
+        let resolvedVoiceWarning: VoiceEligibility? = {
+            if let explicit = voiceEligibilityWarning {
+                return explicit
+            }
+            if let staleKey = inputs.staleAgySpaceKey, staleKey == inputs.spaceKey {
+                return .staleAgyBinary(spaceLabel: inputs.staleAgySpaceLabel ?? inputs.spaceLabel ?? "")
+            }
+            return nil
+        }()
         VStack(spacing: 0) {
             // Compact Live Voice pill sits cleanly above the composer only when active or confirming.
             // Zero chrome when Live Voice is idle; composer remains 1-tap accessible for typing & pasting.
-            if let warning = voiceEligibilityWarning {
+            if let warning = resolvedVoiceWarning {
                 VoiceEligibilityWarningCard(
                     eligibility: warning,
                     fallback: VoiceEligibilityResolver.bestFallbackSpace(
@@ -871,11 +880,39 @@ private struct FeedComposerSection: View {
                         focusedSpaceKey: store.selectedSpaceKey,
                         excluding: inputs.spaceKey
                     ),
+                    canRollOver: inputs.canRollOver,
+                    isRollingOver: inputs.isRollingOver,
+                    onRollOver: {
+                        guard let space = store.currentFeedSlice?.space ?? store.currentSpace else { return }
+                        DeskHaptics.medium()
+                        Task {
+                            let ok = await store.triggerRollover(space: space)
+                            if ok {
+                                DeskHaptics.success()
+                                if store.selectedSpaceKey == space.spaceKey {
+                                    voiceEligibilityWarning = nil
+                                }
+                                if store.voice.staleAgySpaceKey == space.spaceKey {
+                                    store.voice.dismissStaleAgyPrompt()
+                                }
+                            } else {
+                                DeskHaptics.warning()
+                            }
+                        }
+                    },
                     onSwitch: { space in
                         voiceEligibilityWarning = nil
+                        if store.voice.staleAgySpaceKey == inputs.spaceKey {
+                            store.voice.dismissStaleAgyPrompt()
+                        }
                         store.selectSpace(space)
                     },
-                    onDismiss: { voiceEligibilityWarning = nil }
+                    onDismiss: {
+                        voiceEligibilityWarning = nil
+                        if store.voice.staleAgySpaceKey == inputs.spaceKey {
+                            store.voice.dismissStaleAgyPrompt()
+                        }
+                    }
                 )
             }
             if isActive {
@@ -900,6 +937,14 @@ private struct FeedComposerSection: View {
         }
         .onChange(of: inputs.spaceKey) { _, _ in
             voiceEligibilityWarning = nil
+        }
+        .onChange(of: inputs.voiceEligibility) { oldEligibility, nextEligibility in
+            if oldEligibility?.isSupported == false && nextEligibility?.isSupported == true {
+                voiceEligibilityWarning = nil
+                if store.voice.staleAgySpaceKey == inputs.spaceKey {
+                    store.voice.dismissStaleAgyPrompt()
+                }
+            }
         }
     }
 
@@ -993,7 +1038,13 @@ private struct FeedComposerSection: View {
                         Label("Steer now", systemImage: "bolt.fill")
                     }
                 }
-                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
+                .accessibilityLabel(
+                    FeedComposerPolicy.accessibilityLabel(
+                        for: action,
+                        spaceLabel: spaceLabel,
+                        voiceEligibility: inputs.voiceEligibility
+                    )
+                )
             } else {
                 Button {
                     switch action {
@@ -1070,7 +1121,13 @@ private struct FeedComposerSection: View {
                 }
                 .buttonStyle(ScalePressButtonStyle())
                 .disabled(action.isDisabled)
-                .accessibilityLabel(FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: spaceLabel))
+                .accessibilityLabel(
+                    FeedComposerPolicy.accessibilityLabel(
+                        for: action,
+                        spaceLabel: spaceLabel,
+                        voiceEligibility: inputs.voiceEligibility
+                    )
+                )
                 .animation(.easeOut(duration: 0.16), value: action)
             }
         }
@@ -1134,35 +1191,50 @@ private struct FeedComposerSection: View {
 private struct VoiceEligibilityWarningCard: View {
     let eligibility: VoiceEligibility
     let fallback: Space?
+    let canRollOver: Bool
+    let isRollingOver: Bool
+    let onRollOver: (() -> Void)?
     let onSwitch: (Space) -> Void
     let onDismiss: () -> Void
     @Environment(\.deskPalette) private var palette
 
+    private var staleSpaceLabel: String? {
+        if case .staleAgyBinary(let label) = eligibility {
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Space" : trimmed
+        }
+        return nil
+    }
+
+    private var isStale: Bool { staleSpaceLabel != nil }
+    private var showsRefreshButton: Bool { staleSpaceLabel != nil && canRollOver && onRollOver != nil }
+    private var accentColor: Color { isStale ? palette.waiting : palette.blocked }
+    private var iconName: String { isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill" }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "mic.slash.fill")
-                .foregroundStyle(palette.blocked)
+            Image(systemName: iconName)
+                .foregroundStyle(accentColor)
                 .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(eligibility.headline)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(palette.inkPrimary)
-                Text(eligibility.explanation)
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let fallback {
-                    Button {
-                        onSwitch(fallback)
-                    } label: {
-                        Label("Switch to \(fallback.label)", systemImage: "arrow.right.circle.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(palette.voiceActive, in: Capsule())
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(eligibility.headline)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(palette.inkPrimary)
+                    Text(eligibility.explanation)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if showsRefreshButton || fallback != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            actionButtons
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            actionButtons
+                        }
                     }
-                    .buttonStyle(ScalePressButtonStyle())
                 }
             }
             Spacer(minLength: 4)
@@ -1176,10 +1248,59 @@ private struct VoiceEligibilityWarningCard: View {
             .accessibilityLabel("Dismiss Live Voice warning")
         }
         .padding(12)
-        .background(palette.blocked.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.blocked.opacity(0.35), lineWidth: 1))
+        .background(accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(accentColor.opacity(0.35), lineWidth: 1))
         .padding(.horizontal, 12)
         .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        if let staleLabel = staleSpaceLabel, canRollOver, let onRollOver {
+            Button(action: onRollOver) {
+                HStack(spacing: 5) {
+                    if isRollingOver {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.black)
+                        Text("Refreshing...")
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Refresh \(staleLabel)")
+                    }
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(palette.waiting, in: Capsule())
+            }
+            .buttonStyle(ScalePressButtonStyle())
+            .disabled(isRollingOver)
+        }
+        if let fallback {
+            Button {
+                onSwitch(fallback)
+            } label: {
+                Label("Switch to \(fallback.label)", systemImage: "arrow.right.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(showsRefreshButton ? palette.inkPrimary : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        showsRefreshButton ? palette.surfaceElevated : palette.voiceActive,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            showsRefreshButton ? palette.hairlineStrong : Color.clear,
+                            lineWidth: 1
+                        )
+                    )
+            }
+            .buttonStyle(ScalePressButtonStyle())
+        }
     }
 }
 

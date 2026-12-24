@@ -132,7 +132,11 @@ public enum FeedComposerPolicy: Sendable {
         return "Message \(label)..."
     }
 
-    public static func accessibilityLabel(for action: FeedComposerAction, spaceLabel: String?) -> String {
+    public static func accessibilityLabel(
+        for action: FeedComposerAction,
+        spaceLabel: String?,
+        voiceEligibility: VoiceEligibility? = nil
+    ) -> String {
         let label = {
             let trimmed = (spaceLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "Space" : trimmed
@@ -149,6 +153,9 @@ public enum FeedComposerPolicy: Sendable {
         case .voiceBlockedLocal:
             return "Live Voice disabled on private local Space"
         case .voiceBlockedUnsupported:
+            if case .staleAgyBinary = voiceEligibility {
+                return "Refresh Space after Gemini update to use Live Voice"
+            }
             return "Live Voice requires a Gemini session"
         case .sendDisabledWhileVoiceActive:
             return "Type or paste a message to send while Live Voice stays active"

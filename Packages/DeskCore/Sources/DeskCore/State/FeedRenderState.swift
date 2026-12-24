@@ -92,7 +92,11 @@ public struct FeedComposerInputs: Equatable, Sendable {
     public let spaceLabel: String?
     public let isPrivateLocal: Bool
     public let isBusyTarget: Bool
+    public let canRollOver: Bool
+    public let isRollingOver: Bool
     public let voiceEligibility: VoiceEligibility?
+    public let staleAgySpaceKey: String?
+    public let staleAgySpaceLabel: String?
     public let draft: String
     public let isVoiceOpen: Bool
     public let voiceTargetSpaceKey: String?
@@ -104,7 +108,11 @@ public struct FeedComposerInputs: Equatable, Sendable {
         spaceLabel = slice?.label
         isPrivateLocal = slice?.isPrivateLocal ?? false
         isBusyTarget = slice?.isBusyTarget ?? false
+        canRollOver = slice?.space?.canRollOver ?? false
+        isRollingOver = store.isRollingOver(space: slice?.space)
         voiceEligibility = slice?.space?.voiceEligibility
+        staleAgySpaceKey = store.voice.staleAgySpaceKey
+        staleAgySpaceLabel = store.voice.staleAgySpaceLabel
         draft = store.composerDraft(for: slice?.spaceKey)
         isVoiceOpen = store.voice.isOpen
         voiceTargetSpaceKey = store.voice.targetSpaceKey
