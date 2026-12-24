@@ -8,8 +8,8 @@ import SwiftUI
 // Space Feed (and behind Roadmap), so its body must not re-run on streamed feed updates:
 // - Needs You and Today's Agenda read `store.chrome.agenda`, a stored slice assigned only when
 //   permissions, open decisions, review items or the privacy lock change.
-// - Live Spaces reads only membership flags (`isActivelyWorking`, `isBlocked`, `attention`, `label`);
-//   each row view reads its own `lastLine` / `ctxPct`.
+// - Live Work (`MacRailLiveWorkSection`) reads `store.chrome.liveWork` in its own observation
+//   scope, assigned only when active/completed Space work summaries or privacy state change.
 // - Telemetry and the Live Voice marker live in child views with their own observation.
 //
 // Allow / Approve / Deny go through `DeskUndoableActionQueue`: a ~2.8 s window with an inline Undo
@@ -44,6 +44,7 @@ struct MacAgendaRail: View {
     @Bindable var router: DeskMacRouter
     @Environment(\.deskPalette) private var palette
 
+    @State private var isLiveWorkExpanded = true
     @State private var isAgendaExpanded = true
     @State private var inFlightActionIDs: Set<String> = []
     @State private var responseDrafts: [String: String] = [:]
@@ -73,6 +74,12 @@ struct MacAgendaRail: View {
                             agendaRow(row)
                         }
                     }
+
+                    MacRailLiveWorkSection(
+                        store: store,
+                        expanded: $isLiveWorkExpanded,
+                        onOpenSpace: openSpace
+                    )
 
                     railSection(
                         title: "TODAY'S AGENDA",
@@ -595,6 +602,184 @@ private struct MacRailActionButtonStyle: ButtonStyle {
             )
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.38)
+    }
+}
+
+/// Reads `store.chrome.liveWork` in its own observation scope so active/completed Space updates
+/// never re-run the Needs You or Today's Agenda rows.
+private struct MacRailLiveWorkSection: View {
+    let store: DeskStore
+    @Binding var expanded: Bool
+    let onOpenSpace: (String) -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        let liveWork = store.chrome.liveWork
+        let badgeColor = liveWork.activeCount > 0 ? palette.working : palette.inkTertiary
+        let countText = liveWork.activeCount > 0 ? "\(liveWork.activeCount) live" : "0"
+
+        VStack(spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.inkTertiary)
+                    Circle().fill(badgeColor).frame(width: 6, height: 6)
+                    Text("LIVE WORK")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.inkSecondary)
+                    Text(countText)
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(badgeColor)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                if liveWork.isEmpty {
+                    Text("No active work right now")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.inkTertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(liveWork.inMotion) { item in
+                            inMotionRow(item)
+                        }
+
+                        if !liveWork.finishedToday.isEmpty {
+                            if !liveWork.inMotion.isEmpty {
+                                Rectangle()
+                                    .fill(palette.hairline)
+                                    .frame(height: 1)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                            }
+                            Text("COMPLETED TODAY")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(palette.inkTertiary)
+                                .padding(.horizontal, 8)
+                                .padding(.top, liveWork.inMotion.isEmpty ? 2 : 4)
+                                .padding(.bottom, 2)
+
+                            ForEach(liveWork.finishedToday) { item in
+                                finishedRow(item)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .background(palette.surfaceElevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+        .accessibilityIdentifier("desk.agenda-live-work-section")
+    }
+
+    private func inMotionRow(_ item: LiveWorkItem) -> some View {
+        Button {
+            onOpenSpace(item.spaceKey)
+        } label: {
+            HStack(alignment: .top, spacing: 7) {
+                Circle()
+                    .fill(dotColor(for: item.state))
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 4)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(item.label)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let tag = rowTag(for: item) {
+                            Text(tag.text)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(tag.tint)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(tag.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                    }
+                    Text(item.activitySummary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(item.label): \(item.activitySummary)")
+    }
+
+    private func finishedRow(_ item: LiveWorkItem) -> some View {
+        Button {
+            onOpenSpace(item.spaceKey)
+        } label: {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.working)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(item.label)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.inkPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let finishedAt = item.finishedAt {
+                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                Text(DeskLiveWorkSummary.compactRelativeTime(since: finishedAt, now: context.date))
+                                    .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
+                                    .foregroundStyle(palette.inkTertiary)
+                            }
+                        }
+                    }
+                    Text(item.activitySummary)
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.inkSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(item.label): \(item.activitySummary)")
+    }
+
+    private func dotColor(for state: LiveWorkState) -> Color {
+        switch state {
+        case .blocked: return palette.blocked
+        case .working: return palette.working
+        case .offloading: return palette.accent
+        case .finishedToday: return palette.working
+        }
+    }
+
+    private func rowTag(for item: LiveWorkItem) -> (text: String, tint: Color)? {
+        if let offload = item.activeOffload, !offload.isEmpty {
+            return (offload, palette.accent)
+        }
+        if let branch = item.gitBranch, !branch.isEmpty {
+            return (branch, palette.inkTertiary)
+        }
+        return nil
     }
 }
 
