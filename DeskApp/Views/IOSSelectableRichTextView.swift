@@ -21,6 +21,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     /// The palette `foregroundColor` comes from. Styled texts are shared per palette, not per colour.
     let isDark: Bool
     var linkColor: UIColor = .link
+    var onReferenceCodeTapped: ((String) -> Void)? = nil
 
     func makeUIView(context: Context) -> SelectableTextView {
         let view = SelectableTextView()
@@ -32,6 +33,9 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.delegate = context.coordinator
         view.onCopied = context.coordinator.onCopied
+        view.onReferenceCodeTapped = { [weak coordinator = context.coordinator] code in
+            coordinator?.onReferenceCodeTapped?(code)
+        }
         return view
     }
 
@@ -39,6 +43,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.isLocal = isLocal
         coordinator.openURL = context.environment.openURL
+        coordinator.onReferenceCodeTapped = onReferenceCodeTapped
         if coordinator.appliedLinkColor != linkColor {
             coordinator.appliedLinkColor = linkColor
             uiView.linkTextAttributes = [
@@ -60,6 +65,9 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             uiView.invalidateIntrinsicContentSize()
         }
         uiView.onCopied = coordinator.onCopied
+        uiView.onReferenceCodeTapped = { [weak coordinator] code in
+            coordinator?.onReferenceCodeTapped?(code)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -76,17 +84,56 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
 
     private func makeAttributedString() -> NSAttributedString {
         let result = NSMutableAttributedString()
+        var excludedRanges: [NSRange] = []
         let blocks = MarkdownBlockParser.parse(text)
         for (index, block) in blocks.enumerated() {
-            append(block, to: result)
+            append(block, to: result, excludedRanges: &excludedRanges)
             if index + 1 < blocks.count { result.append(NSAttributedString(string: "\n\n")) }
         }
         if result.length == 0 { result.append(NSAttributedString(string: text)) }
-        result.addAttribute(.foregroundColor, value: foregroundColor, range: NSRange(location: 0, length: result.length))
+        let fullRange = NSRange(location: 0, length: result.length)
+        result.addAttribute(.foregroundColor, value: foregroundColor, range: fullRange)
+        result.enumerateAttribute(.link, in: fullRange) { value, linkRange, _ in
+            if value != nil {
+                excludedRanges.append(linkRange)
+            }
+        }
+        applyReferenceCodeStyling(to: result, excludingRanges: excludedRanges)
         return result
     }
 
-    private func append(_ block: MarkdownBlock, to result: NSMutableAttributedString) {
+    private func applyReferenceCodeStyling(
+        to result: NSMutableAttributedString,
+        excludingRanges: [NSRange]
+    ) {
+        let matches = FeedReferenceCodeRules.matches(in: result.string, excludingRanges: excludingRanges)
+        guard !matches.isEmpty else { return }
+        let accent = Self.referenceCodeColor(isDark: isDark)
+        let background = accent.withAlphaComponent(0.12)
+        let chipFont = UIFont.monospacedSystemFont(ofSize: max(10, fontSize - 0.5), weight: .medium)
+        for match in matches {
+            result.addAttributes([
+                .font: chipFont,
+                .foregroundColor: accent,
+                .backgroundColor: background,
+                SelectableTextView.referenceCodeAttributeKey: match.code,
+            ], range: match.utf16Range)
+            result.removeAttribute(.underlineStyle, range: match.utf16Range)
+        }
+    }
+
+    private static func referenceCodeColor(isDark: Bool) -> UIColor {
+        if isDark {
+            return UIColor(red: 94.0 / 255.0, green: 234.0 / 255.0, blue: 212.0 / 255.0, alpha: 1.0)
+        }
+        return UIColor(red: 14.0 / 255.0, green: 116.0 / 255.0, blue: 144.0 / 255.0, alpha: 1.0)
+    }
+
+    private func append(
+        _ block: MarkdownBlock,
+        to result: NSMutableAttributedString,
+        excludedRanges: inout [NSRange]
+    ) {
         switch block {
         case .heading(let level, let value):
             appendInline(value, to: result, font: UIFont.boldSystemFont(ofSize: max(15, fontSize + CGFloat(7 - level))))
@@ -109,14 +156,16 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         case .blockquote(let inner):
             for (index, nested) in inner.enumerated() {
                 result.append(NSAttributedString(string: "> "))
-                append(nested, to: result)
+                append(nested, to: result, excludedRanges: &excludedRanges)
                 if index + 1 < inner.count { result.append(NSAttributedString(string: "\n")) }
             }
         case .codeBlock(_, let code):
+            let start = result.length
             result.append(NSAttributedString(
                 string: code,
                 attributes: [.font: UIFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)]
             ))
+            excludedRanges.append(NSRange(location: start, length: result.length - start))
         case .thematicBreak:
             appendInline("────────", to: result, font: UIFont.systemFont(ofSize: fontSize))
         }
@@ -158,6 +207,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             }
         }
         var openURL: OpenURLAction?
+        var onReferenceCodeTapped: ((String) -> Void)?
         var appliedLinkColor: UIColor?
         private var contentKey: FeedTextKey?
         private var finished: FeedFinishedText?
@@ -238,8 +288,29 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         }
     }
 
-    final class SelectableTextView: UITextView {
+    final class SelectableTextView: UITextView, UIGestureRecognizerDelegate {
+        static let referenceCodeAttributeKey = NSAttributedString.Key(FeedReferenceCodeRules.attributeKeyName)
+
         var onCopied: ((String) -> Void)?
+        var onReferenceCodeTapped: ((String) -> Void)?
+        private lazy var referenceCodeTapRecognizer: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleReferenceCodeTapGesture(_:)))
+            tap.cancelsTouchesInView = false
+            tap.delaysTouchesBegan = false
+            tap.delaysTouchesEnded = false
+            tap.delegate = self
+            return tap
+        }()
+
+        override init(frame: CGRect, textContainer: NSTextContainer?) {
+            super.init(frame: frame, textContainer: textContainer)
+            addGestureRecognizer(referenceCodeTapRecognizer)
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+            addGestureRecognizer(referenceCodeTapRecognizer)
+        }
 
         override func copy(_ sender: Any?) {
             let range = selectedRange
@@ -249,5 +320,57 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         }
 
         override var canBecomeFirstResponder: Bool { true }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === referenceCodeTapRecognizer {
+                guard selectedRange.length == 0 else { return false }
+                return referenceCode(at: gestureRecognizer.location(in: self)) != nil
+            }
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            gestureRecognizer === referenceCodeTapRecognizer
+        }
+
+        @objc private func handleReferenceCodeTapGesture(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            _ = handleReferenceCodeTap(at: recognizer.location(in: self))
+        }
+
+        /// Handles a single tap at `point` inside this text view if it lands on a reference code
+        /// and no text is selected. Returns `true` when a code was activated.
+        @discardableResult
+        func handleReferenceCodeTap(at point: CGPoint) -> Bool {
+            guard selectedRange.length == 0, let code = referenceCode(at: point) else {
+                return false
+            }
+            onReferenceCodeTapped?(code)
+            return true
+        }
+
+        func referenceCode(at point: CGPoint) -> String? {
+            guard let attributed = attributedText, attributed.length > 0 else { return nil }
+            guard let position = closestPosition(to: point) else { return nil }
+            let baseOffset = offset(from: beginningOfDocument, to: position)
+            for candidateOffset in [baseOffset, baseOffset - 1] {
+                guard candidateOffset >= 0, candidateOffset < attributed.length else { continue }
+                guard let start = self.position(from: beginningOfDocument, offset: candidateOffset),
+                      let end = self.position(from: start, offset: 1),
+                      let textRange = textRange(from: start, to: end)
+                else { continue }
+                let rect = firstRect(for: textRange)
+                guard !rect.isNull, !rect.isEmpty, rect.insetBy(dx: -4, dy: -4).contains(point) else {
+                    continue
+                }
+                if let code = attributed.attribute(Self.referenceCodeAttributeKey, at: candidateOffset, effectiveRange: nil) as? String {
+                    return code
+                }
+            }
+            return nil
+        }
     }
 }
