@@ -5,13 +5,14 @@ import SwiftUI
 enum MacSidebarDestination: Hashable, Sendable {
     case space(String)
     case roadmap
+    case files
 }
 
 @MainActor
 @Observable
 final class DeskMacRouter {
     var destination: MacSidebarDestination?
-    var selectedArtifactId: String?
+    /// The Space artifact shown in a sheet over the workspace.
     var modalArtifact: ArtifactPreview?
 
     var showQuickJump: Bool = false
@@ -63,7 +64,7 @@ final class DeskMacRouter {
 
     /// Keeps `destination` synchronized with `store.currentSpace` on first load or when a Space closes.
     func syncSelectionFromStore(_ store: DeskStore) {
-        if case .roadmap = destination { return }
+        if destination == .roadmap || destination == .files { return }
 
         if case .space(let key) = destination,
            store.snapshot.spaces.contains(where: { $0.spaceKey == key })
@@ -102,12 +103,9 @@ final class DeskMacRouter {
         }
     }
 
-    func openArtifact(_ artifact: ArtifactPreview, store: DeskStore) {
-        selectedArtifactId = artifact.id
-        if let space = store.snapshot.spaces.first(where: { $0.spaceKey == artifact.spaceKey }) {
-            selectSpace(space, store: store)
-        }
-        store.selectedTab = .files
+    /// Shows a Space artifact over the workspace, from the artifact strip of the Feed.
+    func openArtifact(_ artifact: ArtifactPreview, store _: DeskStore) {
+        modalArtifact = artifact
     }
 
     func toggleVoice(store: DeskStore) {

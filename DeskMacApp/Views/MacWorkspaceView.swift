@@ -113,6 +113,13 @@ struct MacWorkspaceView: View {
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
+        .sheet(item: $router.modalArtifact) { artifact in
+            MacArtifactPreviewSheet(store: store, artifact: artifact)
+                // Markdown links open in Desk's viewer, like Feed links (JND-132).
+                .environment(\.openURL, resolvedFeedOpenURLAction())
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
         .sheet(item: $router.renamingSpace) { space in
             MacRenameSpaceSheet(store: store, space: space)
                 .environment(\.deskPalette, palette)
@@ -283,7 +290,7 @@ struct MacWorkspaceView: View {
         switch router.destination {
         case .space, .none:
             return true
-        case .roadmap:
+        case .roadmap, .files:
             return false
         }
     }
@@ -296,7 +303,7 @@ struct MacWorkspaceView: View {
     @ViewBuilder
     private var detailContent: some View {
         ZStack {
-            // Keep the feed and rail mounted across Roadmap switches so Feed scroll position and
+            // Keep the feed and rail mounted across Roadmap and Files switches so Feed scroll position and
             // unsent drafts are preserved seamlessly. Hidden chrome keeps the same width.
             MacEdgeSlide(
                 edge: .trailing,
@@ -323,6 +330,9 @@ struct MacWorkspaceView: View {
             case .roadmap:
                 MacRoadmapView(store: store, router: router)
                     .zIndex(2)
+            case .files:
+                MacMasterFilesView(store: store)
+                    .zIndex(2)
             case .space, .none:
                 EmptyView()
             }
@@ -343,7 +353,7 @@ struct MacWorkspaceView: View {
 
             MacOfflineBanner(store: store)
 
-            // Keep MacFeedView mounted across Feed <-> Terminal <-> Files and top-nav switches so
+            // Keep MacFeedView mounted across Feed <-> Terminal and top-nav switches so
             // ScrollView scroll offset stays intact; when `isActive == false`, MacFeedView freezes its
             // render state and unsubscribes from `SpaceFeedSlice` / `DeskStore` so hidden CPU is 0%
             // (composer drafts remain persisted in `store.composerDrafts`).
@@ -367,13 +377,6 @@ struct MacWorkspaceView: View {
 
                 if isViewingSpace && store.selectedTab == .terminal {
                     MacTerminalHostView(store: store)
-                        .zIndex(2)
-                }
-
-                if isViewingSpace && store.selectedTab == .files {
-                    // Markdown links in the Files tab open in Desk's viewer, like Feed links (JND-132).
-                    MacFilesView(store: store, selectedArtifactId: $router.selectedArtifactId)
-                        .environment(\.openURL, resolvedFeedOpenURLAction())
                         .zIndex(2)
                 }
             }
@@ -564,7 +567,7 @@ private struct MacOperationsTopHeaderBar: View {
                 .buttonStyle(.plain)
                 .help("Active Space (⌘1..⌘9)")
 
-                // Lanes-Only Roadmap remains a top-level destination.
+                // Lanes-only Roadmap and the cross-project Files are top-level destinations.
                 topNavItem(
                     title: "Roadmap",
                     icon: "calendar.day.timeline.left",
@@ -576,6 +579,16 @@ private struct MacOperationsTopHeaderBar: View {
                     router.destination = .roadmap
                 }
 
+                topNavItem(
+                    title: "Files",
+                    icon: "folder",
+                    badgeCount: 0,
+                    statusDot: nil,
+                    isSelected: router.destination == .files,
+                    tooltip: "Files across every project (⌘⇧F)"
+                ) {
+                    router.destination = .files
+                }
             }
             .padding(2.5)
             .background(palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
@@ -633,7 +646,7 @@ private struct MacOperationsTopHeaderBar: View {
                             if let target = chrome.currentSpace ?? chrome.sortedSpaces.first {
                                 router.selectSpace(byKey: target.spaceKey, store: store, tab: .feed)
                             } else {
-                                // No Space to select: still leave Roadmap so the rail is visible.
+                                // No Space to select: still leave Roadmap or Files so the rail is visible.
                                 router.destination = nil
                             }
                         }
@@ -898,7 +911,7 @@ private struct MacSpaceTopBar: View {
 
             Spacer(minLength: 6)
 
-            // Center/Right: Compact segmented tab bar (Feed | Terminal | Files)
+            // Center/Right: Compact segmented tab bar (Feed | Terminal)
             compactHeaderTabBar
 
             // Space-specific right-side utility actions

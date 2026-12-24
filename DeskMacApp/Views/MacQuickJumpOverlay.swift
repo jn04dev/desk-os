@@ -14,11 +14,13 @@ struct MacQuickJumpOverlay: View {
     private enum JumpItem: Identifiable {
         case space(Space)
         case roadmap
+        case files
 
         var id: String {
             switch self {
             case .space(let s): return "space:\(s.spaceKey)"
             case .roadmap: return "nav:roadmap"
+            case .files: return "nav:files"
             }
         }
 
@@ -26,6 +28,7 @@ struct MacQuickJumpOverlay: View {
             switch self {
             case .space(let s): return s.label
             case .roadmap: return "Roadmap"
+            case .files: return "Files"
             }
         }
 
@@ -35,6 +38,8 @@ struct MacQuickJumpOverlay: View {
                 return s.summary.isEmpty ? s.status.rawValue.capitalized : s.summary
             case .roadmap:
                 return "Linear Lanes & Nightly Goals"
+            case .files:
+                return "Master File Index across every project"
             }
         }
     }
@@ -42,6 +47,7 @@ struct MacQuickJumpOverlay: View {
     private var filteredItems: [JumpItem] {
         var all: [JumpItem] = store.sortedSpaces.map { .space($0) }
         all.append(.roadmap)
+        all.append(.files)
 
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return all }
@@ -62,7 +68,7 @@ struct MacQuickJumpOverlay: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.inkTertiary)
 
-                    TextField("Jump to Space or Roadmap...", text: $query)
+                    TextField("Jump to Space, Roadmap or Files...", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
                         .foregroundStyle(palette.inkPrimary)
@@ -185,6 +191,11 @@ struct MacQuickJumpOverlay: View {
                 .font(.system(size: 12))
                 .foregroundStyle(palette.accent)
                 .frame(width: 16)
+        case .files:
+            Image(systemName: "folder")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.accent)
+                .frame(width: 16)
         }
     }
 
@@ -200,6 +211,8 @@ struct MacQuickJumpOverlay: View {
             router.selectSpace(s, store: store)
         case .roadmap:
             router.destination = .roadmap
+        case .files:
+            router.destination = .files
         }
         dismiss()
     }

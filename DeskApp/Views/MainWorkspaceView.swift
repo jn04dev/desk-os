@@ -85,7 +85,7 @@ struct MainWorkspaceView: View {
                         offlineBanner(message: err)
                     }
 
-                    // Keep FeedTabView mounted across Feed <-> Terminal <-> Files switches so
+                    // Keep FeedTabView mounted across Feed <-> Terminal switches so
                     // exact scroll offset, draft text, and expanded activity runs are preserved.
                     ZStack {
                         FeedTabView(
@@ -105,20 +105,12 @@ struct MainWorkspaceView: View {
                             TerminalTabView(store: store)
                                 .zIndex(2)
                         }
-
-                        if store.selectedTab == .files {
-                            FilesTabView(
-                                store: store,
-                                onOpenArtifact: { selectedArtifact = $0 }
-                            )
-                            .zIndex(2)
-                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         // On Feed, VoiceDockView docks directly above the compact text/paste composer
                         // so typing, pasting, and keyboard avoidance work seamlessly during Live Voice.
-                        // On Terminal and Files, keep the floating bottom Live Voice bar here.
+                        // On Terminal, keep the floating bottom Live Voice bar here.
                         if store.selectedTab != .feed {
                             VoiceDockView(store: store, presentation: .floating)
                         }
@@ -576,7 +568,7 @@ struct MainWorkspaceView: View {
         return "Open navigation shelf"
     }
 
-    // MARK: - Airy Segmented Switcher (Feed | Terminal | Files)
+    // MARK: - Airy Segmented Switcher (Feed | Terminal)
 
     private var tabControlStrip: some View {
         VStack(spacing: 7) {
@@ -587,15 +579,8 @@ struct MainWorkspaceView: View {
                         store.selectedTab = tab
                         DeskHaptics.light()
                     } label: {
-                        HStack(spacing: 5) {
-                            Text(tab.rawValue)
-                                .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                            if tab == .files, let count = store.chrome.currentSpace?.artifactCount, count > 0 {
-                                Text("\(count)")
-                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(selected ? palette.accent : palette.inkTertiary)
-                            }
-                        }
+                        Text(tab.rawValue)
+                            .font(.system(size: 13, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? palette.inkPrimary : palette.inkSecondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6.5)
