@@ -1209,6 +1209,46 @@ public struct VoiceSessionResponse: Codable, Sendable, Equatable {
     public let capabilities: [String]?
     public let audioTransport: VoiceAudioTransport?
     public let error: String?
+    public let errorCode: String?
+    public let foundAgent: AgentKind?
+    public let spaceLabel: String?
+    public let staleAgyBinary: Bool?
+
+    public init(
+        ok: Bool,
+        busy: Bool? = nil,
+        ticket: String? = nil,
+        sessionId: String? = nil,
+        subprotocol: String? = nil,
+        ticketPrefix: String? = nil,
+        engine: VoiceEngineStatus? = nil,
+        target: VoiceTargetSummary? = nil,
+        idleResetS: Double? = nil,
+        capabilities: [String]? = nil,
+        audioTransport: VoiceAudioTransport? = nil,
+        error: String? = nil,
+        errorCode: String? = nil,
+        foundAgent: AgentKind? = nil,
+        spaceLabel: String? = nil,
+        staleAgyBinary: Bool? = nil
+    ) {
+        self.ok = ok
+        self.busy = busy
+        self.ticket = ticket
+        self.sessionId = sessionId
+        self.subprotocol = subprotocol
+        self.ticketPrefix = ticketPrefix
+        self.engine = engine
+        self.target = target
+        self.idleResetS = idleResetS
+        self.capabilities = capabilities
+        self.audioTransport = audioTransport
+        self.error = error
+        self.errorCode = errorCode
+        self.foundAgent = foundAgent
+        self.spaceLabel = spaceLabel
+        self.staleAgyBinary = staleAgyBinary
+    }
 }
 
 public struct VoiceConfirmRequest: Codable, Sendable, Equatable {

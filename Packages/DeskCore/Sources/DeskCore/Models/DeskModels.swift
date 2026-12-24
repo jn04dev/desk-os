@@ -313,6 +313,7 @@ public struct Pane: Codable, Sendable, Identifiable, Hashable {
     public let quotaWk: Double?
     public let local: Bool
     public let focused: Bool
+    public let staleAgyBinary: Bool?
     public let updatedAt: Double
 
     public init(
@@ -331,6 +332,7 @@ public struct Pane: Codable, Sendable, Identifiable, Hashable {
         quotaWk: Double? = nil,
         local: Bool = false,
         focused: Bool = false,
+        staleAgyBinary: Bool? = nil,
         updatedAt: Double = 0
     ) {
         self.paneId = paneId
@@ -348,6 +350,7 @@ public struct Pane: Codable, Sendable, Identifiable, Hashable {
         self.quotaWk = quotaWk
         self.local = local
         self.focused = focused
+        self.staleAgyBinary = staleAgyBinary
         self.updatedAt = updatedAt
     }
 }
@@ -622,7 +625,9 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
 
     public var supportsNativeCliVoice: Bool {
         guard !isPrivateLocal else { return false }
-        return panes.contains { $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local }
+        return panes.contains {
+            $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local && $0.staleAgyBinary != true
+        }
     }
 
     public init(

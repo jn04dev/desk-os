@@ -68,6 +68,21 @@ struct MacRootView: View {
         .onChange(of: store.spaceKeys) { _, _ in
             router.syncSelectionFromStore(store)
         }
+        .onChange(of: store.voice.errorMessage) { _, nextError in
+            guard let nextError, !nextError.isEmpty, !store.voice.busyTakeoverPending else { return }
+            let activeSpaceKey: String? = switch router.destination {
+            case .space(let key): key
+            case .none: store.selectedSpaceKey
+            case .roadmap, .files: nil
+            }
+            let isViewingStaleSpaceFeed = store.voice.staleAgySpaceKey != nil
+                && store.voice.staleAgySpaceKey == activeSpaceKey
+                && store.selectedTab == .feed
+                && !router.isFilePreviewOpen
+            if !isViewingStaleSpaceFeed {
+                store.showToast(nextError, isError: true)
+            }
+        }
         // Here and not in the workspace, which goes away on unpair together with the preview: the sidebars
         // must come back then too.
         .onChange(of: store.activeFilePreviewRequest != nil, initial: true) { _, isOpen in

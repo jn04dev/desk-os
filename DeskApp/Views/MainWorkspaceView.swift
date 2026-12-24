@@ -147,7 +147,12 @@ struct MainWorkspaceView: View {
             }
         }
         .onChange(of: store.voice.errorMessage) { _, nextError in
-            if let nextError, !nextError.isEmpty, !store.voice.busyTakeoverPending {
+            guard let nextError, !nextError.isEmpty, !store.voice.busyTakeoverPending else { return }
+            let isViewingStaleSpaceFeed = store.voice.staleAgySpaceKey != nil
+                && store.voice.staleAgySpaceKey == store.selectedSpaceKey
+                && store.selectedTab == .feed
+                && store.activeFilePreviewRequest == nil
+            if !isViewingStaleSpaceFeed {
                 store.showToast(nextError, isError: true)
             }
         }

@@ -3,6 +3,24 @@ import DeskCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct MacFeedComposerContext {
+    let draft: String
+    let isVoiceOpen: Bool
+    let voiceTargetSpaceKey: String?
+    let staleAgySpaceKey: String?
+    let staleAgySpaceLabel: String?
+    let isRollingOver: Bool
+
+    static let empty = MacFeedComposerContext(
+        draft: "",
+        isVoiceOpen: false,
+        voiceTargetSpaceKey: nil,
+        staleAgySpaceKey: nil,
+        staleAgySpaceLabel: nil,
+        isRollingOver: false
+    )
+}
+
 /// Non-`@Observable` cache preserving the last active feed render snapshot so hidden `MacFeedView`
 /// instances (e.g. while viewing Terminal, Files, Queue, Roadmap, or Fleet) read zero `@Observable`
 /// properties from `DeskStore` / `SpaceFeedSlice` while keeping `ScrollView` layout height & offset intact.
@@ -10,7 +28,7 @@ import UniformTypeIdentifiers
 private final class MacFeedFreezeCache {
     /// What the Feed keeps showing while Terminal or another pane covers it. Dropped when private content locks.
     let renderState = HiddenContentCache<MacFeedRenderState>()
-    let composer = HiddenContentCache<(draft: String, isVoiceOpen: Bool, voiceTargetSpaceKey: String?)>()
+    let composer = HiddenContentCache<MacFeedComposerContext>()
     var hasBeenShown: Bool = false
     var isActive: Bool = false
     var actionBridge: MacFeedRowActionBridge?
@@ -19,35 +37,89 @@ private final class MacFeedFreezeCache {
 private struct MacVoiceEligibilityWarningCard: View {
     let eligibility: VoiceEligibility
     let fallback: Space?
+    let canRollOver: Bool
+    let isRollingOver: Bool
+    let onRollOver: (() -> Void)?
     let onSwitch: (Space) -> Void
     let onDismiss: () -> Void
     @Environment(\.deskPalette) private var palette
 
+    private var staleSpaceLabel: String? {
+        if case .staleAgyBinary(let label) = eligibility {
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Space" : trimmed
+        }
+        return nil
+    }
+
+    private var isStale: Bool { staleSpaceLabel != nil }
+    private var showsRefreshButton: Bool { staleSpaceLabel != nil && canRollOver && onRollOver != nil }
+    private var accentColor: Color { isStale ? palette.waiting : palette.blocked }
+    private var iconName: String { isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill" }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "mic.slash.fill")
-                .foregroundStyle(palette.blocked)
+            Image(systemName: iconName)
+                .foregroundStyle(accentColor)
                 .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(eligibility.headline)
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(palette.inkPrimary)
-                Text(eligibility.explanation)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let fallback {
-                    Button {
-                        onSwitch(fallback)
-                    } label: {
-                        Label("Switch to \(fallback.label)", systemImage: "arrow.right.circle.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.voiceActive, in: Capsule())
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(eligibility.headline)
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(palette.inkPrimary)
+                    Text(eligibility.explanation)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if showsRefreshButton || fallback != nil {
+                    HStack(spacing: 8) {
+                        if let staleLabel = staleSpaceLabel, canRollOver, let onRollOver {
+                            Button(action: onRollOver) {
+                                HStack(spacing: 5) {
+                                    if isRollingOver {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(.black)
+                                        Text("Refreshing...")
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                        Text("Refresh \(staleLabel)")
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(palette.waiting, in: Capsule())
+                            }
+                            .buttonStyle(MacScalePressButtonStyle())
+                            .disabled(isRollingOver)
+                        }
+                        if let fallback {
+                            Button {
+                                onSwitch(fallback)
+                            } label: {
+                                Label("Switch to \(fallback.label)", systemImage: "arrow.right.circle.fill")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(showsRefreshButton ? palette.inkPrimary : .white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        showsRefreshButton ? palette.surfaceElevated : palette.voiceActive,
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            showsRefreshButton ? palette.hairlineStrong : Color.clear,
+                                            lineWidth: 1
+                                        )
+                                    )
+                            }
+                            .buttonStyle(MacScalePressButtonStyle())
+                        }
                     }
-                    .buttonStyle(MacScalePressButtonStyle())
                 }
             }
             Spacer(minLength: 4)
@@ -62,8 +134,8 @@ private struct MacVoiceEligibilityWarningCard: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(palette.blocked.opacity(0.10))
-        .overlay(alignment: .top) { Rectangle().fill(palette.blocked.opacity(0.35)).frame(height: 1) }
+        .background(accentColor.opacity(0.10))
+        .overlay(alignment: .top) { Rectangle().fill(accentColor.opacity(0.35)).frame(height: 1) }
     }
 }
 
@@ -513,13 +585,16 @@ struct MacFeedView: View, Equatable {
         }
     }
 
-    private func resolvedComposerContext(for renderState: MacFeedRenderState) -> (draft: String, isVoiceOpen: Bool, voiceTargetSpaceKey: String?) {
+    private func resolvedComposerContext(for renderState: MacFeedRenderState) -> MacFeedComposerContext {
         freezeCache.composer.content(isShown: isActive, store: store) {
-            guard freezeCache.hasBeenShown else { return (draft: "", isVoiceOpen: false, voiceTargetSpaceKey: nil) }
-            return (
+            guard freezeCache.hasBeenShown else { return .empty }
+            return MacFeedComposerContext(
                 draft: store.composerDraft(for: renderState.space?.spaceKey),
                 isVoiceOpen: store.voice.isOpen,
-                voiceTargetSpaceKey: store.voice.targetSpaceKey
+                voiceTargetSpaceKey: store.voice.targetSpaceKey,
+                staleAgySpaceKey: store.voice.staleAgySpaceKey,
+                staleAgySpaceLabel: store.voice.staleAgySpaceLabel,
+                isRollingOver: store.isRollingOver(space: renderState.space)
             )
         }
     }
@@ -557,6 +632,15 @@ struct MacFeedView: View, Equatable {
         let showEmptyPlaceholder = renderState.entries.isEmpty
             && renderState.optimisticSends.isEmpty
             && liveStatusMode == nil
+        let resolvedVoiceWarning: VoiceEligibility? = {
+            if let explicit = voiceEligibilityWarning {
+                return explicit
+            }
+            if let staleKey = composerContext.staleAgySpaceKey, staleKey == renderState.spaceKey {
+                return .staleAgyBinary(spaceLabel: composerContext.staleAgySpaceLabel ?? renderState.label)
+            }
+            return nil
+        }()
 
         GeometryReader { containerGeo in
             let isCompactWidth = containerGeo.size.width < 480
@@ -775,7 +859,7 @@ struct MacFeedView: View, Equatable {
 
                 // Unified Minimalist Composer: auto-growing AppKit text view + Queue/Steer or Send/Voice.
                 // Remains active and unobstructed during Live Voice for seamless Cmd+V paste and Cmd+Return send.
-                if let warning = voiceEligibilityWarning {
+                if let warning = resolvedVoiceWarning {
                     MacVoiceEligibilityWarningCard(
                         eligibility: warning,
                         fallback: VoiceEligibilityResolver.bestFallbackSpace(
@@ -783,11 +867,36 @@ struct MacFeedView: View, Equatable {
                             focusedSpaceKey: store.selectedSpaceKey,
                             excluding: renderState.spaceKey
                         ),
+                        canRollOver: renderState.space?.canRollOver == true,
+                        isRollingOver: composerContext.isRollingOver,
+                        onRollOver: renderState.space.map { targetSpace in
+                            {
+                                Task {
+                                    let ok = await store.triggerRollover(space: targetSpace)
+                                    if ok {
+                                        if store.selectedSpaceKey == targetSpace.spaceKey {
+                                            voiceEligibilityWarning = nil
+                                        }
+                                        if store.voice.staleAgySpaceKey == targetSpace.spaceKey {
+                                            store.voice.dismissStaleAgyPrompt()
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         onSwitch: { space in
                             voiceEligibilityWarning = nil
-                            store.selectSpace(space)
+                            if store.voice.staleAgySpaceKey == renderState.spaceKey {
+                                store.voice.dismissStaleAgyPrompt()
+                            }
+                            router.selectSpace(space, store: store)
                         },
-                        onDismiss: { voiceEligibilityWarning = nil }
+                        onDismiss: {
+                            voiceEligibilityWarning = nil
+                            if store.voice.staleAgySpaceKey == renderState.spaceKey {
+                                store.voice.dismissStaleAgyPrompt()
+                            }
+                        }
                     )
                 }
                 unifiedComposerBar(
@@ -799,6 +908,14 @@ struct MacFeedView: View, Equatable {
                     isCompactWidth: isCompactWidth
                 )
                 .disabled(!isActive)
+            }
+            .onChange(of: renderState.space?.voiceEligibility) { oldEligibility, nextEligibility in
+                if oldEligibility?.isSupported == false && nextEligibility?.isSupported == true {
+                    voiceEligibilityWarning = nil
+                    if store.voice.staleAgySpaceKey == renderState.spaceKey {
+                        store.voice.dismissStaleAgyPrompt()
+                    }
+                }
             }
             .overlay {
                 if (isFileDropTargeted || isComposerFileDropTargeted) && isActive {
@@ -1203,6 +1320,7 @@ struct MacFeedView: View, Equatable {
                     .disabled(true)
                     .help("Type or paste a prompt to send (↩ or ⌘↩) — Live Voice stays active")
                 } else {
+                    let isStaleEligibility = renderState.space?.voiceEligibility.isStaleAgyBinary == true
                     Button {
                         if action == .voiceBlockedUnsupported {
                             voiceEligibilityWarning = renderState.space?.voiceEligibility
@@ -1225,7 +1343,9 @@ struct MacFeedView: View, Equatable {
                         action == .voiceBlockedLocal
                             ? "Live Voice is disabled on private local Spaces"
                             : action == .voiceBlockedUnsupported
-                                ? "Live Voice requires a Gemini session"
+                                ? (isStaleEligibility
+                                    ? "Refresh Space after Gemini update to use Live Voice"
+                                    : "Live Voice requires a Gemini session")
                             : "Start Live Voice (⌘⇧V)"
                     )
                 }

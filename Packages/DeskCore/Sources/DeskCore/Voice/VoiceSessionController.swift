@@ -188,6 +188,8 @@ public final class VoiceSessionController {
     public private(set) var detail: String = ""
     public private(set) var errorMessage: String?
     public private(set) var busyTakeoverPending: Bool = false
+    public private(set) var staleAgySpaceKey: String?
+    public private(set) var staleAgySpaceLabel: String?
     /// Desk Server runs on this same Mac and `agy` uses the Mac's own mic and speakers: no AVAudioEngine, no mute.
     public private(set) var isDirectLocalAudio: Bool = false
 
@@ -334,6 +336,8 @@ public final class VoiceSessionController {
     public func start(space: Space?, takeover: Bool = false) async {
         errorMessage = nil
         busyTakeoverPending = false
+        staleAgySpaceKey = nil
+        staleAgySpaceLabel = nil
 
         // Rejecting a new target must never leave an older call running behind a closed UI.
         if isOpen, let space, !space.voiceEligibility.isSupported {
@@ -349,6 +353,10 @@ public final class VoiceSessionController {
 
         if let space, !space.voiceEligibility.isSupported {
             let eligibility = space.voiceEligibility
+            if case .staleAgyBinary(let label) = eligibility {
+                staleAgySpaceKey = space.spaceKey
+                staleAgySpaceLabel = label
+            }
             let presentation = VoiceErrorPresentation(title: eligibility.headline, message: eligibility.explanation)
             errorMessage = "\(presentation.title): \(presentation.message)"
             status = .error
@@ -402,16 +410,38 @@ public final class VoiceSessionController {
             guard sessionGeneration == myGen, isOpen else { return }
 
             if !resp.ok {
+                let resolvedLabel = resp.spaceLabel ?? space?.label
                 if resp.busy == true {
                     busyTakeoverPending = true
-                    let presentation = friendlyVoiceError(from: resp.error ?? "busy", spaceLabel: space?.label)
+                    let presentation = friendlyVoiceError(
+                        from: resp.error ?? "busy",
+                        errorCode: resp.errorCode,
+                        foundAgent: resp.foundAgent,
+                        spaceLabel: resolvedLabel
+                    )
                     errorMessage = "\(presentation.title): \(presentation.message)"
                     status = .off
                     isOpen = false
                     syncNowPlaying()
                     return
                 }
-                throw DeskAPIError.forbidden(resp.error ?? "Could not start voice session.")
+                hangUp()
+                let isStale = resp.staleAgyBinary == true
+                    || resp.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stale_agy_binary"
+                if isStale {
+                    staleAgySpaceKey = space?.spaceKey
+                    staleAgySpaceLabel = resolvedLabel
+                }
+                let presentation = friendlyVoiceError(
+                    from: resp.error,
+                    errorCode: resp.errorCode,
+                    foundAgent: resp.foundAgent,
+                    spaceLabel: resolvedLabel
+                )
+                errorMessage = "\(presentation.title): \(presentation.message)"
+                status = .error
+                syncNowPlaying()
+                return
             }
 
             guard let ticket = resp.ticket, !ticket.isEmpty else {
@@ -657,7 +687,22 @@ public final class VoiceSessionController {
         busyTakeoverPending = false
     }
 
+    public func dismissStaleAgyPrompt() {
+        let hadPrompt = staleAgySpaceKey != nil || staleAgySpaceLabel != nil
+        staleAgySpaceKey = nil
+        staleAgySpaceLabel = nil
+        if hadPrompt, !isOpen {
+            errorMessage = nil
+            if status == .error {
+                status = .off
+                syncNowPlaying()
+            }
+        }
+    }
+
     public func hangUp() {
+        staleAgySpaceKey = nil
+        staleAgySpaceLabel = nil
         sessionGeneration &+= 1
         pump?.close()
         pump = nil
@@ -1159,11 +1204,22 @@ public final class VoiceSessionController {
             break
 
         case .error(let code, let message):
+            let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let presentation = friendlyVoiceError(from: message, errorCode: code, spaceLabel: targetLabel)
-            self.errorMessage = "\(presentation.title): \(presentation.message)"
-            if code == "local_space_blocked" {
+            if normalizedCode == "stale_agy_binary" {
+                let staleKey = targetSpaceKey
+                let staleLabel = targetLabel
+                hangUp()
+                self.staleAgySpaceKey = staleKey
+                self.staleAgySpaceLabel = staleLabel
+                self.errorMessage = "\(presentation.title): \(presentation.message)"
+                self.status = .error
+                syncNowPlaying()
+            } else if normalizedCode == "local_space_blocked" {
                 hangUp()
                 self.errorMessage = presentation.message
+            } else {
+                self.errorMessage = "\(presentation.title): \(presentation.message)"
             }
         }
     }
