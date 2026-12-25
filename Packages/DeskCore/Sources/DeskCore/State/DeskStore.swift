@@ -87,28 +87,19 @@ public final class DeskStore {
 
     // Security policy snapshot metadata (Face ID UI removed in v1.4.0; server enforces sealed paths)
     public private(set) var localLockMode: LocalLockMode = .off
-    public private(set) var isUpdatingSecuritySettings: Bool = false
-    public private(set) var isSceneBackgrounded: Bool = false
     public private(set) var isLocalUnlocked: Bool = false
     /// Bumped after private content was redacted (any lock path) or dropped (unpair). Hidden views that hold
     /// a copy of what they last showed observe it (`HiddenContentCache`).
     public private(set) var privateContentRevision: UInt64 = 0
-    public private(set) var localUnlockExpiresAt: Date?
-    public private(set) var isUnlockingLocal: Bool = false
     public private(set) var localUnlockGeneration: UInt64 = 0
-    public private(set) var hasLocalUnlockCapability: Bool = true
-    public private(set) var hasDeviceHardwareKey: Bool = false
-    public private(set) var hasBiometricHardwareKey: Bool = false
     public private(set) var protocolVersionWarning: String?
     /// Bumped whenever a pairing begins or ends (when `unpair()` starts and again once it is done), so that
     /// work begun under one pairing never changes state under another.
     @ObservationIgnored private(set) var pairingGeneration: UInt64 = 0
     @ObservationIgnored private var privateContentHolders: [ObjectIdentifier: WeakPrivateContentHolder] = [:]
-    @ObservationIgnored private var securitySettingsGeneration: UInt64 = 0
     @ObservationIgnored private var securityPolicyEpoch: UInt64 = 0
     @ObservationIgnored private var snapshotApplySequence: UInt64 = 0
     @ObservationIgnored private var snapshotStreamGeneration: UInt64 = 0
-    @ObservationIgnored private var backgroundEpoch: UInt64 = 0
     @ObservationIgnored private var hasAppliedInitialSnapshot: Bool = false
     @ObservationIgnored private var pendingSelectSpaceKey: String?
     @ObservationIgnored private var startupSnapshotWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -117,11 +108,6 @@ public final class DeskStore {
     @ObservationIgnored private var hydratedFeedLRU: SpaceFeedLRUCache
     @ObservationIgnored private var lazyFeedFallbackTask: Task<Void, Never>?
     @ObservationIgnored private var cachedPrivateSpaceKeys: Set<String> = []
-    @ObservationIgnored private var backgroundedSinceLocalUnlock: Bool = false
-    @ObservationIgnored private var isAwaitingLocalUnlockGrant: Bool = false
-    @ObservationIgnored private var isTerminating: Bool = false
-    @ObservationIgnored private var isRevokingForLifecycle: Bool = false
-    @ObservationIgnored private var unlockCompletionWaiters: [CheckedContinuation<Void, Never>] = []
 
     // Local Device Pairing & Management (local loopback Mac sessions only)
     public private(set) var pairedDevices: [PairedDeviceSummary] = []
@@ -169,9 +155,8 @@ public final class DeskStore {
 
     /// Test hook: installs an unlocked private local session without Face ID, the keychain or the
     /// server grant, so the lock paths can be exercised. Never called by the apps.
-    func installLocalUnlockForTesting(expiresAt: Date) {
+    func installLocalUnlockForTesting() {
         isLocalUnlocked = true
-        localUnlockExpiresAt = expiresAt
         localUnlockGeneration &+= 1
     }
     /// Read by tests.
@@ -334,7 +319,6 @@ public final class DeskStore {
     /// When the scheduled hidden-mode flush fires (nil when none is scheduled). Read by tests.
     @ObservationIgnored private(set) var hiddenFlushDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
-    @ObservationIgnored private var localUnlockExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var answeredPromptExpiryTasks: [PromptKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastAnswerTap: (key: PromptKey, at: ContinuousClock.Instant)?
@@ -553,21 +537,6 @@ public final class DeskStore {
         }
     }
 
-    /// Private `local: true` Spaces (or any Space holding a `local: true` permission prompt) that currently
-    /// report a blocked pane while locked. Used to render a fail-closed biometric unlock card without leaking prompt text.
-    public var lockedBlockedLocalSpaces: [Space] {
-        guard !canAccessLocalSpaces else { return [] }
-        let permSpaceKeys = Set(snapshot.permissions.map(\.spaceKey))
-        let localPermSpaceKeys = Set(snapshot.permissions.filter(\.local).map(\.spaceKey))
-        return sortedSpaces.filter { space in
-            if localPermSpaceKeys.contains(space.spaceKey) {
-                return true
-            }
-            guard space.isPrivateLocal else { return false }
-            return space.isBlocked || permSpaceKeys.contains(space.spaceKey)
-        }
-    }
-
     /// Unified cross-Space blocker summary for pinned banners across iOS and macOS.
     public var crossSpaceBlockers: CrossSpaceBlockerSummary {
         CrossSpaceBlockerEvaluator.summarize(
@@ -592,26 +561,6 @@ public final class DeskStore {
             currentSpaceKey: currentSpace?.spaceKey,
             canAccessLocalSpaces: canAccessLocalSpaces
         )
-    }
-
-    /// Returns true if a decision card belongs to a private local boundary and must remain locked.
-    public func isDecisionLocked(_ card: DecisionCard) -> Bool {
-        guard !canAccessLocalSpaces else { return false }
-        if card.local { return true }
-        return snapshot.spaces.contains { $0.spaceKey == card.spaceKey && $0.isPrivateLocal }
-    }
-
-    /// Count of active blocked-pane permissions across all Spaces (visible prompts plus locked private local blocks).
-    public var totalWaitingPermissionsCount: Int {
-        let lockedCount = lockedBlockedLocalSpaces.reduce(0) { acc, space in
-            acc + max(1, space.blockedCount)
-        }
-        return visiblePermissions.count + lockedCount
-    }
-
-    /// Total actionable count across open decisions and waiting blocked-pane permissions.
-    public var actionableAttentionCount: Int {
-        openDecisions.count + totalWaitingPermissionsCount
     }
 
     public var currentSpacePermissions: [PermissionPrompt] {
@@ -798,14 +747,10 @@ public final class DeskStore {
             isPaired = true
             serverURLString = state.serverURL.absoluteString
             pairedDevice = state.device
-            hasDeviceHardwareKey = await auth.hasDeviceHardwareKey()
-            hasBiometricHardwareKey = false
             syncBookmarksObservationState(didMutate: true)
             await startLiveSync()
         } else {
             isPaired = false
-            hasDeviceHardwareKey = false
-            hasBiometricHardwareKey = false
             syncBookmarksObservationState(didMutate: false)
         }
     }
@@ -852,16 +797,9 @@ public final class DeskStore {
         serverURLString = validatedServer.absoluteString
         pairedDevice = resp.device
         localLockMode = .off
-        isUpdatingSecuritySettings = false
-        securitySettingsGeneration &+= 1
         securityPolicyEpoch &+= 1
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
-        localUnlockExpiresAt = nil
-        backgroundedSinceLocalUnlock = false
-        hasLocalUnlockCapability = false
-        hasDeviceHardwareKey = false
-        hasBiometricHardwareKey = false
         masterFiles.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
@@ -909,13 +847,9 @@ public final class DeskStore {
         serverURLString = validatedServer.absoluteString
         pairedDevice = localDevice
         localLockMode = .off
-        isUpdatingSecuritySettings = false
-        securitySettingsGeneration &+= 1
         securityPolicyEpoch &+= 1
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
-        localUnlockExpiresAt = nil
-        backgroundedSinceLocalUnlock = false
         masterFiles.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
@@ -932,7 +866,6 @@ public final class DeskStore {
         if isLocalUnlocked {
             _ = try? await api.localLock()
         }
-        localUnlockExpiryTask?.cancel()
         lazyFeedFallbackTask?.cancel()
         lazyFeedFallbackTask = nil
         feedPrefetchTask?.cancel()
@@ -956,16 +889,9 @@ public final class DeskStore {
         hasAppliedInitialSnapshot = false
         pendingSelectSpaceKey = nil
         localLockMode = .off
-        isUpdatingSecuritySettings = false
-        securitySettingsGeneration &+= 1
         securityPolicyEpoch &+= 1
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
-        localUnlockExpiresAt = nil
-        backgroundedSinceLocalUnlock = false
-        hasLocalUnlockCapability = true
-        hasDeviceHardwareKey = false
-        hasBiometricHardwareKey = false
         protocolVersionWarning = nil
         pairedDevice = nil
         clearAnsweredPrompts()
@@ -1185,292 +1111,10 @@ public final class DeskStore {
         await refreshNow()
     }
 
-    private func enforceLocalUnlockExpiryIfNeeded() async {
-        guard localLockMode != .off,
-              isLocalUnlocked,
-              let exp = localUnlockExpiresAt,
-              exp <= nowProvider()
-        else {
-            return
-        }
-        await lockLocalSpaces(notifyServer: false, showFeedback: false)
-    }
+    // MARK: - Private Content Lock
 
-    // MARK: - Face ID Local Unlock, Policy Setting & Background Auto-Lock
-
-    public func setLocalLockMode(_ mode: LocalLockMode) async {
-        guard isPaired, !isUpdatingSecuritySettings else { return }
-        let previousMode = localLockMode
-        guard mode != previousMode else { return }
-
-        // Reserve the mutation slot and capture epochs synchronously BEFORE any `await`
-        // so concurrent calls can never both enter or apply a superseded response.
-        securitySettingsGeneration &+= 1
-        let settingsGen = securitySettingsGeneration
-        let policyEpochBeforePatch = securityPolicyEpoch
-        let snapshotSeqBeforePatch = snapshotApplySequence
-        isUpdatingSecuritySettings = true
-        defer {
-            if securitySettingsGeneration == settingsGen {
-                isUpdatingSecuritySettings = false
-            }
-        }
-
-        let isWeakening = previousMode.isWeakening(to: mode)
-        let actionGeneration = await auth.currentPairingGeneration()
-        guard securitySettingsGeneration == settingsGen, isPaired else { return }
-
-        do {
-            let res = try await api.updateSecuritySettings(
-                localLockMode: mode,
-                requiresBiometricStepUp: isWeakening,
-                prompt: "Confirm with Face ID to relax Desk Face ID lock",
-                expectedPairingGeneration: actionGeneration
-            )
-            guard await auth.currentPairingGeneration() == actionGeneration,
-                  securitySettingsGeneration == settingsGen,
-                  isPaired
-            else {
-                return
-            }
-            guard res.ok else {
-                showToast(res.error ?? "Could not update Face ID lock setting.", isError: true)
-                return
-            }
-
-            var updatedMode = res.localLockMode
-
-            // If ANY snapshot or policy update landed while this PATCH was in flight and the reply
-            // would relax past the current mode, revalidate authoritatively against GET /api/settings/security
-            // before opening access (prevents a delayed `.off` reply from overriding a newer `.background` policy).
-            let observedInterveningActivity =
-                securityPolicyEpoch != policyEpochBeforePatch || snapshotApplySequence != snapshotSeqBeforePatch
-            if observedInterveningActivity && updatedMode.strictnessRank < localLockMode.strictnessRank {
-                let policyEpochBeforeGet = securityPolicyEpoch
-                let snapshotSeqBeforeGet = snapshotApplySequence
-                let livePolicy = try await api.fetchSecuritySettings(expectedPairingGeneration: actionGeneration)
-                guard await auth.currentPairingGeneration() == actionGeneration,
-                      securitySettingsGeneration == settingsGen,
-                      isPaired
-                else {
-                    return
-                }
-                let interveningDuringGet =
-                    securityPolicyEpoch != policyEpochBeforeGet || snapshotApplySequence != snapshotSeqBeforeGet
-                guard livePolicy.ok,
-                      !(interveningDuringGet && livePolicy.localLockMode.strictnessRank < localLockMode.strictnessRank)
-                else {
-                    await reconnectSnapshotStream()
-                    await refreshNow()
-                    return
-                }
-                updatedMode = livePolicy.localLockMode
-                if updatedMode == localLockMode {
-                    await reconnectSnapshotStream()
-                    await refreshNow()
-                    showToast("Face ID lock stayed on \(localLockMode.displayLabel)")
-                    return
-                }
-            }
-
-            // Compute cleanup strictly against LIVE `localLockMode` being replaced (not pre-PATCH `previousMode`).
-            let replacedMode = localLockMode
-            let wasUnlocked = isLocalUnlocked
-            let previousSpaces = snapshot.spaces
-
-            // Invalidate any in-flight REST snapshots and queued WS callbacks from before this policy transition.
-            securityPolicyEpoch &+= 1
-            snapshotStreamGeneration &+= 1
-            localLockMode = updatedMode
-            localUnlockGeneration &+= 1
-
-            // A snapshot can bring the new mode before this reply does. It locks by itself, but whatever came
-            // in since then is redacted here too, unless private Spaces were unlocked under the new mode.
-            let wasOff = replacedMode == .off || (previousMode == .off && !wasUnlocked)
-            let tighteningFromOff = wasOff && updatedMode != .off && !isLocalLoopbackSession
-            let tightenedToBackgroundAfterBackground =
-                updatedMode == .background && (isSceneBackgrounded || backgroundedSinceLocalUnlock) && wasUnlocked && !isLocalLoopbackSession
-
-            if tighteningFromOff || tightenedToBackgroundAfterBackground {
-                localUnlockExpiryTask?.cancel()
-                localUnlockExpiryTask = nil
-                isLocalUnlocked = false
-                localUnlockExpiresAt = nil
-                backgroundedSinceLocalUnlock = false
-                redactPrivateLocalStateForLock(preRedactionSpaces: previousSpaces)
-                let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
-                await auth.clearLocalUnlockSession()
-                if shouldDisconnectTerminal {
-                    await terminalStream.disconnect()
-                }
-                if tightenedToBackgroundAfterBackground {
-                    _ = try? await api.localLock()
-                }
-            } else if updatedMode == .off {
-                localUnlockExpiryTask?.cancel()
-                localUnlockExpiryTask = nil
-                isLocalUnlocked = false
-                localUnlockExpiresAt = nil
-                backgroundedSinceLocalUnlock = false
-                reviewQueueNeedsUnlock = false
-                await auth.clearLocalUnlockSession()
-                if wasUnlocked && !isLocalLoopbackSession {
-                    _ = try? await api.localLock()
-                }
-            }
-
-            guard await auth.currentPairingGeneration() == actionGeneration,
-                  securitySettingsGeneration == settingsGen,
-                  isPaired
-            else {
-                return
-            }
-
-            await reconnectSnapshotStream()
-            await refreshNow()
-
-            switch updatedMode {
-            case .off:
-                showToast("Face ID lock turned off")
-            case .timeout15m:
-                showToast("Face ID lock set to 15 min")
-            case .background:
-                showToast("Face ID lock set to on background")
-            }
-        } catch {
-            guard await auth.currentPairingGeneration() == actionGeneration,
-                  securitySettingsGeneration == settingsGen,
-                  isPaired
-            else {
-                return
-            }
-            showToast(error.localizedDescription, isError: true)
-            switch error {
-            case DeskAPIError.forbidden, DeskAPIError.unauthorized:
-                Task { [weak self] in
-                    await self?.refreshNow()
-                }
-            default:
-                break
-            }
-        }
-    }
-
-    private func finishAwaitingLocalUnlockGrant() {
-        isAwaitingLocalUnlockGrant = false
-        let waiters = unlockCompletionWaiters
-        unlockCompletionWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume()
-        }
-    }
-
-    public func unlockLocalSpacesWithFaceID() async {
-        guard isPaired, !isUnlockingLocal, !isLocalLoopbackSession, !isTerminating, !isRevokingForLifecycle, localLockMode != .off else { return }
-        guard !(localLockMode == .background && isSceneBackgrounded) else { return }
-
-        // Capture background epoch synchronously before any await so backgrounding or termination
-        // during Face ID / POST /api/local-unlock invalidates and revokes the obsolete grant.
-        let unlockBackgroundEpoch = backgroundEpoch
-        isUnlockingLocal = true
-        isAwaitingLocalUnlockGrant = true
-        defer {
-            finishAwaitingLocalUnlockGrant()
-            isUnlockingLocal = false
-        }
-
-        do {
-            let unlockGeneration = await auth.currentPairingGeneration()
-            let res: LocalUnlockResponse
-            if await api.requiresBiometricStepUpForRemoteHighPower(),
-               let biometricResponse = try await api.localUnlockWithBiometricStepUp(
-                   prompt: "Unlock private local Spaces for text and terminal on Desk",
-                   expectedPairingGeneration: unlockGeneration
-               )
-            {
-                res = biometricResponse
-            } else {
-                let secret = try await auth.readBiometricLocalUnlockSecret(
-                    prompt: "Unlock private local Spaces for text and terminal on Desk"
-                )
-                guard await auth.currentPairingGeneration() == unlockGeneration else {
-                    throw DeskAPIError.unauthorized("Pairing changed while unlocking private Spaces.")
-                }
-                guard !isTerminating, !isRevokingForLifecycle,
-                      !(localLockMode == .background && (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded))
-                else {
-                    return
-                }
-                res = try await api.localUnlock(
-                    secret: secret,
-                    expectedPairingGeneration: unlockGeneration
-                )
-            }
-            guard await auth.currentPairingGeneration() == unlockGeneration else {
-                throw DeskAPIError.unauthorized("Pairing changed while unlocking private Spaces.")
-            }
-            let revokedForBackground = localLockMode == .background && (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded)
-            if isTerminating || isRevokingForLifecycle || localLockMode == .off || revokedForBackground {
-                // App terminated, switched to Off, or backgrounded in `.background` mode while unlock was in flight:
-                // revoke the server grant immediately and never install it locally.
-                if res.ok {
-                    _ = try? await api.localLock()
-                }
-                await auth.clearLocalUnlockSession()
-                return
-            }
-            guard res.ok, let token = res.localUnlockToken, let expiresAt = res.expiresAt else {
-                showToast(res.error ?? "Local unlock refused by Desk v2.", isError: true)
-                return
-            }
-            await auth.setLocalUnlockSession(token: token, expiresAtEpochMs: expiresAt)
-            // Re-check lifecycle/termination after the actor hop so a transition mid-install still fails closed.
-            if isTerminating || isRevokingForLifecycle || localLockMode == .off || (localLockMode == .background && (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded)) {
-                await auth.clearLocalUnlockSession()
-                _ = try? await api.localLock()
-                return
-            }
-            isLocalUnlocked = true
-            localUnlockExpiresAt = Date(timeIntervalSince1970: expiresAt / 1000.0)
-            // Preserve background history if the scene went to background while this grant was pending
-            // (e.g. `.timeout15m` background + foreground before response) so a subsequent `.background`
-            // tightening locks the retained grant immediately.
-            backgroundedSinceLocalUnlock = (backgroundEpoch != unlockBackgroundEpoch || isSceneBackgrounded)
-            localUnlockGeneration &+= 1
-            scheduleLocalUnlockExpiry(at: localUnlockExpiresAt!)
-            reviewQueueNeedsUnlock = false
-
-            // Mark grant installation complete BEFORE post-unlock WS reconnect & REST refresh
-            // so background/quit handlers immediately revoke the installed grant without waiting on network refresh.
-            finishAwaitingLocalUnlockGrant()
-
-            // Reconnect /api/ws with X-Desk-Local-Unlock so unredacted snapshots stream immediately.
-            await reconnectSnapshotStream()
-            await refreshNow()
-            if isLocalUnlocked {
-                showToast("Private local Spaces unlocked (text & terminal, 15m)")
-            }
-        } catch KeychainError.biometricStorageUnavailable {
-            hasLocalUnlockCapability = false
-            showToast(KeychainError.biometricStorageUnavailable.localizedDescription, isError: true)
-        } catch {
-            showToast(error.localizedDescription, isError: true)
-        }
-    }
-
-    private func waitForInFlightUnlockGrantToFinish() async {
-        guard isAwaitingLocalUnlockGrant else { return }
-        await withCheckedContinuation { cont in
-            if !isAwaitingLocalUnlockGrant {
-                cont.resume()
-            } else {
-                unlockCompletionWaiters.append(cont)
-            }
-        }
-    }
-
-    /// The one in-RAM lock redaction that every path revoking private local access runs (lock-mode
-    /// tightening, manual / expiry / background lock, expired unlock on scene activation). Scrubs the
+    /// The one in-RAM lock redaction that every path revoking private local access runs (a tightening
+    /// that arrives with a snapshot, or a lock made here). Scrubs the
     /// private caches (incl. the LRU merge memo and any snapshot held back while hidden), bumps
     /// `localAccessEpoch` so nothing taken in before the lock can apply afterwards, and redacts both
     /// snapshots and every feed slice before returning.
@@ -1526,13 +1170,7 @@ public final class DeskStore {
         // The server never hides anything from the Mac it runs on, and before the first snapshot there is
         // nothing to hide.
         guard hasAppliedInitialSnapshot, !isLocalLoopbackSession else { return false }
-        let nextMode = incoming.resolvedSecurity.localLockMode
-        if localLockMode == .off, nextMode != .off { return true }
-        if localLockMode != .background, nextMode == .background, isLocalUnlocked,
-           isSceneBackgrounded || backgroundedSinceLocalUnlock
-        {
-            return true
-        }
+        if localLockMode == .off, incoming.resolvedSecurity.localLockMode != .off { return true }
         let shown = Dictionary(untrackedSnapshot.spaces.map { ($0.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
         return incoming.spaces.contains { next in
             next.isPrivateLocal && shown[next.spaceKey]?.isHidden(by: next) == true
@@ -1544,11 +1182,7 @@ public final class DeskStore {
     /// began to hide private content, so it is redacted here whatever it holds.
     private func lockForServerTightening(_ incoming: DeskSnapshot) -> DeskSnapshot {
         let wasUnlocked = isLocalUnlocked
-        localUnlockExpiryTask?.cancel()
-        localUnlockExpiryTask = nil
         isLocalUnlocked = false
-        localUnlockExpiresAt = nil
-        backgroundedSinceLocalUnlock = false
         localUnlockGeneration &+= 1
         securityPolicyEpoch &+= 1
         // As for a lock made here: the stream starts over below, and what is left of this one is dropped.
@@ -1583,12 +1217,8 @@ public final class DeskStore {
     }
 
     public func lockLocalSpaces(notifyServer: Bool = true, showFeedback: Bool = true) async {
-        localUnlockExpiryTask?.cancel()
-        localUnlockExpiryTask = nil
         let wasUnlocked = isLocalUnlocked
         isLocalUnlocked = false
-        localUnlockExpiresAt = nil
-        backgroundedSinceLocalUnlock = false
         guard localLockMode != .off else {
             await auth.clearLocalUnlockSession()
             return
@@ -1783,111 +1413,6 @@ public final class DeskStore {
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
             security: snap.security
         )
-    }
-
-    /// Synchronously marks the scene as backgrounded and bumps `backgroundEpoch` so any in-flight
-    /// Face ID unlock cannot install an obsolete grant after backgrounding.
-    public func markSceneEnteredBackground() {
-        isSceneBackgrounded = true
-        backgroundEpoch &+= 1
-        if isLocalUnlocked || isAwaitingLocalUnlockGrant {
-            backgroundedSinceLocalUnlock = true
-        }
-    }
-
-    /// Synchronously marks the scene as active and immediately scrubs any expired `.timeout15m`
-    /// unlock in RAM before the first foreground frame renders.
-    public func handleSceneBecameActive() {
-        isSceneBackgrounded = false
-        guard localLockMode != .off,
-              isLocalUnlocked,
-              let exp = localUnlockExpiresAt,
-              exp <= nowProvider()
-        else {
-            return
-        }
-        localUnlockExpiryTask?.cancel()
-        localUnlockExpiryTask = nil
-        isLocalUnlocked = false
-        localUnlockExpiresAt = nil
-        backgroundedSinceLocalUnlock = false
-        localUnlockGeneration &+= 1
-        if isPaired {
-            // Reconnected below; drop anything the expired session sends until then.
-            snapshotStreamGeneration &+= 1
-        }
-        redactPrivateLocalStateForLock(preRedactionSpaces: snapshot.spaces)
-        let shouldDisconnectTerminal = currentSpace?.isPrivateLocal == true
-        Task { [weak self] in
-            guard let self else { return }
-            await self.auth.clearLocalUnlockSession()
-            if shouldDisconnectTerminal {
-                await self.terminalStream.disconnect()
-            }
-            if self.isPaired {
-                await self.reconnectSnapshotStream()
-            }
-        }
-    }
-
-    /// Auto-locks unlocked private local Spaces on background strictly when `localLockMode == .background`.
-    /// Immediately locks an installed grant without waiting on post-unlock refresh work; if a grant
-    /// request is still awaiting issuance, waits only for that grant/revocation to finish so iOS
-    /// background assertions stay alive until `DELETE /api/local-unlock` completes.
-    /// In `.timeout15m`, preserves the active 15-minute unlock session across brief app switches.
-    /// In `.off`, does not send `DELETE /api/local-unlock` and does not clear local access.
-    public func handleSceneEnteredBackground() async {
-        markSceneEnteredBackground()
-        guard localLockMode == .background else { return }
-        if isLocalUnlocked {
-            await lockLocalSpaces(notifyServer: true, showFeedback: false)
-            return
-        }
-        if isAwaitingLocalUnlockGrant {
-            await waitForInFlightUnlockGrantToFinish()
-            if isLocalUnlocked {
-                await lockLocalSpaces(notifyServer: true, showFeedback: false)
-            }
-        }
-    }
-
-    /// Invalidates any in-flight Face ID / Touch ID unlock grant across all non-`.off` modes,
-    /// immediately revokes an installed grant (never waiting on post-unlock refreshes), and flushes
-    /// `DELETE /api/local-unlock`. Pass `permanent: false` for reversible flows like update handoff
-    /// so Touch ID unlock continues working if the update relaunch fails.
-    public func lockForTermination(permanent: Bool = true) async {
-        if permanent {
-            isTerminating = true
-            markSceneEnteredBackground()
-        } else {
-            isRevokingForLifecycle = true
-            backgroundEpoch &+= 1
-        }
-        defer {
-            if !permanent {
-                isRevokingForLifecycle = false
-            }
-        }
-        if isLocalUnlocked && localLockMode != .off {
-            await lockLocalSpaces(notifyServer: true, showFeedback: false)
-            return
-        }
-        if isAwaitingLocalUnlockGrant {
-            await waitForInFlightUnlockGrantToFinish()
-            if isLocalUnlocked && localLockMode != .off {
-                await lockLocalSpaces(notifyServer: true, showFeedback: false)
-            }
-        }
-    }
-
-    private func scheduleLocalUnlockExpiry(at date: Date) {
-        localUnlockExpiryTask?.cancel()
-        localUnlockExpiryTask = Task { [weak self] in
-            let interval = max(1, date.timeIntervalSinceNow)
-            try? await Task.sleep(for: .seconds(interval))
-            guard !Task.isCancelled, let self, self.localLockMode != .off else { return }
-            await self.lockLocalSpaces(notifyServer: false, showFeedback: true)
-        }
     }
 
     // MARK: - App Presentation (visible / hidden)

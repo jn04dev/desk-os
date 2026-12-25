@@ -218,29 +218,6 @@ public enum LocalLockMode: String, Codable, Sendable, CaseIterable, Identifiable
 
     public var id: String { rawValue }
 
-    public var displayLabel: String {
-        switch self {
-        case .off: return "Off"
-        case .timeout15m: return "After 15 min"
-        case .background: return "On background"
-        }
-    }
-
-    /// Strictness ordering: `.off` (0) < `.timeout15m` (1) < `.background` (2).
-    public var strictnessRank: Int {
-        switch self {
-        case .off: return 0
-        case .timeout15m: return 1
-        case .background: return 2
-        }
-    }
-
-    /// True when changing from `self` to `target` relaxes the local lock boundary
-    /// (`background -> timeout_15m`, `background -> off`, or `timeout_15m -> off`).
-    public func isWeakening(to target: LocalLockMode) -> Bool {
-        target.strictnessRank < self.strictnessRank
-    }
-
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = LocalLockMode(rawValue: raw) ?? .off
@@ -254,11 +231,6 @@ public struct SnapshotSecurityPolicy: Codable, Sendable, Hashable {
     public static let defaultPolicy = SnapshotSecurityPolicy(
         localLockMode: .off,
         requireBiometricStepUp: false
-    )
-
-    public static let strictDefault = SnapshotSecurityPolicy(
-        localLockMode: .background,
-        requireBiometricStepUp: true
     )
 
     public init(

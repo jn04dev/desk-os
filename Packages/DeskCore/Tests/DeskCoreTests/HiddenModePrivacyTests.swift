@@ -17,20 +17,6 @@ struct HiddenModePrivacyTests {
         case lockNow
         /// Server says the unlock expired (`.localUnlockExpired` socket event).
         case unlockExpiredEvent
-        /// Scene becomes active after a `.timeout15m` unlock expired in the background.
-        case sceneActiveAfterExpiry
-        /// `.background` mode locks on entering the background.
-        case backgroundAutoLock
-        /// Policy tightened from `.off` (`setLocalLockMode`).
-        case tightenFromOff
-
-        var policy: LocalLockMode {
-            switch self {
-            case .tightenFromOff: return .off
-            case .backgroundAutoLock: return .background
-            case .lockNow, .unlockExpiredEvent, .sceneActiveAfterExpiry: return .timeout15m
-            }
-        }
     }
 
     // MARK: - Fixtures
@@ -92,9 +78,6 @@ struct HiddenModePrivacyTests {
         let restBody = try restSnapshot.map { try JSONEncoder().encode($0) }
         transport.handler = { request in
             let path = request.url?.path ?? ""
-            if path.hasSuffix("/api/settings/security") {
-                return (Data(#"{"ok":true,"localLockMode":"timeout_15m","requireBiometricStepUp":false}"#.utf8), 200)
-            }
             if path.hasSuffix("/api/local-unlock") {
                 return (Data(#"{"ok":true,"locked":true}"#.utf8), 200)
             }
@@ -148,23 +131,20 @@ struct HiddenModePrivacyTests {
     @Test("No lock path lets a held-back hidden snapshot or the merge memo bring private content back", arguments: LockPath.allCases)
     func lockPathsDropHeldBackPrivateContent(path: LockPath) async throws {
         let (store, _) = try await Self.makePairedStore(
-            initial: Self.fleet(tag: "0", policy: path.policy, generatedAt: 1_000, vaultPreview: false)
+            initial: Self.fleet(tag: "0", policy: .timeout15m, generatedAt: 1_000, vaultPreview: false)
         )
         store.selectedSpaceKey = "alpha"
-        if path != .tightenFromOff {
-            let expiresAt = path == .sceneActiveAfterExpiry ? Date().addingTimeInterval(-1) : Date().addingTimeInterval(900)
-            store.installLocalUnlockForTesting(expiresAt: expiresAt)
-        }
-        #expect(store.localLockMode == path.policy)
-        // Unlocked (or lock off): private content is visible, so the checks below mean something.
+        store.installLocalUnlockForTesting()
+        #expect(store.localLockMode == .timeout15m)
+        // Unlocked: private content is visible, so the checks below mean something.
         #expect(try !Self.leakedText(store).isEmpty)
 
         // Hidden: the first snapshot applies at once (a lazy preview that fills the merge memo),
         // the next one is held back.
         store.setAppPresentation(.hidden)
-        store.handleSnapshotEvent(.snapshot(Self.fleet(tag: "1", policy: path.policy, generatedAt: 2_000, vaultPreview: true)))
+        store.handleSnapshotEvent(.snapshot(Self.fleet(tag: "1", policy: .timeout15m, generatedAt: 2_000, vaultPreview: true)))
         #expect(store.backgroundMergeMemoCount > 0)
-        store.handleSnapshotEvent(.snapshot(Self.fleet(tag: "2", policy: path.policy, generatedAt: 3_000, vaultPreview: true)))
+        store.handleSnapshotEvent(.snapshot(Self.fleet(tag: "2", policy: .timeout15m, generatedAt: 3_000, vaultPreview: true)))
         #expect(store.hasPendingHiddenSnapshot)
 
         let appliedBeforeLock = store.appliedSnapshotCount
@@ -177,13 +157,6 @@ struct HiddenModePrivacyTests {
             #expect(!store.hasPendingHiddenSnapshot)
             #expect(store.appliedSnapshotCount == appliedBeforeLock)
             #expect(await Self.waitUntil { !store.isLocalUnlocked })
-        case .sceneActiveAfterExpiry:
-            store.handleSceneBecameActive()
-        case .backgroundAutoLock:
-            await store.handleSceneEnteredBackground()
-        case .tightenFromOff:
-            await store.setLocalLockMode(.timeout15m)
-            #expect(store.localLockMode == .timeout15m)
         }
         let appliedAtLock = store.appliedSnapshotCount
 

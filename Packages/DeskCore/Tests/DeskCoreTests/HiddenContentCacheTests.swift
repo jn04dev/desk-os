@@ -61,13 +61,10 @@ struct HiddenContentCacheTests {
     @Test("Every lock path runs the hidden body and drops the private copy", arguments: HiddenModePrivacyTests.LockPath.allCases)
     func lockDropsPrivateCopy(path: HiddenModePrivacyTests.LockPath) async throws {
         let (store, _) = try await Privacy.makePairedStore(
-            initial: Privacy.fleet(tag: "0", policy: path.policy, generatedAt: 1_000, vaultPreview: false)
+            initial: Privacy.fleet(tag: "0", policy: .timeout15m, generatedAt: 1_000, vaultPreview: false)
         )
         store.selectedSpaceKey = "vault"
-        if path != .tightenFromOff {
-            let isExpired = path == .sceneActiveAfterExpiry
-            store.installLocalUnlockForTesting(expiresAt: Date().addingTimeInterval(isExpired ? -1 : 900))
-        }
+        store.installLocalUnlockForTesting()
         let cache = HiddenContentCache<[String]>()
         _ = cache.content(isShown: true, store: store) { Self.texts(store, "vault") }
         func hidden() -> [String] {
@@ -83,12 +80,6 @@ struct HiddenContentCacheTests {
         case .unlockExpiredEvent:
             store.handleSnapshotEvent(.localUnlockExpired)
             #expect(await Privacy.waitUntil { !store.isLocalUnlocked })
-        case .sceneActiveAfterExpiry:
-            store.handleSceneBecameActive()
-        case .backgroundAutoLock:
-            await store.handleSceneEnteredBackground()
-        case .tightenFromOff:
-            await store.setLocalLockMode(.timeout15m)
         }
 
         #expect(probe.count == 1)

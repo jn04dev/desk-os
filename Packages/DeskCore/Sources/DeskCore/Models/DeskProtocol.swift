@@ -369,76 +369,10 @@ public struct AuthSessionResponse: Codable, Sendable, Equatable {
     }
 }
 
-public struct DeskBiometricProof: Equatable, Sendable {
-    public let challengeId: String
-    public let signatureBase64URL: String
-    public let pairingGeneration: UInt64
-
-    public init(challengeId: String, signatureBase64URL: String, pairingGeneration: UInt64 = 0) {
-        self.challengeId = challengeId
-        self.signatureBase64URL = signatureBase64URL
-        self.pairingGeneration = pairingGeneration
-    }
-}
-
-public struct LocalUnlockRequest: Codable, Sendable, Equatable {
-    public let localUnlockSecret: String?
-
-    public init(localUnlockSecret: String? = nil) {
-        self.localUnlockSecret = localUnlockSecret
-    }
-}
-
-public struct LocalUnlockResponse: Codable, Sendable, Equatable {
-    public let ok: Bool
-    public let localUnlockToken: String?
-    public let expiresAt: Double?
-    public let error: String?
-}
-
 public struct LocalLockResponse: Codable, Sendable, Equatable {
     public let ok: Bool
     public let locked: Bool?
     public let error: String?
-}
-
-public struct SecuritySettingsUpdateRequest: Codable, Sendable, Equatable {
-    public let localLockMode: LocalLockMode
-
-    public init(localLockMode: LocalLockMode) {
-        self.localLockMode = localLockMode
-    }
-}
-
-public struct SecuritySettingsResponse: Codable, Sendable, Equatable {
-    public let ok: Bool
-    public let localLockMode: LocalLockMode
-    public let requireBiometricStepUp: Bool
-    public let error: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case ok, localLockMode, requireBiometricStepUp, error
-    }
-
-    public init(
-        ok: Bool = true,
-        localLockMode: LocalLockMode = .off,
-        requireBiometricStepUp: Bool = false,
-        error: String? = nil
-    ) {
-        self.ok = ok
-        self.localLockMode = localLockMode
-        self.requireBiometricStepUp = requireBiometricStepUp
-        self.error = error
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
-        self.localLockMode = try c.decodeIfPresent(LocalLockMode.self, forKey: .localLockMode) ?? .off
-        self.requireBiometricStepUp = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricStepUp) ?? false
-        self.error = try c.decodeIfPresent(String.self, forKey: .error)
-    }
 }
 
 public struct SendPromptRequest: Codable, Sendable, Equatable {

@@ -638,7 +638,7 @@ struct VoiceSessionControllerTests {
         #expect(!voice.busyTakeoverPending)
     }
 
-    @Test("Cross-Space visiblePermissions and lockedBlockedLocalSpaces stay fail-closed while locked and unlock cleanly")
+    @Test("Cross-Space permission prompts show for a paired device and open the right Space")
     func crossSpacePermissionsFailClosedAndOpenTerminalSwitchesSpace() async throws {
         let secretStore = InMemorySecretStore()
         let auth = DeskAuthManager(secretStore: secretStore)
@@ -766,9 +766,6 @@ struct VoiceSessionControllerTests {
         #expect(store.currentSpace?.spaceKey == "athena")
         #expect(store.canAccessLocalSpaces)
         #expect(store.visiblePermissions.map(\.id) == ["perm-webapp", "perm-tax"])
-        #expect(store.lockedBlockedLocalSpaces.isEmpty)
-        #expect(store.totalWaitingPermissionsCount == 2)
-        #expect(store.actionableAttentionCount == 2)
 
         // Opening Terminal from a background Space permission card switches Space + Pane + Tab cleanly.
         store.openTerminal(forPaneId: "w2:p1", inSpaceKey: "webapp")

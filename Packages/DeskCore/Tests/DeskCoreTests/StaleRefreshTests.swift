@@ -9,15 +9,15 @@ import Testing
 struct StaleRefreshTests {
     typealias Privacy = HiddenModePrivacyTests
 
-    enum Overtaking: String, CaseIterable, Sendable { case unlockExpired, lock, serverLock, policyChange, unpair, newerSnapshot }
+    enum Overtaking: String, CaseIterable, Sendable { case unlockExpired, lock, serverLock, unpair, newerSnapshot }
 
     @Test("The held answer changes nothing", arguments: Overtaking.allCases)
     func overtakenRefreshIsDropped(by overtaking: Overtaking) async throws {
-        let policy: LocalLockMode = overtaking == .policyChange ? .off : .timeout15m
+        let policy: LocalLockMode = .timeout15m
         let (store, transport) = try await HeldTransport.makeStore(
             applying: Privacy.fleet(tag: "0", policy: policy, generatedAt: 1_000, vaultPreview: false)
         )
-        store.installLocalUnlockForTesting(expiresAt: .now.addingTimeInterval(900))
+        store.installLocalUnlockForTesting()
         transport.holdNext("/api/snapshot")
         let refresh = Task { await store.refreshNow() }
         #expect(await transport.waitForHeld("/api/snapshot"))
@@ -40,12 +40,6 @@ struct StaleRefreshTests {
             store.handleSnapshotEvent(.snapshot(try LockScrubTests.hiddenByServer(
                 Privacy.fleet(tag: "1", policy: policy, generatedAt: 2_000, vaultPreview: false)
             )))
-        case .policyChange:
-            transport.setAnswer(
-                Data(#"{"ok":true,"localLockMode":"timeout_15m","requireBiometricStepUp":false}"#.utf8),
-                for: "/api/settings/security"
-            )
-            await store.setLocalLockMode(.timeout15m)
         case .unpair:
             await store.unpair()
         case .newerSnapshot:

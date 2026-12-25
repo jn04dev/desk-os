@@ -426,8 +426,6 @@ public actor TerminalStreamClient {
     private let wsFactory: DeskWebSocketFactory
     private let decoder = JSONDecoder()
 
-    private static let terminalBiometricReuseWindowSeconds: TimeInterval = 60
-
     private var generation: UInt64 = 0
     private var activePaneId: String?
     private var activeTask: DeskWebSocketTaskProtocol?

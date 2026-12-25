@@ -265,7 +265,6 @@ public final class DeskAPIClient: Sendable {
         requiresAuth: Bool = true,
         allowLocalUnlockHeader: Bool = true,
         useDeviceSessionToken: Bool = true,
-        biometricProof: DeskBiometricProof? = nil,
         expectedPairingGeneration: UInt64? = nil,
         timeoutInterval: TimeInterval? = nil
     ) async throws -> URLRequest {
@@ -278,7 +277,6 @@ public final class DeskAPIClient: Sendable {
             requiresAuth: requiresAuth,
             allowLocalUnlockHeader: allowLocalUnlockHeader,
             useDeviceSessionToken: useDeviceSessionToken,
-            biometricProof: biometricProof,
             expectedPairingGeneration: expectedPairingGeneration,
             timeoutInterval: timeoutInterval
         ).request
@@ -293,7 +291,6 @@ public final class DeskAPIClient: Sendable {
         requiresAuth: Bool = true,
         allowLocalUnlockHeader: Bool = true,
         useDeviceSessionToken: Bool = true,
-        biometricProof: DeskBiometricProof? = nil,
         expectedPairingGeneration: UInt64? = nil,
         expectedBiometricSessionEpoch: UInt64? = nil,
         timeoutInterval: TimeInterval? = nil,
@@ -308,11 +305,8 @@ public final class DeskAPIClient: Sendable {
         {
             throw CancellationError()
         }
-        if let biometricProof, biometricProof.pairingGeneration != snapshot.generation {
-            throw DeskAPIError.unauthorized("Pairing changed before sending biometric-authorized request.")
-        }
         let resolvedBase = baseURL ?? snapshot.serverURL
-        let attachesCredentials = requiresAuth || allowLocalUnlockHeader || biometricProof != nil
+        let attachesCredentials = requiresAuth || allowLocalUnlockHeader
         if attachesCredentials, baseURL != nil {
             let targetOrigin = DeskURLPolicy.originHeaderValue(for: resolvedBase)
             let pairedOrigin = DeskURLPolicy.originHeaderValue(for: snapshot.serverURL)
@@ -370,18 +364,6 @@ public final class DeskAPIClient: Sendable {
             if let unlockToken = try await auth.activeLocalUnlockToken(expectedGeneration: snapshot.generation) {
                 req.setValue(unlockToken, forHTTPHeaderField: DeskProtocolConstants.localUnlockHeader)
                 attachedLocalUnlockHeader = true
-            }
-        }
-
-        if let biometricProof {
-            guard await auth.currentPairingGeneration() == snapshot.generation,
-                  biometricProof.pairingGeneration == snapshot.generation
-            else {
-                throw DeskAPIError.unauthorized("Pairing changed while preparing request.")
-            }
-            if !isLoopback {
-                req.setValue(biometricProof.challengeId, forHTTPHeaderField: DeskProtocolConstants.biometricChallengeHeader)
-                req.setValue(biometricProof.signatureBase64URL, forHTTPHeaderField: DeskProtocolConstants.biometricSignatureHeader)
             }
         }
 
@@ -602,12 +584,6 @@ public final class DeskAPIClient: Sendable {
         }
     }
 
-    /// Biometric step-up is disabled in Desk OS v1.4.0+ (`desk-server` `d36ea53` defaults
-    /// `requireBiometricStepUp: false` and `localLockMode: "off"`).
-    public func requiresBiometricStepUpForRemoteHighPower() async -> Bool {
-        false
-    }
-
     // MARK: - Local Device Pairing Management (local loopback port only)
 
     public func fetchPairedDevices() async throws -> PairedDevicesResponse {
@@ -645,64 +621,6 @@ public final class DeskAPIClient: Sendable {
             allowLocalUnlockHeader: false
         )
         return try await execute(built, decode: ForgetDeviceResponse.self)
-    }
-
-    /// Requests a fresh single-use challenge and signs `${challengeId}:${nonce}:${method}:${path}`
-    /// with the `.biometryCurrentSet` hardware key, triggering real Face ID / Touch ID.
-    /// Fails closed with `HardwareKeyError.keyNotFound(.biometric)` when the server enrolled a biometric
-    /// key (`hasBiometricKey == true`) that is missing or unreadable locally.
-    public func requestBiometricStepUpProof(
-        method: String,
-        path: String,
-        prompt: String,
-        reuseDuration: TimeInterval? = nil,
-        expectedBiometricSessionEpoch: UInt64? = nil,
-        expectedGeneration: UInt64? = nil
-    ) async throws -> DeskBiometricProof? {
-        let snapshot = await auth.currentRequestSnapshot()
-        if let expectedGeneration, snapshot.generation != expectedGeneration {
-            throw DeskAPIError.unauthorized("Pairing changed while authorizing biometric action.")
-        }
-        guard !DeskURLPolicy.isLoopbackHTTP(snapshot.serverURL) else {
-            return nil
-        }
-        let serverEnrolledBiometric = (snapshot.device?.hasBiometricKey == true)
-        let localHasBiometricKey = await auth.hasBiometricHardwareKey()
-        if serverEnrolledBiometric && !localHasBiometricKey {
-            throw HardwareKeyError.keyNotFound(.biometric)
-        }
-        guard serverEnrolledBiometric || (localHasBiometricKey && snapshot.device?.hasBiometricKey != false) else {
-            return nil
-        }
-        if !serverEnrolledBiometric, await auth.isServerDeviceSessionSupported() == false {
-            return nil
-        }
-        guard let challenge = try await requestAuthChallenge(
-            deviceId: snapshot.device?.id,
-            expectedPairingGeneration: snapshot.generation
-        ) else {
-            return nil
-        }
-        guard await auth.currentPairingGeneration() == snapshot.generation else {
-            throw DeskAPIError.unauthorized("Pairing changed while authorizing biometric action.")
-        }
-        let signature = try await auth.signBiometricChallenge(
-            challengeId: challenge.challengeId,
-            nonce: challenge.nonce,
-            method: method,
-            path: path,
-            prompt: prompt,
-            reuseDuration: reuseDuration,
-            expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
-        )
-        guard await auth.currentPairingGeneration() == snapshot.generation else {
-            throw DeskAPIError.unauthorized("Pairing changed while authorizing biometric action.")
-        }
-        return DeskBiometricProof(
-            challengeId: challenge.challengeId,
-            signatureBase64URL: signature,
-            pairingGeneration: snapshot.generation
-        )
     }
 
     private func resolveDeviceSessionTokenIfApplicable(
@@ -784,53 +702,7 @@ public final class DeskAPIClient: Sendable {
         }
     }
 
-    // MARK: - Face ID Local Unlock
-
-    public func localUnlock(
-        secret: String? = nil,
-        biometricProof: DeskBiometricProof? = nil,
-        expectedPairingGeneration: UInt64? = nil
-    ) async throws -> LocalUnlockResponse {
-        let payload = try encoder.encode(LocalUnlockRequest(localUnlockSecret: secret))
-        let built = try await buildRequest(
-            method: "POST",
-            path: "/api/local-unlock",
-            body: payload,
-            requiresAuth: true,
-            allowLocalUnlockHeader: false,
-            biometricProof: biometricProof,
-            expectedPairingGeneration: expectedPairingGeneration ?? biometricProof?.pairingGeneration
-        )
-        return try await execute(built, decode: LocalUnlockResponse.self)
-    }
-
-    /// Unlocks private local Spaces using a server-verified `.biometryCurrentSet` challenge signature
-    /// (`S3`), returning `nil` if the server does not expose `/api/auth/challenge` so callers can fall
-    /// back seamlessly to the legacy `localUnlockSecret` flow.
-    public func localUnlockWithBiometricStepUp(
-        prompt: String = "Unlock private local Spaces for text and terminal on Desk",
-        expectedPairingGeneration: UInt64? = nil
-    ) async throws -> LocalUnlockResponse? {
-        let actionGeneration: UInt64
-        if let expectedPairingGeneration {
-            actionGeneration = expectedPairingGeneration
-        } else {
-            actionGeneration = await auth.currentPairingGeneration()
-        }
-        guard let proof = try await requestBiometricStepUpProof(
-            method: "POST",
-            path: "/api/local-unlock",
-            prompt: prompt,
-            expectedGeneration: actionGeneration
-        ) else {
-            return nil
-        }
-        return try await localUnlock(
-            secret: nil,
-            biometricProof: proof,
-            expectedPairingGeneration: actionGeneration
-        )
-    }
+    // MARK: - Local Lock
 
     public func localLock() async throws -> LocalLockResponse {
         let built = try await buildRequest(
@@ -840,58 +712,6 @@ public final class DeskAPIClient: Sendable {
             allowLocalUnlockHeader: false
         )
         return try await execute(built, decode: LocalLockResponse.self)
-    }
-
-    // MARK: - Security Settings (/api/settings/security)
-
-    public func fetchSecuritySettings(
-        expectedPairingGeneration: UInt64? = nil
-    ) async throws -> SecuritySettingsResponse {
-        let built = try await buildRequest(
-            method: "GET",
-            path: "/api/settings/security",
-            requiresAuth: true,
-            allowLocalUnlockHeader: false,
-            expectedPairingGeneration: expectedPairingGeneration
-        )
-        return try await execute(built, decode: SecuritySettingsResponse.self)
-    }
-
-    public func updateSecuritySettings(
-        localLockMode: LocalLockMode,
-        requiresBiometricStepUp: Bool,
-        prompt: String = "Confirm with Face ID to relax Desk Face ID lock",
-        expectedPairingGeneration: UInt64? = nil
-    ) async throws -> SecuritySettingsResponse {
-        let actionGeneration: UInt64
-        if let expectedPairingGeneration {
-            actionGeneration = expectedPairingGeneration
-        } else {
-            actionGeneration = await auth.currentPairingGeneration()
-        }
-        let path = "/api/settings/security"
-        let proof: DeskBiometricProof?
-        if requiresBiometricStepUp {
-            proof = try await requestBiometricStepUpProof(
-                method: "PATCH",
-                path: path,
-                prompt: prompt,
-                expectedGeneration: actionGeneration
-            )
-        } else {
-            proof = nil
-        }
-        let payload = try encoder.encode(SecuritySettingsUpdateRequest(localLockMode: localLockMode))
-        let built = try await buildRequest(
-            method: "PATCH",
-            path: path,
-            body: payload,
-            requiresAuth: true,
-            allowLocalUnlockHeader: false,
-            biometricProof: proof,
-            expectedPairingGeneration: actionGeneration
-        )
-        return try await execute(built, decode: SecuritySettingsResponse.self)
     }
 
     // MARK: - Snapshot & Feed / Decisions / Permissions / Rollover
@@ -1048,7 +868,6 @@ public final class DeskAPIClient: Sendable {
             method: "POST",
             path: path,
             body: payload,
-            biometricProof: nil,
             expectedPairingGeneration: actionGeneration
         )
         return try await execute(built, decode: SendPromptResponse.self)
@@ -1153,7 +972,6 @@ public final class DeskAPIClient: Sendable {
             method: "POST",
             path: path,
             body: payload,
-            biometricProof: nil,
             expectedPairingGeneration: actionGeneration,
             expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
         )
@@ -1418,7 +1236,6 @@ public final class DeskAPIClient: Sendable {
             method: "POST",
             path: path,
             body: payload,
-            biometricProof: nil,
             expectedPairingGeneration: actionGeneration
         )
         return try await execute(built, decode: SpaceLifecycleResult.self)
@@ -1440,7 +1257,6 @@ public final class DeskAPIClient: Sendable {
             method: "POST",
             path: path,
             body: payload,
-            biometricProof: nil,
             expectedPairingGeneration: actionGeneration
         )
         return try await execute(built, decode: SpaceLifecycleResult.self)
