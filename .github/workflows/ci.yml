@@ -15,10 +15,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deskcore-tests:
-    name: DeskCore swift test (macOS 15)
+  # One macos-15 machine runs all three suites, one after another. GitHub often could not supply three at
+  # once. `!cancelled()` makes every suite run even when an earlier one failed, so no failure hides another.
+  #
+  # Native-view regression harnesses (JND-135). Desk 1.5.2 shipped broken Feed links and overlapping
+  # Feed text because CI never ran the native text views. These steps host the real
+  # MacSelectableRichTextView / IOSSelectableRichTextView (symlinked into the harness packages) and
+  # drive them. They need neither SwiftTerm nor the Xcode project, so they run on the faster
+  # macos-15 image with Xcode 26.3 instead of waiting for the xcode-27 runner.
+  macos-tests:
+    name: DeskCore tests + native-view harnesses (macOS + iOS)
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       # Newest Xcode on the macos-15 image; the image default (16.4) lags the release toolchain.
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -36,41 +44,19 @@ jobs:
           done
 
       - name: Run DeskCore test suite
+        if: ${{ !cancelled() }}
         working-directory: Packages/DeskCore
         run: swift test --parallel
 
-  # Native-view regression harnesses (JND-135). Desk 1.5.2 shipped broken Feed links and overlapping
-  # Feed text because CI never ran the native text views. These jobs host the real
-  # MacSelectableRichTextView / IOSSelectableRichTextView (symlinked into the harness packages) and
-  # drive them. They need neither SwiftTerm nor the Xcode project, so they run on the faster
-  # macos-15 image with Xcode 26.3 instead of waiting for the xcode-27 runner.
-  mac-native-view-harness:
-    name: macOS native-view harness (AppKit NSTextView)
-    runs-on: macos-15
-    timeout-minutes: 20
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       # Serial on purpose: the tests share one NSApplication, real windows and the clipboard stub.
       - name: Run macOS native-view harness
+        if: ${{ !cancelled() }}
         working-directory: Packages/MacNativeViewHarness
         run: swift test
 
-  ios-native-view-harness:
-    name: iOS native-view harness (UIKit UITextView, Simulator)
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Pick the newest available iPhone simulator
         id: simulator
+        if: ${{ !cancelled() }}
         run: |
           udid=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -91,6 +77,7 @@ jobs:
       # xcodebuild generates one scheme for this package, named after the package (`xcodebuild -list`
       # in Packages/IOSNativeViewHarness prints only `IOSNativeViewHarness`), and it includes the tests.
       - name: Run iOS native-view harness
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         working-directory: Packages/IOSNativeViewHarness
         run: xcodebuild test -scheme IOSNativeViewHarness -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" -skipPackagePluginValidation
 

@@ -18,7 +18,7 @@ struct FailedDraftRestoreTests {
             let (store, transport) = try await HeldTransport.makeStore(
                 applying: Privacy.fleet(tag: "0", policy: .timeout15m, generatedAt: 1_000, vaultPreview: false)
             )
-            store.installLocalUnlockForTesting(expiresAt: .now.addingTimeInterval(900))
+            store.installLocalUnlockForTesting()
             store.selectSpace(try #require(store.liveSpace(forKey: spaceKey)))
             store.setComposerDraft("my words", for: spaceKey)
             let path = action == .send ? "/api/prompt" : "/api/spaces/\(spaceKey)/queue"

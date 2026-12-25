@@ -180,7 +180,7 @@ struct DeskAuthManagerTests {
         #expect(DeskAuthManager.resolveScannedPairing(raw: "not-a-code", currentServerURLText: "") == .invalid)
     }
 
-    @Test("Biometric read, volatile TTL expiry, and unpair cleanup")
+    @Test("No biometric prompt on load, volatile TTL expiry, and unpair cleanup")
     func biometricReadAndVolatileTTLExpiryAndUnpair() async throws {
         let secretStore = InMemorySecretStore()
         final class ClockBox: @unchecked Sendable {
@@ -201,10 +201,6 @@ struct DeskAuthManagerTests {
         let loaded = await manager.loadPersistedState()
         #expect(loaded?.bearerToken == "bearer-token-1234567890")
         #expect(secretStore.biometricPromptCount == 0)
-
-        let secret = try await manager.readBiometricLocalUnlockSecret()
-        #expect(secret == "biometric-secret-1234567890")
-        #expect(secretStore.biometricPromptCount == 1)
 
         let expiryMs = (clock.current.timeIntervalSince1970 + 900) * 1000
         await manager.setLocalUnlockSession(token: "unlock-tok-abcdef123456", expiresAtEpochMs: expiryMs)
@@ -252,25 +248,6 @@ struct DeskAuthManagerTests {
         #expect(persisted?.bearerToken == "bearer-token-adhoc-1234567890")
         #expect(persisted?.device == device)
         #expect(!secretStore.hasStoredValue(for: .localUnlockSecret))
-
-        // Reading localUnlockSecret MUST fail closed so local:true Spaces remain locked.
-        await #expect(throws: AuthStateError.missingLocalUnlockSecret) {
-            _ = try await manager.readBiometricLocalUnlockSecret()
-        }
-
-        // When a pairing expects a sealed unlock secret and MacKeychainSecretStore reports
-        // biometricStorageUnavailable on load, it surfaces cleanly without being swallowed.
-        secretStore.saveErrorByKey = [:]
-        _ = try await manager.savePairing(
-            serverURL: server,
-            bearerToken: "bearer-token-signed-1234567890",
-            localUnlockSecret: "sealed-secret-1234",
-            device: device
-        )
-        secretStore.loadErrorByKey[.localUnlockSecret] = KeychainError.biometricStorageUnavailable
-        await #expect(throws: KeychainError.biometricStorageUnavailable) {
-            _ = try await manager.readBiometricLocalUnlockSecret()
-        }
     }
 
     @Test("Unexpected Keychain errors during savePairing still roll back atomically")

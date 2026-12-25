@@ -37,29 +37,6 @@ public final class MacKeychainSecretStore: DeskSecretStore, @unchecked Sendable 
         )
     }
 
-    public static func authMethodLabel() -> String {
-        let context = LAContext()
-        var err: NSError?
-        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
-            switch context.biometryType {
-            case .touchID: return "Touch ID"
-            case .opticID: return "Optic ID"
-            case .faceID: return "Face ID"
-            default: return "Biometrics"
-            }
-        }
-        return "Mac Password"
-    }
-
-    public static func authSymbolName() -> String {
-        let context = LAContext()
-        var err: NSError?
-        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
-            return context.biometryType == .touchID ? "touchid" : "faceid"
-        }
-        return "lock.shield"
-    }
-
     public func save(_ data: Data, for key: DeskSecretKey) throws {
         try coordinator.save(data, for: key)
     }

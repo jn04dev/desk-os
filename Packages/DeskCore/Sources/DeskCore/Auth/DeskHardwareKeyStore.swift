@@ -116,13 +116,8 @@ public protocol DeskHardwareKeyStore: Sendable {
     func generateFreshKeyBundle() throws -> DeskDeviceKeyBundle
 
     /// Stages a fresh device + biometric key bundle under a unique `claimId` WITHOUT modifying or deleting
-    /// currently active pairing keys. Call `commitStagedKeyBundle(claimId:)` after `/api/claim` succeeds,
-    /// or `discardStagedKeyBundle(claimId:)` if claiming fails.
+    /// currently active pairing keys. Call `commitStagedKeyBundle(claimId:)` to make it active.
     func stageFreshKeyBundle(claimId: UUID) throws -> DeskDeviceKeyBundle
-
-    /// Verifies that `claimId` is still staged and returns `true` if hardware keys were staged (or `false` if intentionally keyless).
-    /// Throws if `claimId` was discarded or superseded.
-    func stagedClaimHasKeys(claimId: UUID) throws -> Bool
 
     /// Promotes the staged key bundle for `claimId` to become the active pairing keys, replacing prior active keys.
     func commitStagedKeyBundle(claimId: UUID) throws
@@ -132,12 +127,6 @@ public protocol DeskHardwareKeyStore: Sendable {
 
     /// Returns the currently active claim ID (if keys were stored under a claim-scoped account).
     func activeClaimId() -> UUID?
-
-    /// Discards only the staged key bundle for `claimId`, leaving any currently active pairing keys untouched.
-    func discardStagedKeyBundle(claimId: UUID)
-
-    /// Returns the stored SPKI DER base64 public key for `kind`, or `nil` if absent.
-    func publicKeySPKIBase64(for kind: DeskHardwareKeyKind) -> String?
 
     /// Returns true iff a private key for `kind` is currently stored.
     func hasKey(for kind: DeskHardwareKeyKind) -> Bool
@@ -200,11 +189,6 @@ public extension DeskHardwareKeyStore {
         return try generateFreshKeyBundle()
     }
 
-    func stagedClaimHasKeys(claimId: UUID) throws -> Bool {
-        _ = claimId
-        return hasKey(for: .device)
-    }
-
     func commitStagedKeyBundle(claimId: UUID) throws {
         _ = claimId
     }
@@ -214,10 +198,6 @@ public extension DeskHardwareKeyStore {
     }
 
     func activeClaimId() -> UUID? { nil }
-
-    func discardStagedKeyBundle(claimId: UUID) {
-        _ = claimId
-    }
 }
 
 /// Production Apple Secure Enclave + Keychain P-256 key store.
@@ -361,13 +341,6 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
         )
     }
 
-    public func stagedClaimHasKeys(claimId: UUID) throws -> Bool {
-        guard let state = sessionLock.withLock({ stagedClaims[claimId] }) else {
-            throw HardwareKeyError.signingFailed("Pairing claim was cancelled or superseded.")
-        }
-        return state == .keysStaged
-    }
-
     public func syncActiveClaimId(_ claimId: UUID?) {
         sessionLock.withLock {
             cachedActiveClaimId = claimId
@@ -418,26 +391,6 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
                 try? deleteItem(account: "\(kind.rawValue).pub")
             }
         }
-    }
-
-    public func discardStagedKeyBundle(claimId: UUID) {
-        let removed = sessionLock.withLock {
-            stagedClaims.removeValue(forKey: claimId)
-        }
-        // Only delete keys for a still-staged claim; never delete keys of an already-committed or unknown claim.
-        if removed != nil {
-            deleteClaimKeys(claimId: claimId)
-        }
-    }
-
-    public func publicKeySPKIBase64(for kind: DeskHardwareKeyKind) -> String? {
-        let account = activePublicKeyAccount(for: kind)
-        guard let data = try? loadItem(account: account, biometricPrompt: nil),
-              !data.isEmpty
-        else {
-            return nil
-        }
-        return data.base64EncodedString()
     }
 
     public func hasKey(for kind: DeskHardwareKeyKind) -> Bool {

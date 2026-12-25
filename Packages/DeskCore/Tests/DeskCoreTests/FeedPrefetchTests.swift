@@ -18,7 +18,9 @@ struct FeedPrefetchTests {
             space("blocked", number: 6, updatedAt: 0, status: .blocked),
         ])))
 
-        #expect(await pollUntil { server.requestedSpaces.count == 3 })
+        // Wait for the answers, not only the requests: opening a Space drops a request that is still on its
+        // way, and that Space is then rightly asked for again.
+        #expect(await pollUntil(timeout: .seconds(20)) { store.prefetchedFeedKeys == ["blocked", "recent", "middle"] })
         try await Task.sleep(for: .milliseconds(100))
         // The one that waits for the user, then by recency; three at most, and never the private one.
         #expect(server.requestedSpaces == ["blocked", "recent", "middle"])

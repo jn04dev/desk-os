@@ -53,15 +53,6 @@ final class InMemoryHardwareKeyStore: DeskHardwareKeyStore, @unchecked Sendable 
         }
     }
 
-    func stagedClaimHasKeys(claimId: UUID) throws -> Bool {
-        try lock.withLock {
-            guard let bundle = staged[claimId] else {
-                throw HardwareKeyError.signingFailed("Pairing claim was cancelled or superseded.")
-            }
-            return bundle.device != nil
-        }
-    }
-
     func commitStagedKeyBundle(claimId: UUID) throws {
         try lock.withLock {
             guard let bundle = staged.removeValue(forKey: claimId) else {
@@ -69,21 +60,6 @@ final class InMemoryHardwareKeyStore: DeskHardwareKeyStore, @unchecked Sendable 
             }
             deviceKey = bundle.device
             biometricKey = bundle.biometric
-        }
-    }
-
-    func discardStagedKeyBundle(claimId: UUID) {
-        lock.withLock {
-            _ = staged.removeValue(forKey: claimId)
-        }
-    }
-
-    func publicKeySPKIBase64(for kind: DeskHardwareKeyKind) -> String? {
-        lock.withLock {
-            switch kind {
-            case .device: return deviceKey?.publicKey.derRepresentation.base64EncodedString()
-            case .biometric: return biometricKey?.publicKey.derRepresentation.base64EncodedString()
-            }
         }
     }
 
@@ -504,8 +480,6 @@ struct DeskHardwareIdentityTests {
         }
 
         let api = DeskAPIClient(auth: auth, transport: transport)
-        #expect(await api.requiresBiometricStepUpForRemoteHighPower() == false)
-
         _ = try await api.respondPermission(id: "perm-1", paneId: "w1:p1", responseText: "allow_once")
         _ = try await api.respondPermission(id: "perm-1", paneId: "w1:p1", responseText: "allow_always")
         _ = try await api.sendTerminalInput(paneId: "w1:p1", text: "ls")

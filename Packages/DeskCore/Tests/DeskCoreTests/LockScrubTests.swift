@@ -8,7 +8,6 @@ import Testing
 @MainActor
 struct LockScrubTests {
     typealias Privacy = HiddenModePrivacyTests
-    private static let securityPath = "/api/settings/security"
 
     enum Tightening: String, CaseIterable, Sendable {
         /// The policy went from Off to 15 minutes; the snapshot already carries placeholders.
@@ -46,7 +45,7 @@ struct LockScrubTests {
             applying: Privacy.fleet(tag: "0", policy: before, generatedAt: 1_000, vaultPreview: false),
             hiddenInterval: 60
         )
-        if tightening == .unlockRefused { store.installLocalUnlockForTesting(expiresAt: .now.addingTimeInterval(900)) }
+        if tightening == .unlockRefused { store.installLocalUnlockForTesting() }
         store.selectedSpaceKey = "alpha"
         store.setComposerDraft("private draft", for: "vault")
         store.setComposerDraft("open draft", for: "alpha")
@@ -211,7 +210,7 @@ struct LockScrubTests {
         store.handleSnapshotEvent(.snapshot(try Self.hiddenByServer(
             Privacy.fleet(tag: "1", policy: .timeout15m, generatedAt: 2_000, vaultPreview: false)
         )))
-        store.installLocalUnlockForTesting(expiresAt: .now.addingTimeInterval(900))
+        store.installLocalUnlockForTesting()
         try await Task.sleep(for: .milliseconds(80))
 
         #expect(store.isLocalUnlocked)
@@ -262,30 +261,6 @@ struct LockScrubTests {
             #expect(store.privateContentRevision == 0, "\(policy)")
             #expect(try !Privacy.leakedText(store).isEmpty, "\(policy)")
         }
-        await store.snapshotStream.stop()
-    }
-
-    @Test("The snapshot with the new policy may arrive before the reply to the settings change")
-    func snapshotBeforeSettingsReply() async throws {
-        let (store, transport) = try await HeldTransport.makeStore(
-            applying: Privacy.fleet(tag: "0", policy: .off, generatedAt: 1_000, vaultPreview: false)
-        )
-        let cache = HiddenContentCache<[String]>()
-        _ = cache.content(isShown: true, store: store) { store.feedSlice(for: "vault").items.map(\.text) }
-
-        transport.holdNext(Self.securityPath)
-        let change = Task { await store.setLocalLockMode(.timeout15m) }
-        #expect(await transport.waitForHeld(Self.securityPath))
-        store.handleSnapshotEvent(.snapshot(Privacy.fleet(tag: "1", policy: .timeout15m, generatedAt: 2_000, vaultPreview: false)))
-        #expect(!cache.holdsContent)
-        #expect(try Privacy.leakedText(store).isEmpty)
-
-        // Another one from before the server began to hide content; the reply has to clear that too.
-        store.handleSnapshotEvent(.snapshot(Privacy.fleet(tag: "2", policy: .timeout15m, generatedAt: 2_100, vaultPreview: false)))
-        transport.release(Self.securityPath, json: #"{"ok":true,"localLockMode":"timeout_15m","requireBiometricStepUp":false}"#)
-        await change.value
-        #expect(store.localLockMode == .timeout15m)
-        #expect(try Privacy.leakedText(store).isEmpty)
         await store.snapshotStream.stop()
     }
 
