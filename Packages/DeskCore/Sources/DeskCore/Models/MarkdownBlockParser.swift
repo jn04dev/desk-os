@@ -188,11 +188,12 @@ public enum MarkdownBlockParser {
         let content: Content
     }
 
-    /// Where the tables are in `lines`, for `MarkdownFeedSegment`.
-    static func tableSpans(in lines: [String]) -> [TableSpan] {
+    /// Where the tables are in `lines`, for `MarkdownFeedSegment`. `blockquoteDepth` is how many quotes the
+    /// lines were taken out of, so the nesting limit holds for the whole message.
+    static func tableSpans(in lines: [String], blockquoteDepth: Int = 0) -> [TableSpan] {
         var tracker: SafeResumeTracker?
         var spans: [TableSpan]? = []
-        _ = parseLines(lines, blockquoteDepth: 0, tracker: &tracker, tableSpans: &spans)
+        _ = parseLines(lines, blockquoteDepth: blockquoteDepth, tracker: &tracker, tableSpans: &spans)
         return spans ?? []
     }
 

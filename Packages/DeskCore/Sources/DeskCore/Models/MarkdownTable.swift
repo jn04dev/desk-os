@@ -45,6 +45,12 @@ public struct MarkdownTable: Equatable, Sendable {
 /// blank line or the start of another block. Two rules are kinder than GFM: pipes inside a code span or
 /// a Markdown link never split a cell, and cells past the last column are kept (`MarkdownTable.init`).
 enum MarkdownTableParser {
+    /// A wider delimiter row is prose. Short rows are padded to full width, so without a limit a few
+    /// kilobytes of text could ask for millions of cells.
+    static let maxColumns = 64
+    /// A table ends here, padding included; the rows after it stay readable as prose.
+    static let maxCells = 4_000
+
     struct Match {
         let table: MarkdownTable
         /// The line after the table's last row.
@@ -60,14 +66,16 @@ enum MarkdownTableParser {
     ) -> Match? {
         guard index + 1 < lines.count,
               let alignments = alignments(ofDelimiterRow: lines[index + 1]),
+              alignments.count <= maxColumns,
               !startsOtherBlock(lines[index + 1])
         else { return nil }
         let header = splitRow(lines[index])
         guard header.hasPipe, header.cells.count == alignments.count else { return nil }
 
         var rows: [[String]] = []
+        let maxRows = maxCells / alignments.count - 1
         var next = index + 2
-        while next < lines.count, !startsOtherBlock(lines[next]) {
+        while next < lines.count, rows.count < maxRows, !startsOtherBlock(lines[next]) {
             rows.append(splitRow(lines[next]).cells)
             next += 1
         }

@@ -185,6 +185,29 @@ struct MarkdownTableTests {
         #expect(MarkdownBlock.table(table).revealPieceLengths == [3, 1, 5])
     }
 
+    @Test("Padding cannot multiply: columns and cells are limited, and no row is lost")
+    func tableLimits() throws {
+        func source(columns: Int, rows: Int) -> String {
+            String(repeating: "|h", count: columns) + "|\n" + String(repeating: "|-", count: columns) + "|\n"
+                + (0..<rows).map { "|r\($0)" }.joined(separator: "\n")
+        }
+        #expect(try table(source(columns: 64, rows: 3)).columnCount == 64)
+        #expect(MarkdownBlockParser.parse(source(columns: 65, rows: 3)) == [.paragraph(source(columns: 65, rows: 3))])
+
+        let long = source(columns: 40, rows: 5_000)
+        let blocks = MarkdownBlockParser.parse(long)
+        try #require(blocks.count == 2)
+        guard case .table(let table) = blocks[0], case .paragraph(let rest) = blocks[1] else {
+            Issue.record("expected a table and its remaining rows")
+            return
+        }
+        #expect(table.rows.count == 99)
+        #expect(rest.hasPrefix("|r99\n") && rest.hasSuffix("|r4999"))
+        var document = StreamingMarkdownDocument(text: String(long.prefix(900)))
+        document.update(to: long)
+        #expect(document.blocks == blocks)
+    }
+
     @Test("Splitting a hostile line stays fast")
     func hostileLines() {
         let start = ContinuousClock.now
@@ -221,6 +244,22 @@ struct MarkdownFeedSegmentTests {
             #expect(blocks(of: segments) == MarkdownBlockParser.parse(text))
             #expect(segments.count == 6)
         }
+    }
+
+    @Test("A table at every level of hundreds of quotes stops at the parser's nesting limit")
+    func deepQuotes() throws {
+        let text = (1...300).map { level in
+            let mark = String(repeating: "> ", count: level)
+            return "\(mark)| a | b |\n\(mark)|---|---|\n\(mark)"
+        }.joined(separator: "\n")
+        func depth(_ segments: [MarkdownFeedSegment]) -> Int {
+            segments.map { segment -> Int in
+                if case .quote(let inner) = segment { return 1 + depth(inner) }
+                return 0
+            }.max() ?? 0
+        }
+        let segments = try #require(MarkdownFeedSegment.segments(of: text))
+        #expect(depth(segments) <= 4)
     }
 
     private func blocks(of segments: [MarkdownFeedSegment]) -> [MarkdownBlock] {

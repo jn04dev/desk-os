@@ -61,7 +61,8 @@ struct MacMarkdownTableView: View {
                             .fill(row == 1 ? palette.hairlineStrong : palette.hairline)
                             .frame(width: geometry.contentWidth, height: 1)
                     }
-                    ForEach(content.rows[row].indices, id: \.self) { column in
+                    // An empty cell, padding above all, needs no text view.
+                    ForEach(content.rows[row].indices.filter { !content.rows[row][$0].key.text.isEmpty }, id: \.self) { column in
                         MacMarkdownTableCellView(
                             cell: content.rows[row][column],
                             palette: palette,
@@ -75,6 +76,8 @@ struct MacMarkdownTableView: View {
                 }
                 .offset(y: rowOrigins[row])
                 .opacity(row < visibleRows ?? .max ? 1 : 0)
+                // A row still to be revealed keeps its space but takes no clicks.
+                .allowsHitTesting(row < visibleRows ?? .max)
             }
         }
         .frame(width: geometry.contentWidth, height: geometry.height, alignment: .topLeading)

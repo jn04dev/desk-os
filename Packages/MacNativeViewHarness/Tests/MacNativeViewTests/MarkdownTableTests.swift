@@ -96,10 +96,14 @@ final class MarkdownTableTests: XCTestCase {
             XCTAssertTrue(try cell("DESK", in: hosted) === desk, "a finished row keeps its text view while the table grows")
             checkCells("\(rows) rows", hosted.textViews)
         }
+        let hidden = try cell("PAT-42", in: hosted)
+        let code = MacHarness.windowPoint(ofCharacterAt: 2, in: hidden)
+        XCTAssertFalse(hosted.host.hitTest(code) === hidden, "a row still hidden must not take clicks")
         let reserved = MacHarness.windowFrame(of: try cell("After the table", in: hosted))
         state.visibleRows = nil
         MacHarness.settle(hosted.host)
         XCTAssertEqual(MacHarness.windowFrame(of: try cell("After the table", in: hosted)), reserved, "revealing a row moves nothing")
+        XCTAssertTrue(hosted.host.hitTest(code) === hidden, "a revealed row takes clicks")
     }
 
     /// A Markdown document in the preview pane can hold a table far longer than any message's.

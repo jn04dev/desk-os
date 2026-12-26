@@ -14,9 +14,13 @@ public indirect enum MarkdownFeedSegment: Equatable, Sendable {
 
     /// The segments of `text`, or nil when it holds no table.
     public static func segments(of text: String) -> [MarkdownFeedSegment]? {
+        segments(of: text, quoteDepth: 0)
+    }
+
+    private static func segments(of text: String, quoteDepth: Int) -> [MarkdownFeedSegment]? {
         guard mayContainTable(text) else { return nil }
         let lines = MarkdownBlockParser.sourceLines(text[...]).lines
-        let spans = MarkdownBlockParser.tableSpans(in: lines)
+        let spans = MarkdownBlockParser.tableSpans(in: lines, blockquoteDepth: quoteDepth)
         guard !spans.isEmpty else { return nil }
 
         var segments: [MarkdownFeedSegment] = []
@@ -31,7 +35,7 @@ public indirect enum MarkdownFeedSegment: Equatable, Sendable {
             case .table(let table):
                 segments.append(.table(table))
             case .quote(let source):
-                segments.append(.quote(Self.segments(of: source) ?? [.text(source)]))
+                segments.append(.quote(Self.segments(of: source, quoteDepth: quoteDepth + 1) ?? [.text(source)]))
             }
             nextLine = span.lines.upperBound
         }
