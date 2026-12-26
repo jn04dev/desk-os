@@ -37,6 +37,8 @@ struct AgendaSheetView: View {
                         }
                     }
 
+                    ApprovalsStackView(store: store)
+
                     AgendaLiveWorkSection(store: store) { spaceKey in
                         selectLiveWorkSpace(spaceKey)
                     }

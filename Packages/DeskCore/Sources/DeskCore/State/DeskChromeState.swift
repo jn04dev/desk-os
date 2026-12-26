@@ -245,6 +245,9 @@ public final class DeskChromeState {
     /// Reassigned only when one of them, or the privacy state that filters them, changes; never by
     /// feed text, telemetry ticks or Space status churn (JND-114).
     public private(set) var agenda: DeskAgendaQueue = .empty
+    /// Deferred approvals safe to show now (JND-167). Kept apart from `agenda`, so a command that starts or
+    /// finishes re-runs the Approvals stack only, never the rail around it.
+    public private(set) var approvals: ApprovalsSummary = .empty
     /// Live-derived work projection (active Spaces in motion and Spaces completed today).
     /// Reassigned only when active/completed Space states, cleaned summaries, branches, offloads or
     /// privacy access change; feed deltas that do not change a Space's derived summary leave it
@@ -403,6 +406,13 @@ public final class DeskChromeState {
             let nextQueue = DeskQueueBadgeCounts(agenda: nextAgenda, hasBlockedSpace: hasBlockedSpace)
             if queue != nextQueue { queue = nextQueue }
         }
+
+        // 4b. Deferred approvals.
+        let allApprovals = snapshot.approvals ?? .empty
+        let nextApprovals = inputs.canAccessLocalSpaces
+            ? allApprovals
+            : allApprovals.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+        if approvals != nextApprovals { approvals = nextApprovals }
 
         // 5. Waiting list and fleet rollup (from the summaries; no timestamp parsing here).
         let (nextWaiting, nextRollup) = Self.waitingAndRollup(sorted: sorted)

@@ -1268,6 +1268,37 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: SpaceLifecycleResult.self)
     }
 
+    // MARK: - Deferred Approvals
+
+    /// `allowStale` works only for an item the server already marked stale and a person has reviewed.
+    public func approveDeferred(id: String, allowStale: Bool = false) async throws -> ApprovalMutationResponse {
+        let payload = try encoder.encode(ApproveDeferredRequest(allowStale: allowStale))
+        return try await executeApprovalMutation(path: "/api/approvals/\(encodePathSegment(id))/approve", body: payload)
+    }
+
+    /// All or nothing: one id that needs its own approval makes the server refuse the whole call.
+    public func approveDeferredBatch(ids: [String]) async throws -> ApprovalMutationResponse {
+        let payload = try encoder.encode(ApproveBatchRequest(ids: ids))
+        return try await executeApprovalMutation(path: "/api/approvals/batch", body: payload)
+    }
+
+    public func dismissDeferred(id: String) async throws -> ApprovalMutationResponse {
+        try await executeApprovalMutation(path: "/api/approvals/\(encodePathSegment(id))/dismiss", body: Data("{}".utf8))
+    }
+
+    private func executeApprovalMutation(path: String, body: Data) async throws -> ApprovalMutationResponse {
+        let req = try await makeRequest(method: "POST", path: path, body: body)
+        let (data, http) = try await transport.data(for: req)
+        let decoded = try? decoder.decode(ApprovalMutationResponse.self, from: data)
+        if (200...299).contains(http.statusCode) {
+            guard let decoded else { throw DeskAPIError.decodingFailed("Desk Server sent an unreadable answer.") }
+            return decoded
+        }
+        // A refusal says why, and often carries the item as it is now.
+        if http.statusCode != 401, let decoded, !decoded.ok, decoded.error != nil { return decoded }
+        throw apiError(status: http.statusCode, data: data)
+    }
+
     // MARK: - Daily Task & Review Queue
 
     public func fetchReviewQueue() async throws -> ReviewQueueListResponse {
