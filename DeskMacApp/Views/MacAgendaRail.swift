@@ -10,6 +10,7 @@ import SwiftUI
 //   permissions, open decisions, review items or the privacy lock change.
 // - Live Work (`MacRailLiveWorkSection`) reads `store.chrome.liveWork` in its own observation
 //   scope, assigned only when active/completed Space work summaries or privacy state change.
+// - Approvals (`MacApprovalsStack`) reads `store.chrome.approvals` in its own observation scope.
 // - Telemetry and the Live Voice marker live in child views with their own observation.
 //
 // Allow / Approve / Deny go through `DeskUndoableActionQueue`: a ~2.8 s window with an inline Undo
@@ -74,6 +75,8 @@ struct MacAgendaRail: View {
                             agendaRow(row)
                         }
                     }
+
+                    MacApprovalsStack(store: store)
 
                     MacRailLiveWorkSection(
                         store: store,
@@ -587,31 +590,6 @@ struct MacAgendaRail: View {
 }
 
 // MARK: - Rail pieces with their own observation scope
-
-/// Comfortable hit target (24 pt tall, padded) for rail actions; dims when disabled.
-private struct MacRailActionButtonStyle: ButtonStyle {
-    let tint: Color
-    let prominent: Bool
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(prominent ? Color.black.opacity(0.86) : tint)
-            .padding(.horizontal, 10)
-            .frame(minWidth: 44, minHeight: 24)
-            .background(
-                tint.opacity(prominent ? 0.92 : 0.13),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(tint.opacity(prominent ? 0 : 0.38), lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.38)
-    }
-}
 
 /// Reads `store.chrome.liveWork` in its own observation scope so active/completed Space updates
 /// never re-run the Needs You or Today's Agenda rows.

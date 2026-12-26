@@ -1780,6 +1780,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
     public let voice: DeltaField<VoiceEngineStatus>
     public let telemetry: DeltaField<FleetTelemetry>
     public let reviewQueue: DeltaField<ReviewQueueSummary?>
+    public let approvals: DeltaField<ApprovalsSummary?>
     public let security: DeltaField<SnapshotSecurityPolicy?>
 
     public init(
@@ -1800,6 +1801,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         voice: DeltaField<VoiceEngineStatus> = .unchanged,
         telemetry: DeltaField<FleetTelemetry> = .unchanged,
         reviewQueue: DeltaField<ReviewQueueSummary?> = .unchanged,
+        approvals: DeltaField<ApprovalsSummary?> = .unchanged,
         security: DeltaField<SnapshotSecurityPolicy?> = .unchanged
     ) {
         self.baseSeq = baseSeq
@@ -1819,13 +1821,14 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.voice = voice
         self.telemetry = telemetry
         self.reviewQueue = reviewQueue
+        self.approvals = approvals
         self.security = security
     }
 
     private enum CodingKeys: String, CodingKey {
         case type, baseSeq, seq, generatedAt, schemaVersion, port, portKind
         case herdrOnline, herdrError, spaceOrder, removedSpaceKeys, updatedSpaces
-        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, security
+        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals, security
     }
 
     public init(from decoder: Decoder) throws {
@@ -1847,6 +1850,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.voice = try c.decodeDeltaValue(VoiceEngineStatus.self, forKey: .voice)
         self.telemetry = try c.decodeDeltaValue(FleetTelemetry.self, forKey: .telemetry)
         self.reviewQueue = try c.decodeDeltaNullable(ReviewQueueSummary.self, forKey: .reviewQueue)
+        self.approvals = try c.decodeDeltaNullable(ApprovalsSummary.self, forKey: .approvals)
         self.security = try c.decodeDeltaNullable(SnapshotSecurityPolicy.self, forKey: .security)
     }
 
@@ -1870,6 +1874,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         try c.encodeDeltaValue(voice, forKey: .voice)
         try c.encodeDeltaValue(telemetry, forKey: .telemetry)
         try c.encodeDeltaNullable(reviewQueue, forKey: .reviewQueue)
+        try c.encodeDeltaNullable(approvals, forKey: .approvals)
         try c.encodeDeltaNullable(security, forKey: .security)
     }
 }
@@ -1997,6 +2002,7 @@ public extension DeskSnapshot {
             voice: delta.voice.applied(to: voice),
             telemetry: delta.telemetry.applied(to: telemetry),
             reviewQueue: delta.reviewQueue.applied(to: reviewQueue),
+            approvals: delta.approvals.applied(to: approvals),
             security: delta.security.applied(to: security)
         )
     }
@@ -2057,6 +2063,7 @@ public extension DeskSnapshot {
             voice: voice,
             telemetry: telemetry,
             reviewQueue: reviewQueue,
+            approvals: approvals,
             security: security
         )
     }

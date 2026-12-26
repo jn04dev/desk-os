@@ -21,6 +21,7 @@
 		46B092BB4DB91BCC81744EF9 /* NowPlayingVoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 781619B7DD583A29614EE459 /* NowPlayingVoiceController.swift */; };
 		87D1A03AF08BF6E2CE0B2DFC /* DeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC9C8CB6B373C3A15B924555 /* DeskTheme.swift */; };
 		2E75E4BCB981813EF517E18A /* AgendaSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED4175556BD62DE1419BAB39 /* AgendaSheetView.swift */; };
+		C6991359B7D2FF8420A279CB /* ApprovalsStackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20347FD6B2B22E371B1DD539 /* ApprovalsStackView.swift */; };
 		B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */; };
 		11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */; };
 		13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */; };
@@ -61,6 +62,7 @@
 		C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */; };
 		08916A58620BFFC283924980 /* MacActiveVoiceBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */; };
 		0B6BCC4B4A8ADA8B6BE2685D /* MacAgendaRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFFB81E9826E83DD2CB2F685 /* MacAgendaRail.swift */; };
+		A926160412BD92A2E20D7533 /* MacApprovalsStack.swift in Sources */ = {isa = PBXBuildFile; fileRef = C72CE83EC3392020046656E0 /* MacApprovalsStack.swift */; };
 		870F59B364213160BE0434D2 /* MacArtifactPreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 742FDD1B8E9E9867847A923E /* MacArtifactPreviewSheet.swift */; };
 		0ED101A24529B5E4E16C23F3 /* MacArtifactWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDD9A634BC79B98CA1E37FB7 /* MacArtifactWebView.swift */; };
 		9B6A2CBD513B0E05A49A17DA /* MacBodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */; };
@@ -79,6 +81,7 @@
 		6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */; };
 		B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3EEF345A29740989D3B877B /* MacPairingView.swift */; };
 		03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */; };
+		3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */; };
 		D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */; };
 		330A8C98CBE4E4F6ECDAEE8C /* MacRoadmapLanesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */; };
 		12ADAF691B8D33B8FF6DC563 /* MacRoadmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 226846E52B5FDF1839338357 /* MacRoadmapView.swift */; };
@@ -113,6 +116,7 @@
 		781619B7DD583A29614EE459 /* NowPlayingVoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NowPlayingVoiceController.swift"; path = "DeskApp/Audio/NowPlayingVoiceController.swift"; sourceTree = "<group>"; };
 		BC9C8CB6B373C3A15B924555 /* DeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskTheme.swift"; path = "DeskApp/Theme/DeskTheme.swift"; sourceTree = "<group>"; };
 		ED4175556BD62DE1419BAB39 /* AgendaSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaSheetView.swift"; path = "DeskApp/Views/AgendaSheetView.swift"; sourceTree = "<group>"; };
+		20347FD6B2B22E371B1DD539 /* ApprovalsStackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ApprovalsStackView.swift"; path = "DeskApp/Views/ApprovalsStackView.swift"; sourceTree = "<group>"; };
 		8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactViewerSheet.swift"; path = "DeskApp/Views/ArtifactViewerSheet.swift"; sourceTree = "<group>"; };
 		6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactWebView.swift"; path = "DeskApp/Views/ArtifactWebView.swift"; sourceTree = "<group>"; };
 		C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BodyRunOverlay.swift"; path = "DeskApp/Views/BodyRunOverlay.swift"; sourceTree = "<group>"; };
@@ -153,6 +157,7 @@
 		5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDeskTheme.swift"; path = "DeskMacApp/Theme/MacDeskTheme.swift"; sourceTree = "<group>"; };
 		415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacActiveVoiceBar.swift"; path = "DeskMacApp/Views/MacActiveVoiceBar.swift"; sourceTree = "<group>"; };
 		FFFB81E9826E83DD2CB2F685 /* MacAgendaRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAgendaRail.swift"; path = "DeskMacApp/Views/MacAgendaRail.swift"; sourceTree = "<group>"; };
+		C72CE83EC3392020046656E0 /* MacApprovalsStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacApprovalsStack.swift"; path = "DeskMacApp/Views/MacApprovalsStack.swift"; sourceTree = "<group>"; };
 		742FDD1B8E9E9867847A923E /* MacArtifactPreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacArtifactPreviewSheet.swift"; path = "DeskMacApp/Views/MacArtifactPreviewSheet.swift"; sourceTree = "<group>"; };
 		BDD9A634BC79B98CA1E37FB7 /* MacArtifactWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacArtifactWebView.swift"; path = "DeskMacApp/Views/MacArtifactWebView.swift"; sourceTree = "<group>"; };
 		099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacBodyRunOverlay.swift"; path = "DeskMacApp/Views/MacBodyRunOverlay.swift"; sourceTree = "<group>"; };
@@ -171,6 +176,7 @@
 		65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMotionDecorationView.swift"; path = "DeskMacApp/Views/MacMotionDecorationView.swift"; sourceTree = "<group>"; };
 		E3EEF345A29740989D3B877B /* MacPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPairingView.swift"; path = "DeskMacApp/Views/MacPairingView.swift"; sourceTree = "<group>"; };
 		C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuickJumpOverlay.swift"; path = "DeskMacApp/Views/MacQuickJumpOverlay.swift"; sourceTree = "<group>"; };
+		86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRailActionButtonStyle.swift"; path = "DeskMacApp/Views/MacRailActionButtonStyle.swift"; sourceTree = "<group>"; };
 		1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapInspectorSheet.swift"; path = "DeskMacApp/Views/MacRoadmapInspectorSheet.swift"; sourceTree = "<group>"; };
 		1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapLanesView.swift"; path = "DeskMacApp/Views/MacRoadmapLanesView.swift"; sourceTree = "<group>"; };
 		226846E52B5FDF1839338357 /* MacRoadmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapView.swift"; path = "DeskMacApp/Views/MacRoadmapView.swift"; sourceTree = "<group>"; };
@@ -298,6 +304,7 @@
 			isa = PBXGroup;
 			children = (
 				ED4175556BD62DE1419BAB39 /* AgendaSheetView.swift */,
+				20347FD6B2B22E371B1DD539 /* ApprovalsStackView.swift */,
 				8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */,
 				6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */,
 				C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */,
@@ -380,6 +387,7 @@
 			children = (
 				415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */,
 				FFFB81E9826E83DD2CB2F685 /* MacAgendaRail.swift */,
+				C72CE83EC3392020046656E0 /* MacApprovalsStack.swift */,
 				742FDD1B8E9E9867847A923E /* MacArtifactPreviewSheet.swift */,
 				BDD9A634BC79B98CA1E37FB7 /* MacArtifactWebView.swift */,
 				099BA5333B2788F0D6D60C54 /* MacBodyRunOverlay.swift */,
@@ -398,6 +406,7 @@
 				65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */,
 				E3EEF345A29740989D3B877B /* MacPairingView.swift */,
 				C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */,
+				86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */,
 				1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */,
 				1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */,
 				226846E52B5FDF1839338357 /* MacRoadmapView.swift */,
@@ -525,6 +534,7 @@
 				46B092BB4DB91BCC81744EF9 /* NowPlayingVoiceController.swift in Sources */,
 				87D1A03AF08BF6E2CE0B2DFC /* DeskTheme.swift in Sources */,
 				2E75E4BCB981813EF517E18A /* AgendaSheetView.swift in Sources */,
+				C6991359B7D2FF8420A279CB /* ApprovalsStackView.swift in Sources */,
 				B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */,
 				11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */,
 				13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */,
@@ -572,6 +582,7 @@
 				C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */,
 				08916A58620BFFC283924980 /* MacActiveVoiceBar.swift in Sources */,
 				0B6BCC4B4A8ADA8B6BE2685D /* MacAgendaRail.swift in Sources */,
+				A926160412BD92A2E20D7533 /* MacApprovalsStack.swift in Sources */,
 				870F59B364213160BE0434D2 /* MacArtifactPreviewSheet.swift in Sources */,
 				0ED101A24529B5E4E16C23F3 /* MacArtifactWebView.swift in Sources */,
 				9B6A2CBD513B0E05A49A17DA /* MacBodyRunOverlay.swift in Sources */,
@@ -590,6 +601,7 @@
 				6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */,
 				B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */,
 				03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */,
+				3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */,
 				D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */,
 				330A8C98CBE4E4F6ECDAEE8C /* MacRoadmapLanesView.swift in Sources */,
 				12ADAF691B8D33B8FF6DC563 /* MacRoadmapView.swift in Sources */,

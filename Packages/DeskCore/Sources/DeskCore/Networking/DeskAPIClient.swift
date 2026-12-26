@@ -1268,6 +1268,62 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: SpaceLifecycleResult.self)
     }
 
+    // MARK: - Deferred Approvals
+
+    /// `allowStale` works only for an item the server already marked stale and a person has reviewed.
+    public func approveDeferred(
+        id: String,
+        allowStale: Bool = false,
+        expectedPairingGeneration: UInt64? = nil
+    ) async throws -> ApprovalMutationResponse {
+        try await executeApprovalMutation(
+            path: "/api/approvals/\(encodePathSegment(id))/approve",
+            body: try encoder.encode(ApproveDeferredRequest(allowStale: allowStale)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    /// All or nothing: one id that needs its own approval makes the server refuse the whole call.
+    public func approveDeferredBatch(ids: [String], expectedPairingGeneration: UInt64? = nil) async throws -> ApprovalMutationResponse {
+        try await executeApprovalMutation(
+            path: "/api/approvals/batch",
+            body: try encoder.encode(ApproveBatchRequest(ids: ids)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    public func dismissDeferred(id: String, expectedPairingGeneration: UInt64? = nil) async throws -> ApprovalMutationResponse {
+        try await executeApprovalMutation(
+            path: "/api/approvals/\(encodePathSegment(id))/dismiss",
+            body: Data("{}".utf8),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    /// An id means something only on the server that gave it, so an approval never goes out under a
+    /// pairing other than the one it was tapped under.
+    private func executeApprovalMutation(
+        path: String,
+        body: Data,
+        expectedPairingGeneration: UInt64?
+    ) async throws -> ApprovalMutationResponse {
+        let built = try await buildRequest(
+            method: "POST",
+            path: path,
+            body: body,
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+        let (data, http) = try await executeRaw(built)
+        let decoded = try? decoder.decode(ApprovalMutationResponse.self, from: data)
+        if (200...299).contains(http.statusCode) {
+            guard let decoded else { throw DeskAPIError.decodingFailed("Desk Server sent an unreadable answer.") }
+            return decoded
+        }
+        // A refusal says why, and often carries the item as it is now.
+        if http.statusCode != 401, let decoded, !decoded.ok, decoded.error != nil || decoded.item != nil { return decoded }
+        throw apiError(status: http.statusCode, data: data)
+    }
+
     // MARK: - Daily Task & Review Queue
 
     public func fetchReviewQueue() async throws -> ReviewQueueListResponse {
