@@ -104,7 +104,7 @@ struct MacApprovalsList: View {
 
             if isExpanded {
                 if selection.isSelecting {
-                    headerButton("All safe") { selection.selectAll(in: summary) }
+                    headerButton("All safe") { selection.selectAll(in: summary, except: inFlight) }
                     headerButton("Cancel") { selection.end() }
                 } else if summary.items.contains(where: \.isBulkSelectable) {
                     headerButton("Select") { selection.begin() }
@@ -175,9 +175,9 @@ struct MacApprovalsList: View {
         .buttonStyle(.plain)
         .disabled(isLocked)
         .opacity(isLocked ? 0.55 : 1)
-        .help(isLocked ? "Needs its own approval" : item.command)
+        .help(isLocked ? (item.isBulkSelectable ? "On its way" : "Needs its own approval") : item.command)
         .accessibilityLabel("\(item.rowText), \(item.statusText)")
-        .accessibilityHint(isLocked ? "Needs its own approval" : "")
+        .accessibilityHint(isLocked ? (item.isBulkSelectable ? "On its way" : "Needs its own approval") : "")
         .accessibilityAddTraits(selection.contains(item) ? .isSelected : [])
     }
 

@@ -162,6 +162,7 @@ struct DeferredApprovalsTests {
             Self.item("live", category: .production, bulk: false),
             Self.item("mislabelled", category: .production, bulk: true),
             Self.item("unclear", category: .other, bulk: false),
+            Self.item("unknown-category", category: .other, bulk: true),
             Self.item("stale", status: .stale),
             Self.item("drift", drift: "The folder is now on branch other."),
             Self.item("unrunnable", replayable: false),
@@ -177,6 +178,9 @@ struct DeferredApprovalsTests {
         #expect(selection.ids(in: summary).isEmpty)
         selection.selectAll(in: summary)
         #expect(selection.ids(in: summary) == ["safe"])
+        selection.selectAll(in: summary, except: ["safe"])
+        #expect(selection.ids(in: summary).isEmpty)
+        selection.selectAll(in: summary)
 
         // The ticked command changed state meanwhile: its tick no longer counts.
         #expect(selection.ids(in: ApprovalsSummary(items: [Self.item("safe", status: .stale)])).isEmpty)

@@ -88,7 +88,7 @@ struct ApprovalsListView: View {
                 .foregroundStyle(palette.waiting)
             Spacer(minLength: 0)
             if selection.isSelecting {
-                headerButton("All safe") { selection.selectAll(in: summary) }
+                headerButton("All safe") { selection.selectAll(in: summary, except: inFlight) }
                 headerButton("Cancel") { selection.end() }
             } else if summary.items.contains(where: \.isBulkSelectable) {
                 headerButton("Select") { selection.begin() }
@@ -160,7 +160,7 @@ struct ApprovalsListView: View {
         .disabled(isLocked)
         .opacity(isLocked ? 0.55 : 1)
         .accessibilityLabel("\(item.rowText), \(item.statusText)")
-        .accessibilityHint(isLocked ? "Needs its own approval" : "")
+        .accessibilityHint(isLocked ? (item.isBulkSelectable ? "On its way" : "Needs its own approval") : "")
         .accessibilityAddTraits(selection.contains(item) ? .isSelected : [])
     }
 

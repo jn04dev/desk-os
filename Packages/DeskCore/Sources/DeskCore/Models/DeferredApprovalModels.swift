@@ -171,7 +171,12 @@ public extension DeferredApproval {
 
     /// Whether Select mode offers a checkbox. The server checks the same again and has the last word.
     var isBulkSelectable: Bool {
-        status == .pending && bulkEligible && category != .production && replayable && !queuedForRun && driftWarning == nil
+        guard status == .pending, bulkEligible, replayable, !queuedForRun, driftWarning == nil else { return false }
+        switch category {
+        case .cleanup, .git, .install, .local: return true
+        // `.other` also stands for a category this version does not know.
+        case .production, .other: return false
+        }
     }
 
     /// Finished rows can be cleared too, except what succeeded: that leaves the list by itself.
@@ -330,10 +335,10 @@ public struct ApprovalSelection: Equatable, Sendable {
         if ticked.remove(item.id) == nil { ticked.insert(item.id) }
     }
 
-    /// Ticks every row that allows it. Live and unclear rows stay out.
-    public mutating func selectAll(in summary: ApprovalsSummary) {
+    /// Ticks every row that allows it. Live and unclear rows stay out, and those already on their way.
+    public mutating func selectAll(in summary: ApprovalsSummary, except inFlight: Set<String> = []) {
         guard isSelecting else { return }
-        ticked = Set(summary.items.filter(\.isBulkSelectable).map(\.id))
+        ticked = Set(summary.items.filter(\.isBulkSelectable).map(\.id)).subtracting(inFlight)
     }
 
     public func contains(_ item: DeferredApproval) -> Bool { item.isBulkSelectable && ticked.contains(item.id) }
