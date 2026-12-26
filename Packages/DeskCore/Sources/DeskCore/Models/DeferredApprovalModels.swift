@@ -42,7 +42,7 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
     /// False when the server kept no exact copy of the command, so it cannot run it.
     public let replayable: Bool
     /// Approved, and waiting for another command in the same folder.
-    public let queuedForRun: Bool
+    public private(set) var queuedForRun: Bool
     public let spaceId: String
     public let spaceKey: String
     public let spaceLabel: String
@@ -102,6 +102,12 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
         self.outputExcerpt = outputExcerpt
         self.note = note
         self.local = local
+    }
+
+    fileprivate func approvedAndWaiting() -> DeferredApproval {
+        var copy = self
+        copy.queuedForRun = true
+        return copy
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -282,6 +288,12 @@ public struct ApprovalsSummary: Codable, Sendable, Hashable {
     /// What may be shown while private content is locked: public items of Spaces known to be public.
     public func redacted(publicWorkspaceIds: Set<String>) -> ApprovalsSummary {
         ApprovalsSummary(items: items.filter { !$0.local && publicWorkspaceIds.contains($0.spaceId) }, truncated: truncated)
+    }
+
+    /// Shows commands of an accepted bulk approval as approved. One that the server has already updated stays.
+    func markingApproved(_ sent: [DeferredApproval]) -> ApprovalsSummary {
+        let next = items.map { sent.contains($0) ? $0.approvedAndWaiting() : $0 }
+        return ApprovalsSummary(items: next, openCount: openCount, truncated: truncated)
     }
 
     /// `item` in place of an older one with the same id. A dismissed item leaves the list. An answer that

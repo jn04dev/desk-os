@@ -10,8 +10,8 @@ public extension DeskStore {
     @discardableResult
     func approveDeferred(_ item: DeferredApproval) async -> Bool {
         guard let action = item.approveAction else { return false }
-        return await sendApproval(for: [item.id], failure: "Could not approve that command.") {
-            try await self.api.approveDeferred(id: item.id, allowStale: action == .forceApprove)
+        return await sendApproval(for: [item], failure: "Could not approve that command.") { pairing in
+            try await self.api.approveDeferred(id: item.id, allowStale: action == .forceApprove, expectedPairingGeneration: pairing)
         }
     }
 
@@ -19,11 +19,11 @@ public extension DeskStore {
     /// refused by the server.
     @discardableResult
     func approveDeferredBatch(ids: [String]) async -> Bool {
-        let allowed = Set(chrome.approvals.items.filter(\.isBulkSelectable).map(\.id))
-        let ids = ids.filter(allowed.contains)
-        guard !ids.isEmpty else { return false }
-        return await sendApproval(for: ids, failure: "Could not approve those commands.") {
-            try await self.api.approveDeferredBatch(ids: ids)
+        let wanted = Set(ids).subtracting(approvalsInFlight)
+        let items = chrome.approvals.items.filter { wanted.contains($0.id) && $0.isBulkSelectable }
+        guard !items.isEmpty else { return false }
+        return await sendApproval(for: items, failure: "Could not approve those commands.") { pairing in
+            try await self.api.approveDeferredBatch(ids: items.map(\.id), expectedPairingGeneration: pairing)
         }
     }
 
@@ -31,27 +31,48 @@ public extension DeskStore {
     @discardableResult
     func dismissDeferred(_ item: DeferredApproval) async -> Bool {
         guard item.canDismiss else { return false }
-        return await sendApproval(for: [item.id], failure: "Could not dismiss that command.") {
-            try await self.api.dismissDeferred(id: item.id)
+        return await sendApproval(for: [item], failure: "Could not dismiss that command.") { pairing in
+            try await self.api.dismissDeferred(id: item.id, expectedPairingGeneration: pairing)
         }
     }
 
+    /// Sends one answer for `items`. An answer belongs to the pairing and the privacy lock it was tapped
+    /// under: when either changes on the way, it is not sent, or its result is neither stored nor shown.
     private func sendApproval(
-        for ids: [String],
+        for items: [DeferredApproval],
         failure: String,
-        _ send: () async throws -> ApprovalMutationResponse
+        _ send: (_ pairingGeneration: UInt64) async throws -> ApprovalMutationResponse
     ) async -> Bool {
+        let ids = items.map(\.id)
         // A second tap while the first is on its way sends nothing.
         guard approvalsInFlight.isDisjoint(with: ids) else { return false }
+        let publicSpaces = snapshot.publicWorkspaceIds
+        let isPrivate = items.contains { $0.local || !publicSpaces.contains($0.spaceId) }
+        if isPrivate && !canAccessLocalSpaces {
+            showToast("Unlock private local Spaces first.", isError: true)
+            return false
+        }
+        let storePairing = pairingGeneration
+        let lock = localUnlockGeneration
+        func isStillAllowed() -> Bool {
+            storePairing == pairingGeneration && (!isPrivate || (lock == localUnlockGeneration && canAccessLocalSpaces))
+        }
         approvalsInFlight.formUnion(ids)
         defer { approvalsInFlight.subtract(ids) }
         do {
-            let response = try await send()
+            let authPairing = await auth.currentPairingGeneration()
+            guard isStillAllowed() else { return false }
+            let response = try await send(authPairing)
+            guard isStillAllowed() else { return response.ok }
             if let item = response.item { applyApproval(item) }
+            if response.ok, let accepted = response.accepted {
+                changeApprovals { $0.markingApproved(items.filter { accepted.contains($0.id) }) }
+            }
             if !response.ok { showToast(response.error ?? failure, isError: true) }
             await refreshIfWebSocketDisconnected()
             return response.ok
         } catch {
+            guard isStillAllowed() else { return false }
             showToast(error.localizedDescription, isError: true)
             await refreshIfWebSocketDisconnected()
             return false

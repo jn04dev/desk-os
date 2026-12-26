@@ -53,7 +53,7 @@ struct DeferredApprovalsTests {
         return items.map { base.replacingApprovals(ApprovalsSummary(items: $0)) } ?? base
     }
 
-    static func store(_ items: [DeferredApproval], transport: MockHTTPTransport = MockHTTPTransport()) async throws -> DeskStore {
+    static func store(_ items: [DeferredApproval], transport: any HTTPTransport = MockHTTPTransport()) async throws -> DeskStore {
         let auth = DeskAuthManager(secretStore: InMemorySecretStore())
         try await auth.savePairing(
             serverURL: URL(string: "https://desk.example.ts.net/")!,
@@ -289,11 +289,66 @@ struct DeferredApprovalsTests {
         transport.handler = { req in
             req.url?.path == "/api/approvals/batch" ? (Data(#"{"ok":true,"accepted":["a","b"]}"#.utf8), 202) : (Data(), 500)
         }
-        #expect(await store.approveDeferredBatch(ids: ["a", "live", "b", "gone"]))
+        #expect(await store.approveDeferredBatch(ids: ["a", "live", "b", "gone", "a"]))
+        // Shown as approved at once, before the next snapshot.
+        #expect(store.chrome.approvals.items.filter(\.queuedForRun).map(\.id) == ["a", "b"])
         #expect(await store.approveDeferredBatch(ids: ["live"]) == false)
         let sent = transport.recordedRequests.filter { $0.url?.path == "/api/approvals/batch" }
         #expect(sent.count == 1)
         #expect(sent.first?.httpBody.map { String(decoding: $0, as: UTF8.self) } == #"{"ids":["a","b"]}"#)
+    }
+
+    @Test("An answer that arrives after a new pairing or a lock changes and shows nothing", arguments: ["unpair", "lock"])
+    func answerAfterChangedAccess(path: String) async throws {
+        let transport = HookTransport()
+        let items = [Self.item("DA-1", local: true)]
+        let store = try await Self.store(items, transport: transport)
+        let item = try #require(store.chrome.approvals.items.first)
+        transport.onApproval = { @MainActor in
+            if path == "unpair" {
+                await store.unpair()
+                store.setPairedForTesting(true)
+            } else {
+                // Another unlock session, as after a lock and Face ID.
+                store.installLocalUnlockForTesting()
+            }
+            store.handleSnapshotEvent(.snapshot(Self.fleet(items, generatedAt: 1_100)))
+            store.toast = nil
+            let body = #"{"ok":false,"error":"old answer","item":{"id":"DA-1","status":"failed","command":"x","spaceId":"w-alpha","updatedAt":5,"local":false}}"#
+            return (Data(body.utf8), 409)
+        }
+        #expect(await store.approveDeferred(item) == false)
+        #expect(store.toast?.message != "old answer")
+        #expect(store.chrome.approvals.items.map(\.status) == [.pending])
+        #expect(store.approvalsInFlight.isEmpty)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("An approval is never sent under another pairing than the one it was tapped under")
+    func approvalIsBoundToItsPairing() async throws {
+        let transport = MockHTTPTransport()
+        let store = try await Self.store([Self.item("DA-1")], transport: transport)
+        let tapped = await store.auth.currentPairingGeneration()
+        try await store.auth.savePairing(
+            serverURL: URL(string: "https://other.example.ts.net/")!,
+            bearerToken: "another-secret-token-1234567890",
+            localUnlockSecret: nil,
+            device: nil
+        )
+        await #expect(throws: DeskAPIError.self) {
+            _ = try await store.api.approveDeferred(id: "DA-1", expectedPairingGeneration: tapped)
+        }
+        #expect(!transport.recordedRequests.contains { $0.url?.path.hasPrefix("/api/approvals") == true })
+    }
+
+    @Test("A private command cannot be answered while private Spaces are locked")
+    func privateNeedsAccess() async throws {
+        let transport = MockHTTPTransport()
+        let store = try await Self.store([Self.item("DA-1", local: true)], transport: transport)
+        store.setPairedForTesting(false)
+        #expect(await store.approveDeferred(Self.item("DA-1", local: true)) == false)
+        #expect(store.toast?.message == "Unlock private local Spaces first.")
+        #expect(!transport.recordedRequests.contains { $0.url?.path.hasPrefix("/api/approvals") == true })
     }
 
     @Test("Dismiss takes the command off the list, and a failure leaves it there")
@@ -311,5 +366,16 @@ struct DeferredApprovalsTests {
         }
         #expect(await store.dismissDeferred(item))
         #expect(store.chrome.approvals.items.isEmpty)
+    }
+}
+
+/// Lets a test change the store while an approval is on its way.
+private final class HookTransport: HTTPTransport, @unchecked Sendable {
+    var onApproval: (@Sendable () async -> (Data, Int))?
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let isApproval = request.url?.path.hasPrefix("/api/approvals") == true
+        let (body, status) = isApproval ? await onApproval?() ?? (Data(), 500) : (Data("{}".utf8), 500)
+        return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!)
     }
 }

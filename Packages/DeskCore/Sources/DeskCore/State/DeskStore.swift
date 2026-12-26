@@ -3552,8 +3552,12 @@ public final class DeskStore {
 
     /// Shows the server's answer to an approval at once, without waiting for the next snapshot.
     func applyApproval(_ item: DeferredApproval) {
+        changeApprovals { $0.replacing(item) }
+    }
+
+    func changeApprovals(_ change: (ApprovalsSummary) -> ApprovalsSummary) {
         guard let current = snapshot.approvals else { return }
-        let next = current.replacing(item)
+        let next = change(current)
         guard next != current else { return }
         snapshot = snapshot.replacingApprovals(next)
     }
