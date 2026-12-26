@@ -20,12 +20,12 @@ final class IOSMarkdownTableTests: XCTestCase {
     private static let small = "Totals:\n\n| Item | Count |\n|---|---:|\n| Spaces | 12 |\n| Tickets with a long description that must wrap on a phone | 7 |\n\nDone."
 
     func testTableMessagesFitAtPhoneAndTabletWidths() throws {
-        for width in [CGFloat(390), 430, 744, 1024] {
+        for width in [CGFloat(430), 390, 430, 744, 1024] {
             let start = Date()
             let hosted = host([Self.message, Self.small, "Plain reply."], width: width)
             defer { hosted.close() }
             let mounted = Date().timeIntervalSince(start)
-            print("[native-view harness] table messages at \(width) pt settled in \(mounted)s")
+            print("[native-view harness] table messages at \(width) pt: \(hosted.settleReport)")
             XCTAssertLessThan(mounted, 3, "[\(width)] the layout must settle, not go round in circles")
             let views = hosted.textViews
             XCTAssertEqual(views.count, 18 + 8 + 1, "[\(width)] text views")
@@ -152,7 +152,10 @@ final class IOSMarkdownTableTests: XCTestCase {
         let frames = views.map { $0.convert($0.bounds, to: nil) }
         for (index, view) in views.enumerated() {
             let name = view.text.prefix(20)
+            let measuring = Date()
             let needed = view.sizeThatFits(CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude))
+            let measured = Date().timeIntervalSince(measuring)
+            if measured > 0.1 { print("[native-view harness] [\(step)] measuring \(name) took \(measured)s") }
             XCTAssertLessThanOrEqual(needed.height, view.bounds.height + 0.5, "[\(step)] \(name) is clipped", line: line)
             XCTAssertLessThanOrEqual(needed.width, view.bounds.width + 0.5, "[\(step)] \(name) is cut off", line: line)
             for other in frames[(index + 1)...] {
