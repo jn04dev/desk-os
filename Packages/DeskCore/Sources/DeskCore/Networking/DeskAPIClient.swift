@@ -1366,7 +1366,9 @@ public final class DeskAPIClient: Sendable {
         paneId: String? = nil,
         speakReplies: Bool = true,
         takeover: Bool? = nil,
-        capabilities: [String] = [DeskProtocolConstants.voiceDTXCapability]
+        capabilities: [String] = [DeskProtocolConstants.voiceDTXCapability],
+        resumeSessionId: String? = nil,
+        voiceName: String? = nil
     ) async throws -> VoiceSessionResponse {
         let payload = try encoder.encode(
             VoiceSessionRequest(
@@ -1374,7 +1376,9 @@ public final class DeskAPIClient: Sendable {
                 spaceKey: spaceKey,
                 paneId: paneId,
                 speakReplies: speakReplies,
-                takeover: takeover
+                takeover: takeover,
+                resumeSessionId: resumeSessionId,
+                voiceName: voiceName
             )
         )
         var extraHeaders: [String: String] = [:]

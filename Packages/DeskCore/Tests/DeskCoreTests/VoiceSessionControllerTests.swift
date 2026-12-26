@@ -13,7 +13,8 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
     var playbackVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
     var playbackVolumeHistory: [Double] = []
     var bargeInFlushCount = 0
-    var playedFrames: [(Data, Int)] = []
+    private var playedLog: [(Data, Int)] = []
+    var playedFrames: [(Data, Int)] { lock.withLock { playedLog } }
     var onMic: (@Sendable (Data, Float) -> Void)?
     var onInterruption: (@Sendable (Bool) -> Void)?
     var diagnostics = AudioDuplexDiagnostics(
@@ -69,7 +70,7 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
 
     func enqueuePlayback(pcm16: Data, sampleRate: Int) {
         lock.lock()
-        playedFrames.append((pcm16, sampleRate))
+        playedLog.append((pcm16, sampleRate))
         lock.unlock()
     }
 
@@ -78,7 +79,7 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
     }
 
     func playedFramesCount() -> Int {
-        lock.withLock { playedFrames.count }
+        playedFrames.count
     }
 
     func flushPlaybackForBargeIn() {
@@ -144,8 +145,11 @@ final class MockAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
 
 final class MockWebSocketTask: DeskWebSocketTaskProtocol, @unchecked Sendable {
     private let lock = NSLock()
-    var sentTexts: [String] = []
-    var sentDatas: [Data] = []
+    private var textLog: [String] = []
+    private var dataLog: [Data] = []
+    /// Read under the lock: sends arrive from other threads while a test looks.
+    var sentTexts: [String] { lock.withLock { textLog } }
+    var sentDatas: [Data] { lock.withLock { dataLog } }
     var sendDataError: Error?
     var sendDataDelayNs: UInt64 = 0
     var maxConcurrentSends: Int = 0
@@ -164,11 +168,11 @@ final class MockWebSocketTask: DeskWebSocketTaskProtocol, @unchecked Sendable {
     }
 
     func sentDataSnapshot() -> [Data] {
-        lock.withLock { sentDatas }
+        sentDatas
     }
 
     func sentTextsSnapshot() -> [String] {
-        lock.withLock { sentTexts }
+        sentTexts
     }
 
     func maxConcurrentSendsSnapshot() -> Int {
@@ -179,7 +183,7 @@ final class MockWebSocketTask: DeskWebSocketTaskProtocol, @unchecked Sendable {
 
     func sendText(_ text: String) async throws {
         lock.withLock {
-            sentTexts.append(text)
+            textLog.append(text)
         }
     }
 
@@ -201,7 +205,7 @@ final class MockWebSocketTask: DeskWebSocketTaskProtocol, @unchecked Sendable {
             throw err
         }
         lock.withLock {
-            sentDatas.append(data)
+            dataLog.append(data)
         }
     }
 
@@ -1537,7 +1541,7 @@ struct VoiceSessionControllerTests {
 
         controller.hangUp()
 
-        // 4) Cloud engine (gemini_live) does NOT send set_echo_guard on ready or toggle
+        // 4) Gemini Live has an echo guard too (JND-168): told on ready and on every toggle.
         let cloudWS = MockWebSocketTask()
         let cloudCtrl = VoiceSessionController(
             api: DeskAPIClient(auth: auth, transport: transport),
@@ -1554,7 +1558,7 @@ struct VoiceSessionControllerTests {
         }
         cloudCtrl.setEchoGuardEnabled(false)
         try await Task.sleep(for: .milliseconds(30))
-        #expect(!cloudWS.sentTextsSnapshot().contains(where: { $0.contains("set_echo_guard") }))
+        #expect(cloudWS.sentTextsSnapshot().filter { $0.contains("set_echo_guard") }.count == 2)
         cloudCtrl.hangUp()
     }
 

@@ -354,7 +354,7 @@ struct MacActiveVoiceBar: View {
 
     private var statusCaption: String {
         switch voice.status {
-        case .connecting: return "Connecting..."
+        case .connecting: return voice.isReconnecting ? "Reconnecting..." : "Connecting..."
         case .ready, .listening: return "Listening"
         case .thinking: return "Thinking..."
         case .speaking: return "Speaking"
