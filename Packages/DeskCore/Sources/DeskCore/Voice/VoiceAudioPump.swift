@@ -211,7 +211,9 @@ final class VoiceAudioPump: @unchecked Sendable {
             outbound.append(.audio(packed, echoGuarded: echoGuarded))
         }
 
+        /// The send loop, if it sleeps and there is something it may send.
         mutating func takeSendWaiter() -> CheckedContinuation<Void, Never>? {
+            guard closed || !isUplinkHeld else { return nil }
             let waiter = sendWaiter
             sendWaiter = nil
             return waiter

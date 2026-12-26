@@ -50,7 +50,8 @@ extension VoiceSessionController {
         case .ready:
             return true
         case .error(let code, let message):
-            if ["local_space_blocked", "stale_agy_binary"].contains(code) { return true }
+            let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if ["local_space_blocked", "stale_agy_binary"].contains(normalizedCode) { return true }
             reconnectFailure = friendlyMessage(message, errorCode: code)
             return false
         default:
