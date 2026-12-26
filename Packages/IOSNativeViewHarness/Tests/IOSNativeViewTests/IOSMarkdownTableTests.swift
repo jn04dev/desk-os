@@ -20,17 +20,13 @@ final class IOSMarkdownTableTests: XCTestCase {
     private static let small = "Totals:\n\n| Item | Count |\n|---|---:|\n| Spaces | 12 |\n| Tickets with a long description that must wrap on a phone | 7 |\n\nDone."
 
     func testTableMessagesFitAtPhoneAndTabletWidths() throws {
-        for width in [CGFloat(430), 390, 430, 744, 1024] {
-            let start = Date()
+        for width in [CGFloat(390), 430, 744, 1024] {
             let hosted = host([Self.message, Self.small, "Plain reply."], width: width)
             defer { hosted.close() }
-            let mounted = Date().timeIntervalSince(start)
-            print("[native-view harness] table messages at \(width) pt: \(hosted.settleReport)")
-            XCTAssertLessThan(mounted, 3, "[\(width)] the layout must settle, not go round in circles")
+            XCTAssertTrue(hosted.settled, "[\(width)] the layout must settle, not go round in circles")
             let views = hosted.textViews
             XCTAssertEqual(views.count, 18 + 8 + 1, "[\(width)] text views")
             checkTexts("\(width)", views)
-            print("[native-view harness] table messages at \(width) pt checked after \(Date().timeIntervalSince(start))s")
 
             let scrollers = Set(views.compactMap(Self.scroller(around:)))
             for scroller in scrollers where scroller.contentSize.width > scroller.bounds.width + 0.5 {
@@ -96,15 +92,32 @@ final class IOSMarkdownTableTests: XCTestCase {
         }
     }
 
-    func testLongTableMountsQuickly() {
-        let rows = (1...150).map { "| row \($0) | JND-\($0) | ok | Some text for row \($0) that says a little |" }
+    /// A Markdown document can hold a table far longer than any message's. Mounting every cell would stall
+    /// the app and exhaust its memory, so only the rows near the visible part may exist.
+    func testLongTableMountsOnlyTheRowsNearTheVisiblePart() throws {
+        let rows = (1...900).map { "| row \($0). | JND-\($0) | ok | Some text for row \($0) that says a little |" }
         let start = Date()
-        let hosted = host(["| a | b | c | d |\n|---|---|---|---|\n" + rows.joined(separator: "\n")], width: 744)
+        let hosted = host(["| a | b | c | d |\n|---|---|---|---|\n" + rows.joined(separator: "\n")], width: 390)
         defer { hosted.close() }
         let seconds = Date().timeIntervalSince(start)
-        print("[native-view harness] 604 cells mounted in \(seconds)s")
-        XCTAssertEqual(hosted.textViews.count, 604)
+        print("[native-view harness] 3,604-cell table: \(hosted.textViews.count) cells mounted in \(seconds)s, \(hosted.settlePasses) passes")
         XCTAssertLessThan(seconds, 10)
+
+        var scroll = try XCTUnwrap(Self.scroller(around: try text("row 1.", in: hosted)))
+        while let outer = Self.scroller(around: scroll) { scroll = outer }
+        let height = scroll.contentSize.height
+        for (offset, row) in [(CGFloat(0), "row 1."), (height / 2, nil), (height - scroll.bounds.height, "row 900."), (0, "row 1.")] {
+            scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+            hosted.settle()
+            let views = hosted.textViews
+            XCTAssertLessThan(views.count, 500, "[\(offset)] too many cells mounted")
+            let frames = views.map { $0.convert($0.bounds, to: nil) }
+            XCTAssertLessThan(frames.map(\.minY).min() ?? .infinity, 120, "[\(offset)] rows missing at the top")
+            XCTAssertGreaterThan(frames.map(\.maxY).max() ?? 0, 1300, "[\(offset)] rows missing at the bottom")
+            if let row { XCTAssertNoThrow(try text(row, in: hosted)) }
+            XCTAssertEqual(scroll.contentSize.height, height, accuracy: 0.5, "scrolling never changes the height")
+            checkTexts("offset \(offset)", views)
+        }
     }
 
     // MARK: - Helpers
@@ -138,7 +151,7 @@ final class IOSMarkdownTableTests: XCTestCase {
     }
 
     /// The nearest scroll view around a text view (which is one itself): its table's, or the Feed's.
-    private static func scroller(around view: UITextView) -> UIScrollView? {
+    private static func scroller(around view: UIView) -> UIScrollView? {
         var next = view.superview
         while let current = next {
             if let scroll = current as? UIScrollView { return scroll }
@@ -152,10 +165,7 @@ final class IOSMarkdownTableTests: XCTestCase {
         let frames = views.map { $0.convert($0.bounds, to: nil) }
         for (index, view) in views.enumerated() {
             let name = view.text.prefix(20)
-            let measuring = Date()
             let needed = view.sizeThatFits(CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude))
-            let measured = Date().timeIntervalSince(measuring)
-            if measured > 0.1 { print("[native-view harness] [\(step)] measuring \(name) took \(measured)s") }
             XCTAssertLessThanOrEqual(needed.height, view.bounds.height + 0.5, "[\(step)] \(name) is clipped", line: line)
             XCTAssertLessThanOrEqual(needed.width, view.bounds.width + 0.5, "[\(step)] \(name) is cut off", line: line)
             for other in frames[(index + 1)...] {

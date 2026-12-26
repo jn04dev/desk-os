@@ -9,9 +9,10 @@ import XCTest
 final class HostedController<Root: View> {
     let window: UIWindow
     let controller: UIHostingController<Root>
-    /// What the last `settle()` did: whether two passes in a row gave the same frames, and what it cost.
+    /// Whether the last `settle()` saw the same frames twice in a row before its time ran out, and after how
+    /// many layout passes.
     private(set) var settled = false
-    private(set) var settleReport = ""
+    private(set) var settlePasses = 0
 
     init(_ root: Root, size: CGSize = CGSize(width: 390, height: 844)) {
         controller = UIHostingController(rootView: root)
@@ -37,20 +38,13 @@ final class HostedController<Root: View> {
     /// Spins the main run loop until SwiftUI has laid the text views out (two equal frame snapshots).
     func settle(minimum: TimeInterval = 0.3, timeout: TimeInterval = 5) {
         let start = Date()
-        let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         var previous: [CGFloat] = []
-        var passes = 0
-        var changes: [String] = []
         settled = false
-        defer {
-            let used = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e9
-            settleReport = "settled=\(settled) passes=\(passes) wall=\(Date().timeIntervalSince(start))s cpu=\(used)s \(changes.suffix(6).joined(separator: "; "))"
-        }
+        settlePasses = 0
         while Date().timeIntervalSince(start) < timeout {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            let passStart = Date()
             window.layoutIfNeeded()
-            passes += 1
+            settlePasses += 1
             let snapshot = textViews.flatMap { view -> [CGFloat] in
                 let frame = view.convert(view.bounds, to: nil)
                 return [frame.minX, frame.minY, frame.width, frame.height, CGFloat(view.attributedText.length)]
@@ -58,10 +52,6 @@ final class HostedController<Root: View> {
             if Date().timeIntervalSince(start) >= minimum, !snapshot.isEmpty, snapshot == previous {
                 settled = true
                 return
-            }
-            if snapshot != previous {
-                let first = zip(snapshot, previous).enumerated().first { $0.element.0 != $0.element.1 }
-                changes.append("pass \(passes) took \(Date().timeIntervalSince(passStart))s, \(previous.count)->\(snapshot.count) values, first change \(first.map { "\($0.offset): \($0.element.1)->\($0.element.0)" } ?? "none")")
             }
             previous = snapshot
         }

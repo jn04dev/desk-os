@@ -106,17 +106,36 @@ final class MarkdownTableTests: XCTestCase {
         XCTAssertTrue(hosted.host.hitTest(code) === hidden, "a revealed row takes clicks")
     }
 
-    /// A Markdown document in the preview pane can hold a table far longer than any message's.
-    func testLongTableMountsQuickly() {
-        let rows = (1...150).map { "| row \($0) | JND-\($0) | ok | Some text for row \($0) that says a little |" }
+    /// A Markdown document in the preview pane can hold a table far longer than any message's. Only the rows
+    /// near the visible part may exist, and scrolling must bring in the others in the same places.
+    func testLongTableMountsOnlyTheRowsNearTheVisiblePart() throws {
+        let rows = (1...900).map { "| row \($0). | JND-\($0) | ok | Some text for row \($0) that says a little |" }
         let source = "| a | b | c | d |\n|---|---|---|---|\n" + rows.joined(separator: "\n")
         let start = Date()
-        let hosted = Self.host(source, width: 900, height: 6000)
+        let hosted = HostedWindow(
+            ScrollView { MacFinishedMarkdownView(text: source, isLocal: false).padding(20) },
+            size: NSSize(width: 900, height: 800)
+        )
         defer { hosted.close() }
         let seconds = Date().timeIntervalSince(start)
-        print("[native-view harness] 604 cells mounted in \(seconds)s")
-        XCTAssertEqual(hosted.textViews.count, 604)
+        print("[native-view harness] 3,604-cell table: \(hosted.textViews.count) cells mounted in \(seconds)s")
         XCTAssertLessThan(seconds, 5)
+        let scroll = try XCTUnwrap(hosted.textViews.first?.enclosingScrollView)
+        let height = try XCTUnwrap(scroll.documentView).frame.height
+
+        for (offset, row) in [(CGFloat(0), "row 1."), (height / 2, nil), (height - 800, "row 900."), (0, "row 1.")] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            MacHarness.settle(hosted.host)
+            let views = hosted.textViews
+            XCTAssertLessThan(views.count, 300, "[\(offset)] too many cells mounted")
+            let shown = views.filter { !$0.visibleRect.isEmpty }.map { MacHarness.windowFrame(of: $0) }
+            XCTAssertLessThan(shown.map(\.minY).min() ?? .infinity, 70, "[\(offset)] rows missing at one edge")
+            XCTAssertGreaterThan(shown.map(\.maxY).max() ?? 0, 730, "[\(offset)] rows missing at the other edge")
+            if let row { XCTAssertFalse(try cell(row, in: hosted).visibleRect.isEmpty, "\(row) must show") }
+            XCTAssertEqual(scroll.documentView?.frame.height ?? 0, height, accuracy: 0.5, "scrolling never changes the height")
+            checkCells("offset \(offset)", views)
+        }
     }
 
     // MARK: - Interaction

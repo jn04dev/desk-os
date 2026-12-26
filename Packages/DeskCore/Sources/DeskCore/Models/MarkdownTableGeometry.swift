@@ -52,6 +52,9 @@ public struct MarkdownTableGeometry: Equatable, Sendable {
     public static let scrollingColumnMaximum: Double = 260
     /// A word longer than this (a path, a URL) may break.
     public static let longestWordMaximum: Double = 220
+    /// A table with more cells than this mounts only the rows near the visible part. Every cell is a native
+    /// text view of roughly a fifth of a megabyte, so a table of thousands would exhaust an iPhone.
+    public static let allRowsCellLimit = 200
 
     /// Text width of each column.
     public let columnWidths: [Double]
@@ -107,6 +110,20 @@ public struct MarkdownTableGeometry: Equatable, Sendable {
             defer { y += height + 2 * insets.vertical }
             return y
         }
+    }
+
+    /// The rows to mount while `visible` (top and bottom, in the table's own coordinates) is on screen: all
+    /// of a small table, else those within half a screen of it. The others keep their space. Nil means the
+    /// table does not scroll, so everything may be visible.
+    public func mountedRows(visible: (top: Double, bottom: Double)?) -> Range<Int> {
+        let all = rowHeights.indices
+        guard rowHeights.count * columnWidths.count > Self.allRowsCellLimit, let visible else { return all }
+        let margin = max(0, visible.bottom - visible.top) / 2
+        let origins = rowOrigins
+        // First row that ends below the top edge, up to the first that starts below the bottom one.
+        let end = origins.firstIndex { $0 > visible.bottom + margin } ?? all.upperBound
+        let start = all.first { origins[$0] + rowHeights[$0] + 2 * insets.vertical >= visible.top - margin } ?? all.upperBound
+        return min(start, end)..<end
     }
 
     /// Text widths that fit `available` points, or the widths to scroll when nothing readable fits.

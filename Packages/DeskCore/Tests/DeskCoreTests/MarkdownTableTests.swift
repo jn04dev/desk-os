@@ -334,6 +334,27 @@ struct MarkdownTableGeometryTests {
         }
     }
 
+    @Test("A small table mounts every row; a large one mounts those near the visible part")
+    func mountedRows() {
+        func table(rows: Int) -> MarkdownTableGeometry {
+            // Every row is 20 pt tall: 8 of text and 12 of insets.
+            MarkdownTableGeometry(columns: columns, rowCount: rows, insets: insets, available: 900) { _, _, _ in 8 }
+        }
+        #expect(table(rows: 50).mountedRows(visible: (top: 5_000, bottom: 5_100)) == 0..<50)
+        let large = table(rows: 1_000)
+        #expect(large.mountedRows(visible: nil) == 0..<1_000)
+        #expect(large.mountedRows(visible: (top: -50, bottom: 350)) == 0..<28)
+        #expect(large.mountedRows(visible: (top: 10_000, bottom: 10_400)) == 489..<531)
+        #expect(large.mountedRows(visible: (top: 19_900, bottom: 20_300)) == 984..<1_000)
+        #expect(large.mountedRows(visible: (top: 30_000, bottom: 30_400)).isEmpty)
+        #expect(large.mountedRows(visible: (top: -9_000, bottom: -8_600)).isEmpty)
+        // Whatever is visible is mounted.
+        for top in stride(from: 0.0, through: 19_600, by: 7) {
+            let rows = large.mountedRows(visible: (top: top, bottom: top + 400))
+            #expect(rows.contains(Int(top / 20)) && rows.contains(min(999, Int((top + 400) / 20))))
+        }
+    }
+
     @Test("Wide columns share the room; a long path may break instead of forcing a scroll")
     func sharing() {
         let two = [MarkdownTableColumnMetrics(ideal: 900, longestWord: 50), MarkdownTableColumnMetrics(ideal: 700, longestWord: 700)]

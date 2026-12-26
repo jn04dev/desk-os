@@ -26,19 +26,23 @@ struct MacMarkdownTableView: View {
         MacMarkdownTableSizer(content: content)
             .overlay(alignment: .topLeading) {
                 GeometryReader { proxy in
-                    surface(content, content.geometry(available: Double(proxy.size.width)))
+                    let geometry = content.geometry(available: Double(proxy.size.width))
+                    let visible = proxy.bounds(of: .scrollView(axis: .vertical))
+                    surface(content, geometry, rows: geometry.mountedRows(
+                        visible: visible.map { (top: Double($0.minY), bottom: Double($0.maxY)) }
+                    ))
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Table, \(table.columnCount) columns, \(table.rows.count) rows")
     }
 
-    private func surface(_ content: MacMarkdownTableContent, _ geometry: MarkdownTableGeometry) -> some View {
+    private func surface(_ content: MacMarkdownTableContent, _ geometry: MarkdownTableGeometry, rows: Range<Int>) -> some View {
         Group {
             if geometry.scrolls {
-                ScrollView(.horizontal, showsIndicators: false) { grid(content, geometry) }
+                ScrollView(.horizontal, showsIndicators: false) { grid(content, geometry, rows: rows) }
             } else {
-                grid(content, geometry)
+                grid(content, geometry, rows: rows)
             }
         }
         .frame(width: geometry.visibleWidth, height: geometry.height, alignment: .topLeading)
@@ -47,14 +51,14 @@ struct MacMarkdownTableView: View {
         .overlay(Self.shape.strokeBorder(palette.hairlineStrong, lineWidth: 1))
     }
 
-    private func grid(_ content: MacMarkdownTableContent, _ geometry: MarkdownTableGeometry) -> some View {
+    private func grid(_ content: MacMarkdownTableContent, _ geometry: MarkdownTableGeometry, rows: Range<Int>) -> some View {
         let rowOrigins = geometry.rowOrigins
         let columnOrigins = geometry.columnOrigins
         return ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(palette.surfaceMuted.opacity(0.7))
                 .frame(width: geometry.contentWidth, height: geometry.rowHeights[0] + 2 * geometry.insets.vertical)
-            ForEach(content.rows.indices, id: \.self) { row in
+            ForEach(rows, id: \.self) { row in
                 ZStack(alignment: .topLeading) {
                     if row > 0 {
                         Rectangle()
