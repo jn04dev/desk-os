@@ -186,8 +186,9 @@ struct VoiceTurnPlayoutTests {
         rig.pump.setUplinkHeld(false)
         for index in held..<(held + 4) { rig.pump.ingestMicFrame(pcm16: frame(index), rms: 0.2) }
         #expect(await pollUntil { rig.ws.sentDataSnapshot().count == held + 4 })
-        let sent = try rig.ws.sentDataSnapshot().map { try AudioFrameCodec.unpack($0).pcm16.first }
-        #expect(sent == (0..<(held + 4)).map { UInt8($0 + 1) })
+        let sent: [Int] = try rig.ws.sentDataSnapshot().map { Int(try AudioFrameCodec.unpack($0).pcm16.first ?? 0) }
+        let expected: [Int] = Array(1...(held + 4))
+        #expect(sent == expected)
     }
 
     @Test("Held microphone audio is bounded, oldest dropped first, and closing the pump discards it")

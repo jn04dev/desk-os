@@ -87,7 +87,8 @@ struct VoiceHandoffRulesTests {
             #expect(now <= 200 + Self.timing.budget + 0.2)
             if tokens.count > 50 { break }
         }
-        #expect(tokens == Array(1...tokens.count))
+        let expectedTokens: [Int] = Array(1...tokens.count)
+        #expect(tokens == expectedTokens)
         #expect(waits.prefix(5) == [0.5, 1, 2, 4, 4])
         #expect(handoff.phase == .off)
     }
