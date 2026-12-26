@@ -96,12 +96,25 @@ final class IOSMarkdownTableTests: XCTestCase {
     /// the app and exhaust its memory, so only the rows near the visible part may exist.
     func testLongTableMountsOnlyTheRowsNearTheVisiblePart() throws {
         let rows = (1...900).map { "| row \($0). | JND-\($0) | ok | Some text for row \($0) that says a little |" }
-        let start = Date()
-        let hosted = host(["| a | b | c | d |\n|---|---|---|---|\n" + rows.joined(separator: "\n")], width: 390)
+        let source = "| a | b | c | d |\n|---|---|---|---|\n" + rows.joined(separator: "\n")
+        guard case .table(let table)? = MarkdownBlockParser.parse(source).first else { return XCTFail("no table") }
+
+        // Styling and measuring every cell, mounted or not.
+        var clock = Date()
+        var used = threadCPUSeconds()
+        _ = IOSMarkdownTableContent(table: table, palette: .studioDark, isBoldText: false, reusing: nil).geometry(available: 358)
+        print("[native-view harness] 3,604 cells measured: cpu \(threadCPUSeconds() - used)s, wall \(Date().timeIntervalSince(clock))s")
+
+        clock = Date()
+        used = threadCPUSeconds()
+        let hosted = host([source], width: 390)
         defer { hosted.close() }
-        let seconds = Date().timeIntervalSince(start)
-        print("[native-view harness] 3,604-cell table: \(hosted.textViews.count) cells mounted in \(seconds)s, \(hosted.settlePasses) passes")
-        XCTAssertLessThan(seconds, 10)
+        let mounting = threadCPUSeconds() - used
+        var load = [0.0, 0, 0]
+        getloadavg(&load, 3)
+        print("[native-view harness] 3,604-cell table: \(hosted.textViews.count) cells mounted, cpu \(mounting)s, wall \(Date().timeIntervalSince(clock))s, \(hosted.settlePasses) passes, load \(load[0]) on \(ProcessInfo.processInfo.activeProcessorCount) cores")
+        XCTAssertTrue(hosted.settled, "the layout must settle")
+        XCTAssertLessThan(mounting, 5, "processor seconds to show the table")
 
         var scroll = try XCTUnwrap(Self.scroller(around: try text("row 1.", in: hosted)))
         while let outer = Self.scroller(around: scroll) { scroll = outer }
