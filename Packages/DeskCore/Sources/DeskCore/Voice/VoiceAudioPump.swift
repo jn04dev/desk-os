@@ -117,6 +117,9 @@ final class VoiceAudioPump: @unchecked Sendable {
         // Uplink
         var outbound: [Outbound] = []
         var isUplinkHeld = false
+        /// Audio frames the queue may hold. Raised while the uplink is held, and until what it kept has gone
+        /// out: otherwise the first frame after the release would push most of it out of the queue.
+        var audioQueueLimit = VoiceAudioPump.maxPendingAudioFrames
         var sendWaiter: CheckedContinuation<Void, Never>?
         var micFramesCaptured = 0
         var micFramesSent = 0
@@ -166,11 +169,7 @@ final class VoiceAudioPump: @unchecked Sendable {
             if link.status == .speaking {
                 return true
             }
-            // Gemini Live sends a reply faster than it plays. The server may say `listening` while this
-            // device is still speaking: an older server always does, a newer one when the network is slow.
-            if link.engineKind == .geminiLive, hasUnackedPlaybackTurn,
-               let endsAt = playoutEndsUptime, nowUptime < endsAt + VoiceAudioPump.playoutEstimateGrace
-            {
+            if isReplyStillPlaying(nowUptime: nowUptime) {
                 return true
             }
             if let anchor = echoGuardTailAnchor,
@@ -179,6 +178,13 @@ final class VoiceAudioPump: @unchecked Sendable {
                 return true
             }
             return false
+        }
+
+        /// Gemini Live sends a reply faster than it plays. The server may say `listening` while this device
+        /// is still speaking: an older server always does, a newer one when the network is slow.
+        func isReplyStillPlaying(nowUptime: TimeInterval) -> Bool {
+            guard link.engineKind == .geminiLive, hasUnackedPlaybackTurn, let endsAt = playoutEndsUptime else { return false }
+            return nowUptime < endsAt + VoiceAudioPump.playoutEstimateGrace
         }
 
         /// Start of Echo Guard's playback tail: the later of the last frame's receipt and its known
@@ -193,8 +199,10 @@ final class VoiceAudioPump: @unchecked Sendable {
             for item in outbound where item.isAudio {
                 audioCount += 1
             }
-            let limit = isUplinkHeld ? VoiceAudioPump.maxHeldAudioFrames : VoiceAudioPump.maxPendingAudioFrames
-            while audioCount >= limit,
+            if !isUplinkHeld, audioCount < VoiceAudioPump.maxPendingAudioFrames {
+                audioQueueLimit = VoiceAudioPump.maxPendingAudioFrames
+            }
+            while audioCount >= audioQueueLimit,
                   let oldest = outbound.firstIndex(where: \.isAudio)
             {
                 outbound.remove(at: oldest)
@@ -419,6 +427,7 @@ final class VoiceAudioPump: @unchecked Sendable {
     func setUplinkHeld(_ held: Bool) {
         let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
             state.isUplinkHeld = held
+            if held { state.audioQueueLimit = Self.maxHeldAudioFrames }
             return held ? nil : state.takeSendWaiter()
         }
         waiter?.resume()
@@ -492,7 +501,7 @@ final class VoiceAudioPump: @unchecked Sendable {
             let trigger: BargeInTrigger = state.link.echoGuardEnabled ? .echoGuarded : .unguarded
             if state.link.engineKind == .nativeCli {
                 state.consecutiveBargeInFrames = 0
-            } else if status == .speaking && rms > trigger.rmsThreshold {
+            } else if status == .speaking || state.isReplyStillPlaying(nowUptime: nowUptime), rms > trigger.rmsThreshold {
                 state.consecutiveBargeInFrames += 1
                 let canSend = state.lastBargeInSentUptime.map { (nowUptime - $0) > 0.6 } ?? true
                 if state.consecutiveBargeInFrames >= trigger.consecutiveFrames, canSend {
@@ -888,6 +897,7 @@ final class VoiceAudioPump: @unchecked Sendable {
     /// Must be called inside `lock`. Marks the turn acknowledged and returns the message to send.
     private func takePlayoutDrainedLocked() -> String? {
         state.hasUnackedPlaybackTurn = false
+        state.playoutEndsUptime = nil
         state.drainedDebouncePending = false
         state.drainedDebounceToken &+= 1
         let ack = VoiceCommand.playoutDrained(sessionId: state.link.sessionId, turn: state.turn)

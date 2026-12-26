@@ -144,7 +144,7 @@ struct VoiceNetworkHandoffTests {
         let busy = try await Call.start()
         busy.server.answers[1] = .json(#"{"ok":false,"busy":true,"error":"busy","errorCode":"mac_voice_active"}"#)
         busy.dropConnection()
-        #expect(await pollUntil { busy.server.requestCount == 2 })
+        #expect(await pollUntil { busy.clock.nextWait == 0.5 })
         await busy.clock.advanceToNextTimer()
         #expect(await pollUntil { busy.network.socketCount == 2 })
         busy.network.socket(1).push(Call.ready("s3"))
@@ -159,7 +159,10 @@ struct VoiceNetworkHandoffTests {
         let lostAt = call.clock.now()
         call.dropConnection()
         for _ in 0..<40 where call.voice.isOpen {
-            _ = await pollUntil { call.clock.hasTimer || !call.voice.isOpen }
+            // Let each attempt fail by itself: its own timer is the longest there is.
+            _ = await pollUntil {
+                !call.voice.isOpen || call.clock.nextWait.map { $0 < VoiceHandoff.Timing().attemptTimeout } == true
+            }
             if call.voice.isOpen { await call.clock.advanceToNextTimer() }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -397,7 +400,12 @@ private final class FakeNetwork: DeskWebSocketFactory, @unchecked Sendable {
 
     var socketCount: Int { lock.withLock { sockets.count } }
     var newest: MockWebSocketTask { lock.withLock { sockets.last! } }
-    func socket(_ index: Int) -> MockWebSocketTask { lock.withLock { sockets[index] } }
+    func socket(_ index: Int) -> MockWebSocketTask {
+        lock.withLock {
+            precondition(index < sockets.count, "socket \(index) of \(sockets.count)")
+            return sockets[index]
+        }
+    }
 
     func makeTask(with request: URLRequest) -> DeskWebSocketTaskProtocol {
         let socket = MockWebSocketTask()
@@ -426,7 +434,10 @@ private final class FakeServer: HTTPTransport, @unchecked Sendable {
     }
     var requestCount: Int { lock.withLock { bodies.count } }
     func request(_ index: Int) -> [String: Any] {
-        let body = lock.withLock { bodies[index] }
+        let body = lock.withLock {
+            precondition(index < bodies.count, "request \(index) of \(bodies.count)")
+            return bodies[index]
+        }
         return (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
     }
     func releaseHeld() {

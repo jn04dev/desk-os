@@ -46,7 +46,8 @@ struct VoiceTurnPlayoutTests {
             let before = ws.sentDataSnapshot().count
             pump.ingestMicFrame(pcm16: Data(repeating: 0x11, count: 640), rms: 0.2)
             #expect(await pollUntil { ws.sentDataSnapshot().count == before + 1 })
-            return try AudioFrameCodec.unpack(ws.sentDataSnapshot()[before]).pcm16.contains { $0 != 0 }
+            let frame = try #require(ws.sentDataSnapshot().dropFirst(before).first)
+            return try AudioFrameCodec.unpack(frame).pcm16.contains { $0 != 0 }
         }
         var acks: [[Int]] {
             ws.sentTextsSnapshot().compactMap {
@@ -148,6 +149,47 @@ struct VoiceTurnPlayoutTests {
         }
     }
 
+    @Test("A reply can be interrupted for as long as it plays, also after the server said listening")
+    func bargeInAfterEarlyListening() throws {
+        let rig = Rig()
+        rig.speaking(1, 1)
+        try rig.receive(seconds: 10)
+        rig.listening()
+        for _ in 0..<VoiceAudioPump.BargeInTrigger.echoGuarded.consecutiveFrames {
+            rig.pump.ingestMicFrame(pcm16: Data(repeating: 0x11, count: 640), rms: 0.9)
+        }
+        #expect(rig.audio.bargeInFlushCountSnapshot() == 1)
+        #expect(!rig.pump.echoGuardActive(nowUptime: rig.clock.now()))
+    }
+
+    @Test("A turn that played out sooner than estimated adds nothing to the next one")
+    func earlyDrainForgetsEstimate() async throws {
+        let rig = Rig()
+        rig.speaking(1, 1)
+        try rig.receive(seconds: 10)
+        rig.speaking(1, 2)
+        rig.pump.handlePlayoutDrained()
+        rig.speaking(2, 3)
+        try rig.receive(seconds: 1)
+        rig.listening()
+        rig.clock.advance(1 + VoiceAudioPump.playoutEstimateGrace)
+        #expect(try await rig.isHeard())
+    }
+
+    @Test("Speaking on after the hold ends pushes none of the kept audio out of the queue")
+    func releasedUplinkKeepsEverything() async throws {
+        let rig = Rig()
+        rig.pump.setUplinkHeld(true)
+        let held = VoiceAudioPump.maxHeldAudioFrames - 5
+        func frame(_ index: Int) -> Data { Data(repeating: UInt8(index + 1), count: 640) }
+        for index in 0..<held { rig.pump.ingestMicFrame(pcm16: frame(index), rms: 0.2) }
+        rig.pump.setUplinkHeld(false)
+        for index in held..<(held + 4) { rig.pump.ingestMicFrame(pcm16: frame(index), rms: 0.2) }
+        #expect(await pollUntil { rig.ws.sentDataSnapshot().count == held + 4 })
+        let sent = try rig.ws.sentDataSnapshot().map { try AudioFrameCodec.unpack($0).pcm16.first }
+        #expect(sent == (0..<(held + 4)).map { UInt8($0 + 1) })
+    }
+
     @Test("Held microphone audio is bounded, oldest dropped first, and closing the pump discards it")
     func heldUplink() async throws {
         let rig = Rig()
@@ -160,7 +202,7 @@ struct VoiceTurnPlayoutTests {
         #expect(rig.ws.sentDataSnapshot().isEmpty)
         rig.pump.setUplinkHeld(false)
         #expect(await pollUntil { rig.ws.sentDataSnapshot().count == VoiceAudioPump.maxHeldAudioFrames })
-        #expect(try AudioFrameCodec.unpack(rig.ws.sentDataSnapshot()[0]).pcm16.first == UInt8(extra + 1))
+        #expect(try AudioFrameCodec.unpack(#require(rig.ws.sentDataSnapshot().first)).pcm16.first == UInt8(extra + 1))
 
         let dropped = Rig()
         dropped.pump.setUplinkHeld(true)
