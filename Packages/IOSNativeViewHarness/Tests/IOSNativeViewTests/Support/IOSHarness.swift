@@ -4,11 +4,18 @@ import SwiftUI
 import UIKit
 import XCTest
 
+/// Processor seconds this thread has used. Unlike the clock, a busy CI machine does not inflate it.
+func threadCPUSeconds() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+
 /// One SwiftUI root hosted in its own `UIWindow` on the simulator.
 @MainActor
 final class HostedController<Root: View> {
     let window: UIWindow
     let controller: UIHostingController<Root>
+    /// Whether the last `settle()` saw the same frames twice in a row before its time ran out, and after how
+    /// many layout passes.
+    private(set) var settled = false
+    private(set) var settlePasses = 0
 
     init(_ root: Root, size: CGSize = CGSize(width: 390, height: 844)) {
         controller = UIHostingController(rootView: root)
@@ -32,17 +39,22 @@ final class HostedController<Root: View> {
     }
 
     /// Spins the main run loop until SwiftUI has laid the text views out (two equal frame snapshots).
+    /// CI machines can stall for many seconds, so time only runs out once the layout had ten passes to settle.
     func settle(minimum: TimeInterval = 0.3, timeout: TimeInterval = 5) {
         let start = Date()
         var previous: [CGFloat] = []
-        while Date().timeIntervalSince(start) < timeout {
+        settled = false
+        settlePasses = 0
+        while Date().timeIntervalSince(start) < timeout || settlePasses < 10 {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             window.layoutIfNeeded()
+            settlePasses += 1
             let snapshot = textViews.flatMap { view -> [CGFloat] in
                 let frame = view.convert(view.bounds, to: nil)
                 return [frame.minX, frame.minY, frame.width, frame.height, CGFloat(view.attributedText.length)]
             }
             if Date().timeIntervalSince(start) >= minimum, !snapshot.isEmpty, snapshot == previous {
+                settled = true
                 return
             }
             previous = snapshot

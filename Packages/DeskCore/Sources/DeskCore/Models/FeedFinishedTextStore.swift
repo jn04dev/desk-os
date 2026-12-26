@@ -18,14 +18,15 @@ public struct FeedTextKey: Hashable, Sendable {
     }
 }
 
-/// The styled text of one finished Feed message and the sizes it has been measured at. Any number of
-/// text views can show it at once: `attributed` is immutable and its height depends only on the width.
+/// The styled text of one finished Feed message, or of one table cell, and the sizes it has been
+/// measured at. Any number of text views can show it at once: `attributed` is immutable and its height
+/// depends only on the width.
 @MainActor
 public final class FeedFinishedText {
     public let attributed: NSAttributedString
     private var sizes = FeedTextHeightCache()
 
-    init(_ built: NSAttributedString) {
+    public init(_ built: NSAttributedString) {
         // `copy()` freezes the mutable string the views build.
         attributed = built.copy() as? NSAttributedString ?? built
     }

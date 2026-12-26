@@ -2794,14 +2794,14 @@ enum MacInlineMarkdown {
     }
 
     /// Styled text of each inline piece of `block`, in `MarkdownBlock.revealPieceLengths`
-    /// order (heading or paragraph: one; list: one per item; other blocks: none).
+    /// order (heading or paragraph: one; list: one per item; other blocks: none; a table styles its own cells).
     static func makeStyledPieces(for block: MarkdownBlock, palette: DeskPalette) -> [AttributedString] {
         switch block {
         case .heading(_, let text), .paragraph(let text):
             return [makeAttributedString(for: text, palette: palette)]
         case .list(let items):
             return items.map { makeAttributedString(for: $0.text, palette: palette) }
-        case .codeBlock, .blockquote, .thematicBreak:
+        case .codeBlock, .blockquote, .table, .thematicBreak:
             return []
         }
     }
@@ -2809,7 +2809,7 @@ enum MacInlineMarkdown {
 
 /// Renders block-level and inline Markdown cleanly in SF Pro with SF Mono code cards and 1-click Copy on macOS.
 ///
-/// A row is one native text view (`MacSelectableRichTextView`) unless it is live (`isStreaming`: the reply
+/// A row is native text (`MacFinishedMarkdownView`) unless it is live (`isStreaming`: the reply
 /// an agent is streaming) and its text grows on screen. Then it draws blocks from a
 /// `StreamingMarkdownRenderer`, which parses only the open tail, off the main actor. Each block is its
 /// own `Equatable` view, so blocks that did not change are not rebuilt, and only the open tail's last
@@ -2839,18 +2839,17 @@ struct MacRichMarkdownView: View {
             } else {
                 MacRichMarkdownBlocksView(blocks: frame.blocks, isQuoted: false, reveal: frame.reveal)
                     .equatable()
+                    .environment(\.markdownTableActions, MarkdownTableActions(
+                        isLocal: isLocal,
+                        onReferenceCodeTapped: onReferenceCodeTapped
+                    ))
             }
         } else {
-            MacSelectableRichTextView(
+            MacFinishedMarkdownView(
                 text: text,
                 isLocal: isLocal,
-                fontSize: 13.5,
-                foregroundColor: NSColor(palette.inkPrimary),
-                isDark: palette.isDark,
-                linkColor: NSColor(palette.accent),
                 onReferenceCodeTapped: onReferenceCodeTapped
             )
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -2993,6 +2992,13 @@ private struct MarkdownRevealFrame {
         guard let visibleUnits else { return .max }
         return reveal.visibleUnits(ofPiece: index, blockVisibleUnits: visibleUnits)
     }
+
+    /// Pieces the reveal has reached so far (`nil`: all). A table shows this many rows.
+    var reachedPieces: Int? {
+        visibleUnits.map { units in
+            reveal.pieceLengths.indices.prefix { reveal.visibleUnits(ofPiece: $0, blockVisibleUnits: units) > 0 }.count
+        }
+    }
 }
 
 /// Draws only the first `visibleGlyphs` glyphs of a `Text`, fading the next two in, for the
@@ -3105,6 +3111,9 @@ private struct MacMarkdownBlockContent: View {
                 .fill(palette.hairlineStrong)
                 .frame(height: 1)
                 .padding(.vertical, 4)
+
+        case .table(let table):
+            MacMarkdownTableView(table: table, visibleRows: revealFrame?.reachedPieces)
 
         case .codeBlock(let lang, let code):
             MacCodeBlockCard(

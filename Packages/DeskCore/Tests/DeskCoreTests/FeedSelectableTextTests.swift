@@ -369,7 +369,13 @@ struct FeedSelectableTextSourceGuardTests {
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSelectableRichTextView.swift": Self.macPath,
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacFeedWidthHold.swift": "DeskMacApp/Views/MacFeedWidthHold.swift",
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacEdgeSlide.swift": "DeskMacApp/Views/MacEdgeSlide.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacFinishedMarkdownView.swift": "DeskMacApp/Views/MacFinishedMarkdownView.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacMarkdownTableView.swift": "DeskMacApp/Views/MacMarkdownTableView.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacDeskTheme.swift": "DeskMacApp/Theme/MacDeskTheme.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSSelectableRichTextView.swift": Self.iosPath,
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSFinishedMarkdownView.swift": "DeskApp/Views/IOSFinishedMarkdownView.swift",
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSMarkdownTableView.swift": "DeskApp/Views/IOSMarkdownTableView.swift",
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/DeskTheme.swift": "DeskApp/Theme/DeskTheme.swift",
         ]
         for (link, target) in links {
             let destination = try FileManager.default.destinationOfSymbolicLink(

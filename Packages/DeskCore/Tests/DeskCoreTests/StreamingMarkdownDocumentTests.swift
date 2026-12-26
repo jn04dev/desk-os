@@ -95,6 +95,30 @@ struct StreamingMarkdownDocumentTests {
     > 引用 with **bold**
     """
 
+    static let tables = """
+    Intro line
+    | Space | Status |
+    | :--- | ---: |
+    | **DESK** | `a | b` \\| c |
+    | short |
+    | [x|y](file:///Users/demo/a b.md) | 1 | extra |
+    # Heading ends it
+    - item
+      | in | list |
+      |---|---|
+      | 1 | 2 |
+    - next
+
+    a | b
+    --- | ---
+    row without pipes
+    > | q | r |
+    > |---|---|
+    > | 1 | 2 |
+    | mismatch | header |
+    |---|
+    """
+
     static var documents: [String] {
         [
             fencesListsQuotes,
@@ -104,6 +128,8 @@ struct StreamingMarkdownDocumentTests {
             unclosedAndTricky.replacingOccurrences(of: "\n", with: "\r\n"),
             unicodeAndCodeHeavy,
             unicodeAndCodeHeavy.replacingOccurrences(of: "\n", with: "\r\n") + "\r\n\r\n",
+            tables,
+            tables.replacingOccurrences(of: "\n", with: "\r\n"),
         ]
     }
 
