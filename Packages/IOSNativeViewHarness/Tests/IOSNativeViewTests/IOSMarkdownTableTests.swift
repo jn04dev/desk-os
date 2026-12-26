@@ -21,11 +21,16 @@ final class IOSMarkdownTableTests: XCTestCase {
 
     func testTableMessagesFitAtPhoneAndTabletWidths() throws {
         for width in [CGFloat(390), 430, 744, 1024] {
+            let start = Date()
             let hosted = host([Self.message, Self.small, "Plain reply."], width: width)
             defer { hosted.close() }
+            let mounted = Date().timeIntervalSince(start)
+            print("[native-view harness] table messages at \(width) pt settled in \(mounted)s")
+            XCTAssertLessThan(mounted, 3, "[\(width)] the layout must settle, not go round in circles")
             let views = hosted.textViews
             XCTAssertEqual(views.count, 18 + 8 + 1, "[\(width)] text views")
             checkTexts("\(width)", views)
+            print("[native-view harness] table messages at \(width) pt checked after \(Date().timeIntervalSince(start))s")
 
             let scrollers = Set(views.compactMap(Self.scroller(around:)))
             for scroller in scrollers where scroller.contentSize.width > scroller.bounds.width + 0.5 {
