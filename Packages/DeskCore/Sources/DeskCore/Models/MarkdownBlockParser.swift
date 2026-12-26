@@ -26,6 +26,7 @@ public enum MarkdownBlock: Equatable, Sendable {
     case list([MarkdownListItem])
     case blockquote([MarkdownBlock])
     case codeBlock(language: String, code: String)
+    case table(MarkdownTable)
     case thematicBreak
 }
 
@@ -33,7 +34,8 @@ public enum MarkdownBlock: Equatable, Sendable {
 ///
 /// Supports ATX headings (`#`..`######`), unordered lists (`-`, `*`, `+`, `•` with nested indentation),
 /// ordered lists (`1.`, `2.`), blockquotes (`>`), thematic breaks (`---`, `***`, `___`), fenced code
-/// blocks (```` ``` ```` and `~~~`), and multi-line paragraphs while preserving inline Markdown spans.
+/// blocks (```` ``` ```` and `~~~`), GFM pipe tables (`MarkdownTableParser`), and multi-line paragraphs
+/// while preserving inline Markdown spans.
 public enum MarkdownBlockParser {
     private static let maxBlockquoteDepth = 4
     private static let maxListIndentLevel = 4
@@ -46,7 +48,8 @@ public enum MarkdownBlockParser {
         )
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.markdownParse, signpostState) }
         var tracker: SafeResumeTracker?
-        return parseLines(sourceLines(input[...]).lines, blockquoteDepth: 0, tracker: &tracker)
+        var spans: [TableSpan]?
+        return parseLines(sourceLines(input[...]).lines, blockquoteDepth: 0, tracker: &tracker, tableSpans: &spans)
     }
 
     // MARK: - Source Lines
@@ -132,14 +135,18 @@ public enum MarkdownBlockParser {
     /// blockquote, and blocks it has appended are never changed again. Such a point is safe only if
     /// every line the scanner looked at to get there is complete (terminated), because a later chunk
     /// can still change an unterminated line: a fence closer can gain an info string and stop
-    /// closing, a blank line can gain text, a heading can grow. A blockquote looks one line past its
-    /// end (the first unquoted line), so that line must be complete too. A fence that is not closed
-    /// yet never yields a point.
+    /// closing, a blank line can gain text, a heading can grow. A blockquote or a table looks one line
+    /// past its end (the line that ended it), so that line must be complete too. A fence that is not
+    /// closed yet never yields a point.
+    ///
+    /// A table's header also looks at the line below it, but until that line makes it a table it is
+    /// open paragraph text, which never yields a point.
     static func parseOpenTail(_ tail: Substring) -> OpenTailParse {
         guard !tail.isEmpty else { return OpenTailParse(blocks: [], resumePoint: nil) }
         let source = sourceLines(tail)
         var tracker: SafeResumeTracker? = SafeResumeTracker(completeLineCount: source.completeLineCount)
-        let blocks = parseLines(source.lines, blockquoteDepth: 0, tracker: &tracker)
+        var spans: [TableSpan]?
+        let blocks = parseLines(source.lines, blockquoteDepth: 0, tracker: &tracker, tableSpans: &spans)
         let resume = tracker?.latest.map { point in
             (utf8Offset: source.lineStartOffsets[point.nextLine], blockCount: point.blockCount)
         }
@@ -167,12 +174,43 @@ public enum MarkdownBlockParser {
         }
     }
 
+    // MARK: - Tables in the source
+
+    /// The lines of one top-level table, or of a top-level blockquote with a table inside.
+    struct TableSpan {
+        enum Content {
+            case table(MarkdownTable)
+            /// The quoted source, without its `>` markers.
+            case quote(String)
+        }
+
+        let lines: Range<Int>
+        let content: Content
+    }
+
+    /// Where the tables are in `lines`, for `MarkdownFeedSegment`.
+    static func tableSpans(in lines: [String]) -> [TableSpan] {
+        var tracker: SafeResumeTracker?
+        var spans: [TableSpan]? = []
+        _ = parseLines(lines, blockquoteDepth: 0, tracker: &tracker, tableSpans: &spans)
+        return spans ?? []
+    }
+
+    private static func containsTable(_ block: MarkdownBlock) -> Bool {
+        switch block {
+        case .table: return true
+        case .blockquote(let inner): return inner.contains(where: containsTable)
+        case .heading, .paragraph, .list, .codeBlock, .thematicBreak: return false
+        }
+    }
+
     // MARK: - Core Line Scanner
 
     private static func parseLines(
         _ lines: [String],
         blockquoteDepth: Int,
-        tracker: inout SafeResumeTracker?
+        tracker: inout SafeResumeTracker?,
+        tableSpans: inout [TableSpan]?
     ) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraphLines: [String] = []
@@ -190,6 +228,16 @@ public enum MarkdownBlockParser {
             blocks.append(.list(listItems))
             listItems.removeAll(keepingCapacity: true)
             listIndentStack.removeAll(keepingCapacity: true)
+        }
+
+        /// Whether `line` is anything but prose, which ends the table above it.
+        func startsOtherBlock(_ line: String) -> Bool {
+            isBlankLine(line)
+                || parseCodeFenceOpener(line) != nil
+                || parseATXHeading(line) != nil
+                || isThematicBreak(line)
+                || (blockquoteDepth < maxBlockquoteDepth && parseBlockquoteLine(line) != nil)
+                || parseListItemLine(line) != nil
         }
 
         var index = 0
@@ -254,15 +302,25 @@ public enum MarkdownBlockParser {
                 flushParagraph()
                 flushList()
                 var quotedLines: [String] = [firstQuoted]
+                let quoteStart = index
                 index += 1
                 while index < lines.count, let nextQuoted = parseBlockquoteLine(lines[index]) {
                     quotedLines.append(nextQuoted)
                     index += 1
                 }
                 var innerTracker: SafeResumeTracker?
-                let innerBlocks = parseLines(quotedLines, blockquoteDepth: blockquoteDepth + 1, tracker: &innerTracker)
+                var innerSpans: [TableSpan]?
+                let innerBlocks = parseLines(
+                    quotedLines,
+                    blockquoteDepth: blockquoteDepth + 1,
+                    tracker: &innerTracker,
+                    tableSpans: &innerSpans
+                )
                 if !innerBlocks.isEmpty {
                     blocks.append(.blockquote(innerBlocks))
+                }
+                if tableSpans != nil, innerBlocks.contains(where: containsTable) {
+                    tableSpans?.append(TableSpan(lines: quoteStart..<index, content: .quote(quotedLines.joined(separator: "\n"))))
                 }
                 // The quote ended because line `index` is not quoted, so that line was examined too.
                 if index < lines.count {
@@ -316,7 +374,22 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 7. Indented continuation line inside an active list item.
+            // 7. GFM pipe table, at any indentation: agents indent a table to belong to the list item
+            // above it. It still becomes a block of its own.
+            if let match = MarkdownTableParser.match(in: lines, at: index, startsOtherBlock: startsOtherBlock) {
+                flushParagraph()
+                flushList()
+                blocks.append(.table(match.table))
+                tableSpans?.append(TableSpan(lines: index..<match.endLine, content: .table(match.table)))
+                index = match.endLine
+                // Line `index` ended the table, so it was examined too.
+                if index < lines.count {
+                    tracker?.record(nextLine: index, lastExaminedLine: index, blockCount: blocks.count)
+                }
+                continue
+            }
+
+            // 8. Indented continuation line inside an active list item.
             if !listItems.isEmpty, leadingIndentColumns(of: line) > 0 {
                 let continuation = trimLeadingSpacesAndTabs(line)
                 if !continuation.isEmpty {
@@ -331,7 +404,7 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 8. Ordinary prose line: flush any active list and accumulate into a paragraph.
+            // 9. Ordinary prose line: flush any active list and accumulate into a paragraph.
             flushList()
             paragraphLines.append(line)
             index += 1

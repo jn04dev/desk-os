@@ -29,6 +29,8 @@
 		7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */; };
 		70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */; };
 		783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */; };
+		F42DAA051AB8DF38E5633113 /* IOSFinishedMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */; };
+		B9ED24CD64D2332397DE715E /* IOSMarkdownTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */; };
 		12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */; };
 		F46501A4A2D1117FCC9BBF8A /* MainWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */; };
 		B06770CC5C2565568415A5D0 /* MasterFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC79F72DE4F1E58E68AC77A /* MasterFilesView.swift */; };
@@ -69,7 +71,9 @@
 		BCF0B183DAB7D112CCD02E6E /* MacFeedWave1Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F0A2A5DEC5A34C542B73BDB /* MacFeedWave1Views.swift */; };
 		18539843286C6E03927363A1 /* MacFeedWidthHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFDF5684A1DC348FF5726630 /* MacFeedWidthHold.swift */; };
 		6D80C8DD7159DBBEAE7F5E6C /* MacFilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */; };
+		DAB1B46CD7F561E5E925F23D /* MacFinishedMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */; };
 		FA3128012C98D09AE3A4D0D6 /* MacHeaderTokenPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */; };
+		A25F860CB861643A53BBE9DE /* MacMarkdownTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0FE7D8A7682EDB953F19B8 /* MacMarkdownTableView.swift */; };
 		89D899768E9EF4763953A7C5 /* MacMasterFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */; };
 		382D76D439645258DB87045F /* MacMinisHealthPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */; };
 		6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */; };
@@ -117,6 +121,8 @@
 		B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedTabView.swift"; path = "DeskApp/Views/FeedTabView.swift"; sourceTree = "<group>"; };
 		CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedWave1Views.swift"; path = "DeskApp/Views/FeedWave1Views.swift"; sourceTree = "<group>"; };
 		0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilePreviewSheet.swift"; path = "DeskApp/Views/FilePreviewSheet.swift"; sourceTree = "<group>"; };
+		E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSFinishedMarkdownView.swift"; path = "DeskApp/Views/IOSFinishedMarkdownView.swift"; sourceTree = "<group>"; };
+		CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSMarkdownTableView.swift"; path = "DeskApp/Views/IOSMarkdownTableView.swift"; sourceTree = "<group>"; };
 		61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSSelectableRichTextView.swift"; path = "DeskApp/Views/IOSSelectableRichTextView.swift"; sourceTree = "<group>"; };
 		B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainWorkspaceView.swift"; path = "DeskApp/Views/MainWorkspaceView.swift"; sourceTree = "<group>"; };
 		4FC79F72DE4F1E58E68AC77A /* MasterFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MasterFilesView.swift"; path = "DeskApp/Views/MasterFilesView.swift"; sourceTree = "<group>"; };
@@ -157,7 +163,9 @@
 		6F0A2A5DEC5A34C542B73BDB /* MacFeedWave1Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFeedWave1Views.swift"; path = "DeskMacApp/Views/MacFeedWave1Views.swift"; sourceTree = "<group>"; };
 		EFDF5684A1DC348FF5726630 /* MacFeedWidthHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFeedWidthHold.swift"; path = "DeskMacApp/Views/MacFeedWidthHold.swift"; sourceTree = "<group>"; };
 		18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFilePreviewSheet.swift"; path = "DeskMacApp/Views/MacFilePreviewSheet.swift"; sourceTree = "<group>"; };
+		FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFinishedMarkdownView.swift"; path = "DeskMacApp/Views/MacFinishedMarkdownView.swift"; sourceTree = "<group>"; };
 		879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacHeaderTokenPopover.swift"; path = "DeskMacApp/Views/MacHeaderTokenPopover.swift"; sourceTree = "<group>"; };
+		AF0FE7D8A7682EDB953F19B8 /* MacMarkdownTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMarkdownTableView.swift"; path = "DeskMacApp/Views/MacMarkdownTableView.swift"; sourceTree = "<group>"; };
 		1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMasterFilesView.swift"; path = "DeskMacApp/Views/MacMasterFilesView.swift"; sourceTree = "<group>"; };
 		7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMinisHealthPopover.swift"; path = "DeskMacApp/Views/MacMinisHealthPopover.swift"; sourceTree = "<group>"; };
 		65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMotionDecorationView.swift"; path = "DeskMacApp/Views/MacMotionDecorationView.swift"; sourceTree = "<group>"; };
@@ -298,6 +306,8 @@
 				B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */,
 				CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */,
 				0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */,
+				E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */,
+				CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */,
 				61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */,
 				B07EE9255DD35DBE3F8B74AF /* MainWorkspaceView.swift */,
 				4FC79F72DE4F1E58E68AC77A /* MasterFilesView.swift */,
@@ -380,7 +390,9 @@
 				6F0A2A5DEC5A34C542B73BDB /* MacFeedWave1Views.swift */,
 				EFDF5684A1DC348FF5726630 /* MacFeedWidthHold.swift */,
 				18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */,
+				FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */,
 				879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */,
+				AF0FE7D8A7682EDB953F19B8 /* MacMarkdownTableView.swift */,
 				1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */,
 				7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */,
 				65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */,
@@ -521,6 +533,8 @@
 				7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */,
 				70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */,
 				783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */,
+				F42DAA051AB8DF38E5633113 /* IOSFinishedMarkdownView.swift in Sources */,
+				B9ED24CD64D2332397DE715E /* IOSMarkdownTableView.swift in Sources */,
 				12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */,
 				F46501A4A2D1117FCC9BBF8A /* MainWorkspaceView.swift in Sources */,
 				B06770CC5C2565568415A5D0 /* MasterFilesView.swift in Sources */,
@@ -568,7 +582,9 @@
 				BCF0B183DAB7D112CCD02E6E /* MacFeedWave1Views.swift in Sources */,
 				18539843286C6E03927363A1 /* MacFeedWidthHold.swift in Sources */,
 				6D80C8DD7159DBBEAE7F5E6C /* MacFilePreviewSheet.swift in Sources */,
+				DAB1B46CD7F561E5E925F23D /* MacFinishedMarkdownView.swift in Sources */,
 				FA3128012C98D09AE3A4D0D6 /* MacHeaderTokenPopover.swift in Sources */,
+				A25F860CB861643A53BBE9DE /* MacMarkdownTableView.swift in Sources */,
 				89D899768E9EF4763953A7C5 /* MacMasterFilesView.swift in Sources */,
 				382D76D439645258DB87045F /* MacMinisHealthPopover.swift in Sources */,
 				6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */,

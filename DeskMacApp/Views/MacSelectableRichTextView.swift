@@ -17,6 +17,10 @@ import SwiftUI
 /// The styled text and its measured sizes come from `FeedFinishedTextStore`, which outlives the view,
 /// so a row mounted again after a Space switch neither parses nor measures. A private message (`isLocal`) is
 /// not kept there and is built again.
+///
+/// A table cell is this same view showing text its table already styled and measured (`prebuilt`), so
+/// links, selection, auto-copy and reference codes work in a cell exactly as in a message. Cells stay out
+/// of the shared store, whose room is counted in whole messages.
 struct MacSelectableRichTextView: NSViewRepresentable {
     let text: String
     let isLocal: Bool
@@ -27,6 +31,8 @@ struct MacSelectableRichTextView: NSViewRepresentable {
     var linkColor: NSColor = .linkColor
     var onCopied: (() -> Void)? = nil
     var onReferenceCodeTapped: ((String) -> Void)? = nil
+    /// Shown instead of building `text`.
+    var prebuilt: FeedFinishedText? = nil
 
     /// Every input the attributed string depends on; the text is replaced only when one changes.
     private var contentKey: FeedTextKey {
@@ -68,6 +74,15 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             let finished = FeedFinishedTextStore.shared.text(for: key, isPrivate: isLocal, build: build)
             self.finished = finished
             return finished.attributed
+        }
+
+        /// The attributed string of `prebuilt` when it is not the one shown, else nil.
+        func content(prebuilt: FeedFinishedText) -> NSAttributedString? {
+            guard prebuilt !== finished else { return nil }
+            contentKey = nil
+            measurer = nil
+            finished = prebuilt
+            return prebuilt.attributed
         }
 
         func size(atLayoutWidth width: Double?) -> FeedTextSize {
@@ -126,7 +141,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             coordinator?.onReferenceCodeTapped?(code)
         }
         // Text is in place (and measurable) before SwiftUI first asks for a size.
-        if let attributed = context.coordinator.content(for: contentKey, build: makeAttributedString) {
+        if let attributed = newContent(for: context.coordinator) {
             view.textStorage?.setAttributedString(attributed)
         }
         return view
@@ -142,11 +157,16 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             coordinator.appliedLinkColor = linkColor
             nsView.linkTextAttributes = Self.linkAttributes(color: linkColor)
         }
-        if let attributed = coordinator.content(for: contentKey, build: makeAttributedString) {
+        if let attributed = newContent(for: coordinator) {
             nsView.setSelectedRange(NSRange(location: 0, length: 0))
             nsView.textStorage?.setAttributedString(attributed)
             nsView.invalidateIntrinsicContentSize()
         }
+    }
+
+    private func newContent(for coordinator: Coordinator) -> NSAttributedString? {
+        if let prebuilt { return coordinator.content(prebuilt: prebuilt) }
+        return coordinator.content(for: contentKey, build: makeAttributedString)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AutoCopyTextView, context: Context) -> CGSize? {
@@ -175,6 +195,26 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             if index + 1 < blocks.count { output.append(NSAttributedString(string: "\n\n")) }
         }
         if output.length == 0 { output.append(NSAttributedString(string: text)) }
+        applyColors(to: output, excludedRanges: excludedRanges)
+        return output
+    }
+
+    /// `text` styled as one table cell: inline Markdown only (a cell never holds a heading or a list),
+    /// with digits of equal width so numbers line up from row to row.
+    func makeTableCellText(isHeader: Bool) -> NSAttributedString {
+        let output = NSMutableAttributedString()
+        appendInline(
+            text,
+            to: output,
+            font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
+        )
+        applyColors(to: output, excludedRanges: [])
+        return output
+    }
+
+    /// Colours the text and styles its reference codes, leaving links and `excludedRanges` alone.
+    private func applyColors(to output: NSMutableAttributedString, excludedRanges: [NSRange]) {
+        var excludedRanges = excludedRanges
         let range = NSRange(location: 0, length: output.length)
         output.addAttribute(.foregroundColor, value: foregroundColor, range: range)
         output.enumerateAttribute(.link, in: range) { value, linkRange, _ in
@@ -183,7 +223,6 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             }
         }
         applyReferenceCodeStyling(to: output, excludingRanges: excludedRanges)
-        return output
     }
 
     private func applyReferenceCodeStyling(
@@ -254,6 +293,14 @@ struct MacSelectableRichTextView: NSViewRepresentable {
                 attributes: [.font: NSFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)]
             ))
             excludedRanges.append(NSRange(location: start, length: output.length - start))
+        case .table(let table):
+            // Messages with a table are split first (`MarkdownFeedSegment`), so this only keeps the text.
+            let font = NSFont.systemFont(ofSize: fontSize)
+            appendInline(table.header.joined(separator: " | "), to: output, font: font)
+            for row in table.rows {
+                output.append(NSAttributedString(string: "\n"))
+                appendInline(row.joined(separator: " | "), to: output, font: font)
+            }
         case .thematicBreak:
             appendInline("────────", to: output, font: NSFont.systemFont(ofSize: fontSize))
         }
