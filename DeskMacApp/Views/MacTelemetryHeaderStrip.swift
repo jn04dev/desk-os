@@ -16,6 +16,7 @@ struct MacTelemetryHeaderStrip: View {
     @Environment(\.deskPalette) private var palette
     @State private var showMinis = false
     @State private var showQuotas = false
+    @State private var showTokens = false
     @State private var availableWidth: CGFloat = .infinity
 
     /// Widths at which each optional piece still fits (capsules are about 95-130 pt each).
@@ -53,6 +54,11 @@ struct MacTelemetryHeaderStrip: View {
             }
             if width >= Self.tokenChartMinWidth {
                 tokenCapsule(metrics)
+                    .popover(isPresented: $showTokens, arrowEdge: .bottom) {
+                        MacHeaderTokenPopover(telemetry: telemetry)
+                            .environment(\.deskPalette, palette)
+                            .preferredColorScheme(palette.isDark ? .dark : .light)
+                    }
             }
         }
         .fixedSize()
@@ -63,12 +69,14 @@ struct MacTelemetryHeaderStrip: View {
         } action: { newWidth in
             if availableWidth != newWidth { availableWidth = newWidth }
             if newWidth < Self.quotaMinWidth { showQuotas = false }
+            if newWidth < Self.tokenChartMinWidth { showTokens = false }
         }
     }
 
     private func minisCapsule(_ machines: [MachineTelemetry], showCaption: Bool) -> some View {
         Button {
             showQuotas = false
+            showTokens = false
             showMinis.toggle()
         } label: {
             HStack(spacing: 5) {
@@ -104,6 +112,7 @@ struct MacTelemetryHeaderStrip: View {
     private func quotaCapsule(_ availability: FleetAvailabilitySummary?, showLabel: Bool) -> some View {
         Button {
             showMinis = false
+            showTokens = false
             showQuotas.toggle()
         } label: {
             HStack(spacing: 5) {
@@ -130,22 +139,32 @@ struct MacTelemetryHeaderStrip: View {
     }
 
     private func tokenCapsule(_ metrics: TokenWindowMetrics) -> some View {
-        HStack(spacing: 5) {
-            Text("TOK")
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundStyle(palette.inkTertiary)
-            MacHeaderTokenBars(days: metrics.days, palette: palette)
-                .frame(width: 48, height: 18)
-            Text(FleetDashboardFormatter.formatCompactTokens(metrics.totalTokens))
-                .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
-                .foregroundStyle(palette.inkSecondary)
+        let total = FleetDashboardFormatter.formatCompactTokens(metrics.totalTokens)
+        return Button {
+            showMinis = false
+            showQuotas = false
+            showTokens.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Text("TOK")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.inkTertiary)
+                MacHeaderTokenBars(days: metrics.days, palette: palette)
+                    .frame(width: 48, height: 18)
+                Text(total)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(palette.surfaceElevated, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
+            .contentShape(Capsule())
         }
-        .fixedSize()
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(palette.surfaceElevated, in: Capsule())
-        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 1))
-        .help("Daily token usage, last 7 days")
+        .buttonStyle(.plain)
+        .help("Token usage, last 7 days. Click for the daily breakdown and the last 30 days.")
+        .accessibilityLabel("Token usage, last 7 days: \(total). Click to inspect 7-day and 30-day usage.")
     }
 
     private func miniColor(_ machine: MachineTelemetry) -> Color {
