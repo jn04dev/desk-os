@@ -130,7 +130,7 @@ struct ApprovalsListView: View {
     // MARK: Rows
 
     private func row(_ item: DeferredApproval) -> some View {
-        let isLocked = selection.isSelecting && !item.isBulkSelectable
+        let isLocked = selection.isSelecting && (!item.isBulkSelectable || inFlight.contains(item.id))
         return Button {
             if selection.isSelecting {
                 selection.toggle(item)

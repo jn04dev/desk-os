@@ -198,6 +198,9 @@ struct DeferredApprovalsTests {
         let locked = DeskStore.redactedSnapshotForLockedState(snapshot)
         #expect(locked.approvals?.items.map(\.id) == ["public"])
         #expect(locked.approvals?.openCount == 1)
+        let cut = ApprovalsSummary(items: items, truncated: true)
+        #expect(!cut.redacted(publicWorkspaceIds: ["w-alpha"]).truncated)
+        #expect(ApprovalsSummary(items: [items[0]], truncated: true).redacted(publicWorkspaceIds: ["w-alpha"]).truncated)
 
         // The view's slice filters again, whatever snapshot it is given.
         let store = F.makeStore()

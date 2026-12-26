@@ -287,7 +287,9 @@ public struct ApprovalsSummary: Codable, Sendable, Hashable {
 
     /// What may be shown while private content is locked: public items of Spaces known to be public.
     public func redacted(publicWorkspaceIds: Set<String>) -> ApprovalsSummary {
-        ApprovalsSummary(items: items.filter { !$0.local && publicWorkspaceIds.contains($0.spaceId) }, truncated: truncated)
+        let shown = items.filter { !$0.local && publicWorkspaceIds.contains($0.spaceId) }
+        // Whether more was left out would hint at hidden items.
+        return ApprovalsSummary(items: shown, truncated: truncated && shown.count == items.count)
     }
 
     /// Shows commands of an accepted bulk approval as approved. One that the server has already updated stays.
