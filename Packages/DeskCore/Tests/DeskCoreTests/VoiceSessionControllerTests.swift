@@ -1537,7 +1537,7 @@ struct VoiceSessionControllerTests {
 
         controller.hangUp()
 
-        // 4) Cloud engine (gemini_live) does NOT send set_echo_guard on ready or toggle
+        // 4) Gemini Live has an echo guard too (JND-168): told on ready and on every toggle.
         let cloudWS = MockWebSocketTask()
         let cloudCtrl = VoiceSessionController(
             api: DeskAPIClient(auth: auth, transport: transport),
@@ -1554,7 +1554,7 @@ struct VoiceSessionControllerTests {
         }
         cloudCtrl.setEchoGuardEnabled(false)
         try await Task.sleep(for: .milliseconds(30))
-        #expect(!cloudWS.sentTextsSnapshot().contains(where: { $0.contains("set_echo_guard") }))
+        #expect(cloudWS.sentTextsSnapshot().filter { $0.contains("set_echo_guard") }.count == 2)
         cloudCtrl.hangUp()
     }
 

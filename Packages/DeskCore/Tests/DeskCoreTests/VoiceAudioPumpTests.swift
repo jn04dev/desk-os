@@ -50,6 +50,8 @@ struct VoiceAudioPumpTests {
             audioEngine: audio
         )
         controller.deadMicWatchdogInterval = .seconds(30)
+        // These tests speak and play at once, which Echo Guard would answer with silence.
+        controller.setEchoGuardEnabled(false)
         await controller.start(space: makeSpace())
         ws.pushIncoming(.text(Self.cloudReady))
         for _ in 0..<80 {

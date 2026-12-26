@@ -1098,13 +1098,19 @@ public struct VoiceSessionRequest: Codable, Sendable, Equatable {
     public let paneId: String?
     public let speakReplies: Bool
     public let takeover: Bool?
+    /// The call this one continues, after the network under it changed. The server ends that call first.
+    public let resumeSessionId: String?
+    /// One of `VoiceEngineStatus.voices`.
+    public let voiceName: String?
 
     public init(
         mode: VoiceMode = .live,
         spaceKey: String? = nil,
         paneId: String? = nil,
         speakReplies: Bool = true,
-        takeover: Bool? = nil
+        takeover: Bool? = nil,
+        resumeSessionId: String? = nil,
+        voiceName: String? = nil
     ) {
         self.action = "session"
         self.mode = mode
@@ -1112,6 +1118,19 @@ public struct VoiceSessionRequest: Codable, Sendable, Equatable {
         self.paneId = paneId
         self.speakReplies = speakReplies
         self.takeover = takeover
+        self.resumeSessionId = resumeSessionId
+        self.voiceName = voiceName
+    }
+}
+
+/// Names one stretch of reply audio. `turnGen` moves on when the turn's audio is complete, after its last frame.
+public struct VoiceTurnStamp: Sendable, Equatable {
+    public let turnId: Int
+    public let turnGen: Int
+
+    public init(turnId: Int, turnGen: Int) {
+        self.turnId = turnId
+        self.turnGen = turnGen
     }
 }
 
@@ -1208,7 +1227,8 @@ public struct VoiceConfirmResponse: Codable, Sendable, Equatable {
 }
 
 public enum VoiceCommand: Sendable, Equatable {
-    case ping
+    /// The server's `pong` carries the same `id`; a server from before JND-168 sends none back.
+    case ping(id: Int)
     case keepalive
     case resume
     case bargeIn
@@ -1216,7 +1236,7 @@ public enum VoiceCommand: Sendable, Equatable {
     case dtxPause(reason: VoiceDTXReason, sampleRate: Int?)
     case dtxResume
     case dtxState(active: Bool, reason: VoiceDTXReason?, sampleRate: Int?)
-    case playoutDrained(sessionId: String?)
+    case playoutDrained(sessionId: String?, turn: VoiceTurnStamp? = nil)
     case setMode(VoiceMode)
     case setMute(Bool)
     case setSpeakReplies(Bool)
@@ -1229,8 +1249,9 @@ public enum VoiceCommand: Sendable, Equatable {
     public func encodeJSON() throws -> Data {
         var dict: [String: Any] = [:]
         switch self {
-        case .ping:
+        case .ping(let id):
             dict["type"] = "ping"
+            dict["id"] = id
         case .keepalive:
             dict["type"] = "keepalive"
         case .resume:
@@ -1256,10 +1277,14 @@ public enum VoiceCommand: Sendable, Equatable {
             if let sampleRate {
                 dict["sampleRate"] = sampleRate
             }
-        case .playoutDrained(let sessionId):
+        case .playoutDrained(let sessionId, let turn):
             dict["type"] = "playout_drained"
             if let sessionId, !sessionId.isEmpty {
                 dict["sessionId"] = sessionId
+            }
+            if let turn {
+                dict["turnId"] = turn.turnId
+                dict["turnGen"] = turn.turnGen
             }
         case .setMode(let mode):
             dict["type"] = "set_mode"
@@ -1310,7 +1335,7 @@ public enum VoiceServerEvent: Sendable, Equatable {
         idleResetS: Double,
         capabilities: [String]
     )
-    case state(state: VoiceStatus, detail: String?)
+    case state(state: VoiceStatus, detail: String?, turn: VoiceTurnStamp? = nil)
     case level(level: Double, speech: Bool?)
     case bargeInAck
     case transcript(role: VoiceLineRole, text: String, final: Bool)
@@ -1325,7 +1350,7 @@ public enum VoiceServerEvent: Sendable, Equatable {
     case mute(Bool)
     case speakReplies(Bool)
     case echoGuard(enabled: Bool)
-    case pong
+    case pong(id: Int?)
     case error(code: String, message: String)
 }
 
@@ -1335,6 +1360,7 @@ extension VoiceServerEvent: Decodable {
         case engine, idleResetS, capabilities, state, detail, level, speech, role, text, final
         case spaceKey, label, localOnly, spokenText, source, confirm
         case ok, cancelled, recorded, decisionId, error, action, delivered, paneId, enabled, code, message
+        case turnId, turnGen, id
     }
 
     public init(from decoder: Decoder) throws {
@@ -1355,9 +1381,16 @@ extension VoiceServerEvent: Decodable {
                 capabilities: try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
             )
         case "state":
+            var turn: VoiceTurnStamp?
+            if let turnId = try c.decodeIfPresent(Int.self, forKey: .turnId),
+               let turnGen = try c.decodeIfPresent(Int.self, forKey: .turnGen)
+            {
+                turn = VoiceTurnStamp(turnId: turnId, turnGen: turnGen)
+            }
             self = .state(
                 state: try c.decode(VoiceStatus.self, forKey: .state),
-                detail: try c.decodeIfPresent(String.self, forKey: .detail)
+                detail: try c.decodeIfPresent(String.self, forKey: .detail),
+                turn: turn
             )
         case "level":
             self = .level(
@@ -1421,7 +1454,7 @@ extension VoiceServerEvent: Decodable {
         case "echo_guard":
             self = .echoGuard(enabled: try c.decode(Bool.self, forKey: .enabled))
         case "pong":
-            self = .pong
+            self = .pong(id: try c.decodeIfPresent(Int.self, forKey: .id))
         case "error":
             self = .error(
                 code: try c.decode(String.self, forKey: .code),
