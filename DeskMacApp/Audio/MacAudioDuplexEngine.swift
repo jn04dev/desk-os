@@ -2,6 +2,7 @@ import AVFoundation
 import CoreAudio
 import DeskCore
 import Foundation
+import os
 
 /// Thread-safe mono Float32 downmixer + sample-rate-keyed `AVAudioConverter` for `installTap(..., format: nil)`.
 /// Matches `IOSMonoPCM16Converter` so macOS handles multi-channel USB/aggregate/VPIO inputs and Bluetooth HFP cleanly.
@@ -214,6 +215,7 @@ private final class MacMonoPCM16Converter: @unchecked Sendable {
 /// - Serializes overlapping `start()` calls with a generation token, retries transient device rebuilds once after 0.35s,
 ///   and reports live input device, sample rate, VPIO state, captured frame count, and audio errors.
 public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable {
+    private static let log = Logger(subsystem: "dev.jn04.desk.mac", category: "audio")
     private let stateLock = NSLock()
     private let audioQueue = DispatchQueue(label: "dev.jn04.desk.mac.audio", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<UInt8>()
@@ -723,7 +725,7 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         }
     }
 
-    private static func defaultInputDeviceName() -> String {
+    static func defaultInputDeviceName() -> String {
         var deviceID = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var address = AudioObjectPropertyAddress(
@@ -762,6 +764,14 @@ public final class MacAudioDuplexEngine: AudioDuplexEngine, @unchecked Sendable 
         if let prevConfigObs = configChangeObserver {
             NotificationCenter.default.removeObserver(prevConfigObs)
             configChangeObserver = nil
+        }
+
+        // Krisp already processes its own signal: Apple's voice processing on top would be a second DSP pass.
+        // Device changes rebuild the graph through here, so the choice follows the current input.
+        if KrispGuardHelper.isKrispDevice(Self.defaultInputDeviceName()) {
+            Self.log.info("Default input is Krisp: Apple voice processing (VPIO) stays off.")
+            try buildAndStartEngine(inputSampleRate: inputSampleRate, enableVoiceProcessing: false)
+            return
         }
 
         // Attempt hardware VoiceProcessingIO (AEC/AGC) first; if enabling VPIO or starting the VPIO graph

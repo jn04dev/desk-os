@@ -38,7 +38,8 @@ struct RootView: View {
         .deskBodyRunOverlay()
         .task {
             await notificationManager.refreshStatus()
-            await store.bootstrap()
+            // A store that arrives from a host switch is already loaded.
+            if !store.isPaired { await store.bootstrap() }
             if store.isPaired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
             }

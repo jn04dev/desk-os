@@ -24,6 +24,7 @@
 		B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */; };
 		11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */; };
 		13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */; };
+		43CC807BB8DDA118B2796265 /* CompanionHostSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83D8E822DA3479AFF38295F1 /* CompanionHostSettingsSection.swift */; };
 		C9C343B3ABCEA18B43DA1CB8 /* CrossSpaceBlockerBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B84B00F868E27081058AB6C3 /* CrossSpaceBlockerBanner.swift */; };
 		3B340AA6E15FEA7A7370CE54 /* DecisionQueueSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3F235F3233209F1348E5E38 /* DecisionQueueSheet.swift */; };
 		7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */; };
@@ -73,6 +74,7 @@
 		6D80C8DD7159DBBEAE7F5E6C /* MacFilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */; };
 		DAB1B46CD7F561E5E925F23D /* MacFinishedMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */; };
 		FA3128012C98D09AE3A4D0D6 /* MacHeaderTokenPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */; };
+		6235EBA272D104108050CB05 /* MacKrispGuardSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682952ACAC6D4869000CEC29 /* MacKrispGuardSection.swift */; };
 		A25F860CB861643A53BBE9DE /* MacMarkdownTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0FE7D8A7682EDB953F19B8 /* MacMarkdownTableView.swift */; };
 		89D899768E9EF4763953A7C5 /* MacMasterFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */; };
 		382D76D439645258DB87045F /* MacMinisHealthPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */; };
@@ -116,6 +118,7 @@
 		8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactViewerSheet.swift"; path = "DeskApp/Views/ArtifactViewerSheet.swift"; sourceTree = "<group>"; };
 		6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtifactWebView.swift"; path = "DeskApp/Views/ArtifactWebView.swift"; sourceTree = "<group>"; };
 		C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BodyRunOverlay.swift"; path = "DeskApp/Views/BodyRunOverlay.swift"; sourceTree = "<group>"; };
+		83D8E822DA3479AFF38295F1 /* CompanionHostSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompanionHostSettingsSection.swift"; path = "DeskApp/Views/CompanionHostSettingsSection.swift"; sourceTree = "<group>"; };
 		B84B00F868E27081058AB6C3 /* CrossSpaceBlockerBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CrossSpaceBlockerBanner.swift"; path = "DeskApp/Views/CrossSpaceBlockerBanner.swift"; sourceTree = "<group>"; };
 		F3F235F3233209F1348E5E38 /* DecisionQueueSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionQueueSheet.swift"; path = "DeskApp/Views/DecisionQueueSheet.swift"; sourceTree = "<group>"; };
 		B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedTabView.swift"; path = "DeskApp/Views/FeedTabView.swift"; sourceTree = "<group>"; };
@@ -165,6 +168,7 @@
 		18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFilePreviewSheet.swift"; path = "DeskMacApp/Views/MacFilePreviewSheet.swift"; sourceTree = "<group>"; };
 		FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFinishedMarkdownView.swift"; path = "DeskMacApp/Views/MacFinishedMarkdownView.swift"; sourceTree = "<group>"; };
 		879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacHeaderTokenPopover.swift"; path = "DeskMacApp/Views/MacHeaderTokenPopover.swift"; sourceTree = "<group>"; };
+		682952ACAC6D4869000CEC29 /* MacKrispGuardSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacKrispGuardSection.swift"; path = "DeskMacApp/Views/MacKrispGuardSection.swift"; sourceTree = "<group>"; };
 		AF0FE7D8A7682EDB953F19B8 /* MacMarkdownTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMarkdownTableView.swift"; path = "DeskMacApp/Views/MacMarkdownTableView.swift"; sourceTree = "<group>"; };
 		1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMasterFilesView.swift"; path = "DeskMacApp/Views/MacMasterFilesView.swift"; sourceTree = "<group>"; };
 		7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMinisHealthPopover.swift"; path = "DeskMacApp/Views/MacMinisHealthPopover.swift"; sourceTree = "<group>"; };
@@ -301,6 +305,7 @@
 				8CD6E8E34ECBDC044EDBC957 /* ArtifactViewerSheet.swift */,
 				6A1D13C16E7F16DA642B8FC2 /* ArtifactWebView.swift */,
 				C0D2C97C0DB25F4C44E36A89 /* BodyRunOverlay.swift */,
+				83D8E822DA3479AFF38295F1 /* CompanionHostSettingsSection.swift */,
 				B84B00F868E27081058AB6C3 /* CrossSpaceBlockerBanner.swift */,
 				F3F235F3233209F1348E5E38 /* DecisionQueueSheet.swift */,
 				B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */,
@@ -392,6 +397,7 @@
 				18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */,
 				FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */,
 				879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */,
+				682952ACAC6D4869000CEC29 /* MacKrispGuardSection.swift */,
 				AF0FE7D8A7682EDB953F19B8 /* MacMarkdownTableView.swift */,
 				1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */,
 				7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */,
@@ -528,6 +534,7 @@
 				B3E768C5207AF7210AAB60B6 /* ArtifactViewerSheet.swift in Sources */,
 				11652E7089A531A1FCEB475A /* ArtifactWebView.swift in Sources */,
 				13022E1626D05612BA396C83 /* BodyRunOverlay.swift in Sources */,
+				43CC807BB8DDA118B2796265 /* CompanionHostSettingsSection.swift in Sources */,
 				C9C343B3ABCEA18B43DA1CB8 /* CrossSpaceBlockerBanner.swift in Sources */,
 				3B340AA6E15FEA7A7370CE54 /* DecisionQueueSheet.swift in Sources */,
 				7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */,
@@ -584,6 +591,7 @@
 				6D80C8DD7159DBBEAE7F5E6C /* MacFilePreviewSheet.swift in Sources */,
 				DAB1B46CD7F561E5E925F23D /* MacFinishedMarkdownView.swift in Sources */,
 				FA3128012C98D09AE3A4D0D6 /* MacHeaderTokenPopover.swift in Sources */,
+				6235EBA272D104108050CB05 /* MacKrispGuardSection.swift in Sources */,
 				A25F860CB861643A53BBE9DE /* MacMarkdownTableView.swift in Sources */,
 				89D899768E9EF4763953A7C5 /* MacMasterFilesView.swift in Sources */,
 				382D76D439645258DB87045F /* MacMinisHealthPopover.swift in Sources */,

@@ -1,0 +1,265 @@
+import Foundation
+import Testing
+@testable import DeskCore
+
+private let primaryURL = URL(string: "https://primary.example.ts.net")!
+private let companionURL = URL(string: "https://companion.example.ts.net")!
+
+/// Two fake hosts behind one transport: which of them answer health checks, and every request made.
+private final class TwoHosts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var downHosts: Set<String> = []
+    let transport = MockHTTPTransport()
+    private var socketFactories: [MockWebSocketFactory] = []
+
+    init() {
+        transport.handler = { [self] request in
+            let host = request.url?.host ?? ""
+            if lock.withLock({ downHosts.contains(host) }) { throw URLError(.cannotConnectToHost) }
+            switch request.url?.path ?? "" {
+            case "/api/health":
+                return (Data(#"{"ok":true,"service":"desk-v2"}"#.utf8), 200)
+            case "/api/claim":
+                let device = #"{"id":"dev-c","label":"Desk iPhone","pairedAt":0,"lastUsedAt":0,"expiresAt":4000000000000}"#
+                return (Data(#"{"ok":true,"token":"companion-token","device":\#(device)}"#.utf8), 200)
+            default:
+                return (Data(#"{"ok":false,"error":"not faked"}"#.utf8), 500)
+            }
+        }
+    }
+
+    func set(_ url: URL, up: Bool) {
+        lock.withLock {
+            if up { downHosts.remove(url.host!) } else { downHosts.insert(url.host!) }
+        }
+    }
+
+    func socketFactory() -> MockWebSocketFactory {
+        let factory = MockWebSocketFactory()
+        lock.withLock { socketFactories.append(factory) }
+        return factory
+    }
+
+    /// Every request that left, over HTTP or WebSocket.
+    var requests: [URLRequest] {
+        transport.recordedRequests + lock.withLock { socketFactories }.compactMap(\.lastRequest)
+    }
+}
+
+@MainActor
+private struct Rig {
+    let hosts = TwoHosts()
+    let primarySecrets = InMemorySecretStore()
+    let companionSecrets = InMemorySecretStore()
+    let primaryAuth: DeskAuthManager
+    let companionAuth: DeskAuthManager
+    let failover: CompanionFailover
+
+    init() async throws {
+        primaryAuth = DeskAuthManager(secretStore: primarySecrets, hardwareKeyStore: InMemoryHardwareKeyStore())
+        companionAuth = DeskAuthManager(secretStore: companionSecrets, hardwareKeyStore: InMemoryHardwareKeyStore())
+        try await primaryAuth.savePairing(
+            serverURL: primaryURL,
+            bearerToken: "primary-token",
+            localUnlockSecret: nil,
+            device: nil
+        )
+        let hosts = self.hosts
+        let defaults = UserDefaults(suiteName: "desk.tests.companion.\(UUID().uuidString)")!
+        failover = CompanionFailover(
+            primaryAuth: primaryAuth,
+            companionAuth: companionAuth,
+            transport: hosts.transport,
+            makeStore: { auth in
+                DeskStore(
+                    auth: auth,
+                    transport: hosts.transport,
+                    wsFactory: hosts.socketFactory(),
+                    audioEngine: MockAudioDuplexEngine(),
+                    defaults: defaults,
+                    startupSnapshotFallbackDelay: 0
+                )
+            }
+        )
+        await failover.store.bootstrap()
+    }
+
+    func pairCompanion() async throws {
+        try await failover.pairCompanion(
+            rawInput: "companion-pairing-code-123",
+            serverURLText: companionURL.absoluteString,
+            deviceLabel: "Phone"
+        )
+        // The tests drive probes by hand.
+        failover.stopMonitoring()
+    }
+
+    func probe(_ times: Int) async {
+        for _ in 0..<times { await failover.probe() }
+    }
+
+    /// No request may carry the other host's token.
+    func expectTokensStayedHome(sourceLocation: SourceLocation = #_sourceLocation) {
+        for request in hosts.requests {
+            guard let auth = request.value(forHTTPHeaderField: "Authorization") else { continue }
+            let expected = request.url?.host == primaryURL.host ? "Bearer primary-token" : "Bearer companion-token"
+            #expect(auth == expected, "\(request.url?.absoluteString ?? "")", sourceLocation: sourceLocation)
+        }
+    }
+}
+
+@Suite("Companion failover policy")
+struct CompanionFailoverPolicyTests {
+    @Test("Leaves the primary only after two misses, and only for a companion that answers")
+    func failsOver() {
+        var policy = CompanionFailoverPolicy()
+        #expect(policy.observe(primaryReachable: false, companionReachable: true) == .primary)
+        #expect(policy.observe(primaryReachable: true, companionReachable: true) == .primary)
+        #expect(policy.observe(primaryReachable: false, companionReachable: true) == .primary)
+        #expect(policy.observe(primaryReachable: false, companionReachable: false) == .primary)
+        #expect(policy.observe(primaryReachable: false, companionReachable: true) == .companion)
+    }
+
+    @Test("Returns only after the primary answers twice in a row")
+    func returns() {
+        var policy = CompanionFailoverPolicy()
+        policy.observe(primaryReachable: false, companionReachable: true)
+        policy.observe(primaryReachable: false, companionReachable: true)
+        #expect(policy.observe(primaryReachable: true, companionReachable: false) == .companion)
+        #expect(policy.observe(primaryReachable: false, companionReachable: false) == .companion)
+        #expect(policy.observe(primaryReachable: true, companionReachable: false) == .companion)
+        #expect(policy.observe(primaryReachable: true, companionReachable: false) == .primary)
+    }
+}
+
+@Suite("Companion failover")
+@MainActor
+struct CompanionFailoverTests {
+    @Test("With no companion paired, nothing is probed and nothing changes")
+    func offByDefault() async throws {
+        let rig = try await Rig()
+        await rig.failover.loadCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        let before = rig.hosts.transport.recordedRequests.count
+        await rig.probe(3)
+        #expect(rig.failover.companionURL == nil)
+        #expect(rig.failover.role == .primary)
+        #expect(rig.hosts.transport.recordedRequests.count == before)
+    }
+
+    @Test("Pairing a companion sends no token and leaves the primary pairing alone")
+    func pairingIsSeparate() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+
+        let claim = try #require(rig.hosts.requests.first { $0.url?.path == "/api/claim" })
+        #expect(claim.url?.host == companionURL.host)
+        #expect(claim.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(await rig.companionAuth.currentBearerToken() == "companion-token")
+        #expect(await rig.primaryAuth.currentBearerToken() == "primary-token")
+        #expect(rig.failover.companionURL?.host == companionURL.host)
+        #expect(rig.failover.role == .primary)
+    }
+
+    @Test("Refuses the primary host as its own companion, and plain HTTP")
+    func refusesBadCompanions() async throws {
+        let rig = try await Rig()
+        let before = rig.hosts.transport.recordedRequests.count
+        await #expect(throws: CompanionPairingError.sameAsPrimary) {
+            try await rig.failover.pairCompanion(
+                rawInput: "companion-pairing-code-123",
+                serverURLText: primaryURL.absoluteString,
+                deviceLabel: ""
+            )
+        }
+        await #expect(throws: (any Error).self) {
+            try await rig.failover.pairCompanion(
+                rawInput: "companion-pairing-code-123",
+                serverURLText: "http://companion.example.ts.net",
+                deviceLabel: ""
+            )
+        }
+        #expect(rig.hosts.transport.recordedRequests.count == before)
+        #expect(rig.failover.companionURL == nil)
+    }
+
+    @Test("Moves to the companion and back, keeping unsent text and each token on its own host")
+    func failsOverAndReturns() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.failover.store.setComposerDraft("half a thought", for: "space-a")
+
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(1)
+        #expect(rig.failover.role == .primary)
+        await rig.probe(1)
+        #expect(rig.failover.role == .companion)
+        #expect(URL(string: rig.failover.store.serverURLString)?.host == companionURL.host)
+        #expect(rig.failover.store.composerDraft(for: "space-a") == "half a thought")
+
+        rig.hosts.set(primaryURL, up: true)
+        await rig.probe(2)
+        #expect(rig.failover.role == .primary)
+        #expect(rig.failover.store.serverURLString == primaryURL.absoluteString)
+        #expect(rig.failover.store.composerDraft(for: "space-a") == "half a thought")
+        #expect(rig.hosts.requests.contains { $0.value(forHTTPHeaderField: "Authorization") == "Bearer companion-token" })
+        rig.expectTokensStayedHome()
+    }
+
+    @Test("Stays on the primary when both hosts are down")
+    func bothDown() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        rig.hosts.set(companionURL, up: false)
+        await rig.probe(4)
+        #expect(rig.failover.role == .primary)
+    }
+
+    @Test("Removing the companion goes back to the primary and forgets only the companion")
+    func remove() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(2)
+        await rig.failover.removeCompanion()
+
+        #expect(rig.failover.role == .primary)
+        #expect(rig.failover.companionURL == nil)
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
+        #expect(rig.primarySecrets.hasStoredValue(for: .bearerToken))
+        await rig.failover.loadCompanion()
+        #expect(rig.failover.companionURL == nil)
+    }
+
+    @Test("A companion that forgets this phone does not unpair the primary")
+    func revokedByCompanion() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(2)
+        let revoked = try #require(rig.failover.store.deviceRevocationHandler)
+        await revoked()
+
+        #expect(rig.failover.role == .primary)
+        #expect(rig.failover.store.isPaired)
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
+        #expect(rig.primarySecrets.hasStoredValue(for: .bearerToken))
+    }
+
+    @Test("Unpairing from the companion clears both pairings, even with the primary down")
+    func unpairAll() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(2)
+        await rig.failover.unpairAll()
+
+        #expect(rig.failover.role == .primary)
+        #expect(!rig.failover.store.isPaired)
+        #expect(rig.failover.companionURL == nil)
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
+        #expect(!rig.primarySecrets.hasStoredValue(for: .bearerToken))
+        rig.expectTokensStayedHome()
+    }
+}

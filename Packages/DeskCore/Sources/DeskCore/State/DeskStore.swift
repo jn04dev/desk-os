@@ -60,6 +60,9 @@ public final class DeskStore {
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
     public weak var notifier: DeskAlertNotifier?
+    /// Set on a companion host's store (`CompanionFailover`): being forgotten there drops only that pairing,
+    /// not the app's local data.
+    @ObservationIgnored var deviceRevocationHandler: (@MainActor () async -> Void)?
 
     // Auth & connection
     public private(set) var isPaired: Bool = false {
@@ -2501,6 +2504,7 @@ public final class DeskStore {
             isSnapshotStreamConnected = false
             wakeAllStartupSnapshotWaiters()
             Task {
+                if let deviceRevocationHandler { return await deviceRevocationHandler() }
                 await unpair()
                 showToast("This iPhone was revoked from Desk v2. Pair again to reconnect.", isError: true)
             }

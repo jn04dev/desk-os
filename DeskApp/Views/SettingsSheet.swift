@@ -7,6 +7,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(CompanionFailover.self) private var failover: CompanionFailover?
     @State private var confirmUnpair = false
     @State private var activeMicModeName: String = IOSAudioDuplexEngine.currentMicrophoneModeName()
     @State private var enrollmentRecorder = IOSVoiceEnrollmentRecorder()
@@ -191,6 +192,10 @@ struct SettingsSheet: View {
                     }
                 }
 
+                if let failover {
+                    CompanionHostSettingsSection(failover: failover)
+                }
+
                 Section("Sideloading & Build") {
                     LabeledContent("App Version", value: appVersionLabel)
                     Text("Use Xcode Run (USB/Wi-Fi) or scripts/build-ipa.sh with SideStore/AltStore for automatic 7-day refresh.")
@@ -233,7 +238,11 @@ struct SettingsSheet: View {
             ) {
                 Button("Unpair & Clear Keychain", role: .destructive) {
                     Task {
-                        await store.unpair()
+                        if let failover {
+                            await failover.unpairAll()
+                        } else {
+                            await store.unpair()
+                        }
                         dismiss()
                     }
                 }
