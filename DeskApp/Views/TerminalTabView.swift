@@ -335,7 +335,7 @@ private struct SwiftTermContainerView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> SwiftTerm.TerminalView {
-        let tv = SwiftTerm.TerminalView(frame: .zero)
+        let tv = DeskIOSTerminalView(frame: .zero)
         tv.terminalDelegate = context.coordinator
         tv.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         tv.nativeBackgroundColor = backgroundColor
@@ -441,8 +441,19 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         func clipboardCopy(source: SwiftTerm.TerminalView, content: Data) {
             if let str = String(data: content, encoding: .utf8) {
                 UIPasteboard.general.string = str
+                IOSCopiedPill.shared.show(from: source)
             }
         }
         func iTermContent(source: SwiftTerm.TerminalView, content: ArraySlice<UInt8>) {}
+    }
+}
+
+/// SwiftTerm writes the edit menu's Copy to the pasteboard itself, with no delegate call, so the "Copied"
+/// pill is added here.
+private final class DeskIOSTerminalView: SwiftTerm.TerminalView {
+    override func copy(_ sender: Any?) {
+        let hasSelection = selectionActive && getSelection()?.isEmpty == false
+        super.copy(sender)
+        if hasSelection { IOSCopiedPill.shared.show(from: self) }
     }
 }

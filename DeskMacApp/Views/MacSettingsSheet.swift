@@ -407,7 +407,7 @@ struct MacSettingsSheet: View {
                         }
                         Spacer(minLength: 6)
                         Button("Copy URL") {
-                            copyToClipboard(remoteUrl, toast: "Copied Tailscale URL")
+                            copyToClipboard(remoteUrl)
                         }
                         .font(.system(size: 11.5, weight: .medium))
                     }
@@ -581,7 +581,7 @@ struct MacSettingsSheet: View {
                 HStack(spacing: 7) {
                     if let pairUrl = generated.pairUrl, !pairUrl.isEmpty {
                         Button {
-                            copyToClipboard(pairUrl, toast: "Copied pairing link")
+                            copyToClipboard(pairUrl)
                         } label: {
                             Label("Copy Link", systemImage: "link")
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -592,7 +592,7 @@ struct MacSettingsSheet: View {
 
                     if let code = generated.code, !code.isEmpty {
                         Button {
-                            copyToClipboard(code, toast: "Copied pairing code")
+                            copyToClipboard(code)
                         } label: {
                             Label("Copy Code", systemImage: "doc.on.doc")
                                 .font(.system(size: 11.5, weight: .medium))
@@ -665,10 +665,10 @@ struct MacSettingsSheet: View {
         }
     }
 
-    private func copyToClipboard(_ text: String, toast: String) {
+    private func copyToClipboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        store.showToast(toast)
+        MacCopiedPill.shared.show()
     }
 
     private func openUpdaterAfterDismiss(_ action: @escaping @MainActor () -> Void) {

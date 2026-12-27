@@ -124,7 +124,7 @@ struct FilePreviewSheet: View {
                         Button {
                             UIPasteboard.general.string = effectivePath
                             DeskHaptics.light()
-                            store.showToast("Copied path")
+                            IOSCopiedPill.shared.show()
                         } label: {
                             Label("Copy Path", systemImage: "doc.on.doc")
                         }
@@ -133,7 +133,7 @@ struct FilePreviewSheet: View {
                             Button {
                                 UIPasteboard.general.string = copyable
                                 DeskHaptics.light()
-                                store.showToast("Copied content")
+                                IOSCopiedPill.shared.show()
                             } label: {
                                 Label("Copy Content", systemImage: "text.alignleft")
                             }
