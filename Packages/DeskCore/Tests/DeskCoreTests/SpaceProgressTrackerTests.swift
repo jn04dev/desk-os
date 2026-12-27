@@ -126,6 +126,30 @@ struct SpaceProgressTrackerTests {
         #expect(b.title == "Working...", "some other pane finished: the lead agent still works")
     }
 
+    @Test("The timer never waits for a moment that has passed, whatever the agents do")
+    func timerDoesNotSpin() {
+        let b = Bench()
+        b.see()
+        b.handle(.dispatched(label: "WEB"))
+        b.see(web: .working)
+        b.see(after: 40)
+        b.pass(2)
+        #expect(b.title == "WEB: Done")
+        b.see(web: .stopped, after: 1)
+        #expect(b.title == "WEB: Done")
+        #expect(b.tracker.nextChange.map { $0 > b.time } == true)
+
+        for alpha in [PaneStatus.working, .idle, .waiting, .stopped, .done] {
+            for web in [PaneStatus.idle, .stopped, .working, .waiting, .done, .idle] {
+                b.handle(.dispatched(label: "WEB"))
+                b.see(alpha: alpha, web: web, after: 7)
+                #expect(b.tracker.nextChange.map { $0 > b.time } != false, "\(alpha) \(web)")
+                b.pass(31)
+                #expect(b.tracker.nextChange.map { $0 > b.time } != false, "\(alpha) \(web)")
+            }
+        }
+    }
+
     @Test("A task that never shows as started is dropped")
     func neverStarted() {
         let b = Bench()

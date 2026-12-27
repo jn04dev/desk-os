@@ -14,7 +14,7 @@ struct SpaceProgressPill: View {
                 open(progress)
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: progress.phase == .done ?"checkmark.circle.fill" : "circle.dotted")
+                    Image(systemName: progress.phase == .done ? "checkmark.circle.fill" : "circle.dotted")
                         .font(.system(size: 9, weight: .bold))
                     Text(progress.title)
                         .font(.system(size: 10.5, weight: .semibold))

@@ -38,6 +38,11 @@ public final class SpaceProgressTracker {
         var idleSince: Date?
         var doneAt: Date?
 
+        /// When to give up on a handed-over task that no snapshot shows as started.
+        var startDeadline: Date? {
+            doneAt == nil && !hasStarted && !isBlocked ? since.addingTimeInterval(SpaceProgressTracker.startSeconds) : nil
+        }
+
         var phase: SpaceProgress.Phase? {
             if doneAt != nil { return .done }
             return hasStarted && !isBlocked ? .working : nil
@@ -49,7 +54,7 @@ public final class SpaceProgressTracker {
     static let doneHereSeconds: TimeInterval = 6
     static let doneElsewhereSeconds: TimeInterval = 300
     /// A task that no snapshot shows as started by then was over at once, or never began.
-    static let startSeconds: TimeInterval = 30
+    nonisolated static let startSeconds: TimeInterval = 30
 
     public private(set) var pill: SpaceProgress?
     /// Goes up when the reader taps the pill of the Space on screen. The Feed then scrolls to its end.
@@ -57,6 +62,8 @@ public final class SpaceProgressTracker {
 
     @ObservationIgnored private var viewed: Work?
     @ObservationIgnored private var dispatched: Work?
+    /// When the timer fires next. Always later than the last `refresh()`, or it would spin. Read by tests.
+    @ObservationIgnored private(set) var nextChange: Date?
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let now: () -> Date
 
@@ -106,11 +113,7 @@ public final class SpaceProgressTracker {
         let date = now()
         Self.settle(&viewed, doneSeconds: Self.doneHereSeconds, at: date)
         Self.settle(&dispatched, doneSeconds: Self.doneElsewhereSeconds, at: date)
-        if let work = dispatched, work.doneAt == nil, !work.hasStarted, !work.isBlocked,
-           date.timeIntervalSince(work.since) >= Self.startSeconds
-        {
-            dispatched = nil
-        }
+        if let deadline = dispatched?.startDeadline, date >= deadline { dispatched = nil }
 
         let next = Self.progress(dispatched, phase: dispatched.flatMap { $0.phase ?? ($0.isBlocked ? nil : .working) }, isElsewhere: true)
             ?? Self.progress(viewed, phase: viewed?.phase, isElsewhere: false)
@@ -123,10 +126,11 @@ public final class SpaceProgressTracker {
             viewed?.doneAt?.addingTimeInterval(Self.doneHereSeconds),
             dispatched?.idleSince?.addingTimeInterval(Self.settleSeconds),
             dispatched?.doneAt?.addingTimeInterval(Self.doneElsewhereSeconds),
-            dispatched.flatMap { $0.hasStarted || $0.isBlocked ? nil : $0.since.addingTimeInterval(Self.startSeconds) },
+            dispatched?.startDeadline,
         ]
-        guard let change = changes.compactMap({ $0 }).min() else { return }
-        let delay = max(0.05, change.timeIntervalSince(date))
+        nextChange = changes.compactMap { $0 }.min()
+        guard let nextChange else { return }
+        let delay = max(0.05, nextChange.timeIntervalSince(date))
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
