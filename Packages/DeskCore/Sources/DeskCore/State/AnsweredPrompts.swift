@@ -77,6 +77,7 @@ struct AnsweredPrompts: Equatable, Sendable {
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )

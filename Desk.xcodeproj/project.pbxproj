@@ -103,9 +103,11 @@
 		DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0C2623C67A7B709564FFDF /* MacWorkspaceView.swift */; };
 		26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
+		BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
 		2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
+		7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
 /* End PBXBuildFile section */
 
@@ -210,6 +212,7 @@
 		AB0C2623C67A7B709564FFDF /* MacWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacWorkspaceView.swift"; path = "DeskMacApp/Views/MacWorkspaceView.swift"; sourceTree = "<group>"; };
 		9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionThreadView.swift"; path = "DeskShared/DecisionThreadView.swift"; sourceTree = "<group>"; };
 		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
+		2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceGroupViews.swift"; path = "DeskShared/SpaceGroupViews.swift"; sourceTree = "<group>"; };
 		FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceInboxViews.swift"; path = "DeskShared/SpaceInboxViews.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -280,6 +283,7 @@
 			children = (
 				9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */,
 				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
+				2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */,
 				FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */,
 			);
 			name = DeskShared;
@@ -604,6 +608,7 @@
 				A4FFD4C530EBA7D3C10670AA /* VoiceDockView.swift in Sources */,
 				26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */,
 				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
+				BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */,
 				5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -664,6 +669,7 @@
 				DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */,
 				2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */,
 				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,
+				7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */,
 				A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

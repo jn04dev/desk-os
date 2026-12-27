@@ -129,6 +129,12 @@ public final class SpaceChromeSummary: Identifiable {
     /// How the person settled this Space, or nil while it is in the inbox (JND-145).
     public private(set) var settledOutcome: SpaceOutcome?
     public private(set) var isPinned: Bool = false
+    /// The group this Space belongs to (JND-182).
+    public private(set) var groupId: String?
+    /// The name of that group while the Space stands in another section, for example because it is blocked.
+    public private(set) var awayFromGroup: String?
+    /// A person chose the group, or chose none. Then no agent changes it.
+    public private(set) var isPlacedByPerson: Bool = false
 
     /// The parsed `lastFinishedAt` and `blockedSince`, for the order of the inbox.
     @ObservationIgnored private(set) var finishedAt: Date?
@@ -238,6 +244,12 @@ public final class SpaceChromeSummary: Identifiable {
     func updateInbox(isPinned nextPinned: Bool, settledOutcome nextOutcome: SpaceOutcome?) {
         if isPinned != nextPinned { isPinned = nextPinned }
         if settledOutcome != nextOutcome { settledOutcome = nextOutcome }
+    }
+
+    func updateGroup(id nextId: String?, isPlacedByPerson nextIsPlaced: Bool, awayFrom nextName: String?) {
+        if groupId != nextId { groupId = nextId }
+        if isPlacedByPerson != nextIsPlaced { isPlacedByPerson = nextIsPlaced }
+        if awayFromGroup != nextName { awayFromGroup = nextName }
     }
 
     private static func panesSemanticallyEqual(_ lhs: [Pane], _ rhs: [Pane]) -> Bool {
@@ -455,6 +467,14 @@ public final class DeskChromeState {
         for summary in sorted {
             summary.updateInbox(isPinned: pinnedIds.contains(summary.workspaceId), settledOutcome: outcomes[summary.workspaceId])
         }
+        let groups = inputs.canAccessLocalSpaces
+            ? snapshot.spaceGroups
+            : snapshot.spaceGroups?.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+        let groupIds = Set(groups?.groups.map(\.id) ?? [])
+        let places = Dictionary(groups?.assignments.map { ($0.workspaceId, $0) } ?? [], uniquingKeysWith: { first, _ in first })
+        func groupId(of summary: SpaceChromeSummary) -> String? {
+            places[summary.workspaceId]?.groupId.flatMap { groupIds.contains($0) ? $0 : nil }
+        }
         let nextSections = inbox.map { inbox in
             SpaceInboxSections.make(
                 sorted.map { summary in
@@ -463,12 +483,25 @@ public final class DeskChromeState {
                         workspaceId: summary.workspaceId,
                         isBlocked: summary.isBlocked,
                         isWorking: summary.isActivelyWorking,
+                        isUnread: summary.attention == .doneUnread,
+                        groupId: groupId(of: summary),
                         openDecisionCount: summary.openDecisionCount,
                         blockedSince: summary.blockedSince,
                         finishedAt: summary.finishedAt
                     )
                 },
-                inbox: inbox
+                inbox: inbox,
+                groups: groups?.groups
+            )
+        }
+        let inGroup = Set(nextSections?.groups?.flatMap(\.spaceKeys) ?? [])
+        let groupNames = Dictionary(groups?.groups.map { ($0.id, $0.name) } ?? [], uniquingKeysWith: { first, _ in first })
+        for summary in sorted {
+            let id = groupId(of: summary)
+            summary.updateGroup(
+                id: id,
+                isPlacedByPerson: places[summary.workspaceId]?.assignedBy == .user,
+                awayFrom: inGroup.contains(summary.spaceKey) ? nil : id.flatMap { groupNames[$0] }
             )
         }
         if inboxSections != nextSections { inboxSections = nextSections }
