@@ -284,8 +284,9 @@ struct DeferredApprovalsTests {
         let stale = try #require(store.chrome.approvals.items.first)
         #expect(stale.approveAction == .forceApprove)
         _ = await store.approveDeferred(stale)
-        let bodies = transport.recordedRequests.compactMap(\.httpBody).map { String(decoding: $0, as: UTF8.self) }
-        #expect(bodies.contains(#"{"allowStale":true}"#))
+        // It names the state on the screen, so the server can refuse when the folder moved again.
+        let bodies = transport.recordedRequests.compactMap(\.httpBody).compactMap { try? JSONSerialization.jsonObject(with: $0) as? NSDictionary }
+        #expect(bodies.contains(["allowStale": true, "reviewedAt": 5]))
     }
 
     @Test("A bulk approval sends safe ids only, and none at all when nothing is safe")

@@ -1270,15 +1270,16 @@ public final class DeskAPIClient: Sendable {
 
     // MARK: - Deferred Approvals
 
-    /// `allowStale` works only for an item the server already marked stale and a person has reviewed.
+    /// `reviewedStaleAt` forces an item that the server marked stale. It is the `updatedAt` of the item that the
+    /// person looked at, so nobody approves a state that only another device has shown.
     public func approveDeferred(
         id: String,
-        allowStale: Bool = false,
+        reviewedStaleAt: Double? = nil,
         expectedPairingGeneration: UInt64? = nil
     ) async throws -> ApprovalMutationResponse {
         try await executeApprovalMutation(
             path: "/api/approvals/\(encodePathSegment(id))/approve",
-            body: try encoder.encode(ApproveDeferredRequest(allowStale: allowStale)),
+            body: try encoder.encode(ApproveDeferredRequest(allowStale: reviewedStaleAt != nil, reviewedAt: reviewedStaleAt)),
             expectedPairingGeneration: expectedPairingGeneration
         )
     }

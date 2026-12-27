@@ -11,7 +11,11 @@ public extension DeskStore {
     func approveDeferred(_ item: DeferredApproval) async -> Bool {
         guard let action = item.approveAction else { return false }
         return await sendApproval(for: [item], failure: "Could not approve that command.") { pairing in
-            try await self.api.approveDeferred(id: item.id, allowStale: action == .forceApprove, expectedPairingGeneration: pairing)
+            try await self.api.approveDeferred(
+                id: item.id,
+                reviewedStaleAt: action == .forceApprove ? item.updatedAt : nil,
+                expectedPairingGeneration: pairing
+            )
         }
     }
 

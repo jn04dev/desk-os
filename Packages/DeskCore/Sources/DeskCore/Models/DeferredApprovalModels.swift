@@ -376,7 +376,11 @@ extension DeskSnapshot {
 
 // MARK: - Requests
 
-struct ApproveDeferredRequest: Encodable, Sendable { let allowStale: Bool }
+struct ApproveDeferredRequest: Encodable, Sendable {
+    let allowStale: Bool
+    /// `updatedAt` of the stale item on the screen. The server refuses when it has moved on since.
+    let reviewedAt: Double?
+}
 struct ApproveBatchRequest: Encodable, Sendable { let ids: [String] }
 
 public struct ApprovalMutationResponse: Decodable, Sendable, Equatable {
