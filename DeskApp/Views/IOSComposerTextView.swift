@@ -68,30 +68,33 @@ struct IOSComposerTextView: UIViewRepresentable {
         return CGSize(width: width, height: uiView.composerHeight(forWidth: width))
     }
 
+    /// Font and theme restyle the whole text and the keyboard, so they are applied only when they change
+    /// (never on an ordinary re-render) and wait for a composition to end.
     private func applyAppearance(to view: IOSComposerUITextView) {
         var needsLayout = false
-        // Font and colour restyle the whole text, so they wait for a composition to end.
         let canRestyle = view.markedTextRange == nil
-        if canRestyle, view.font?.pointSize != fontSize {
+        if canRestyle, view.appliedFontSize != fontSize {
+            view.appliedFontSize = fontSize
             view.font = .systemFont(ofSize: fontSize)
             view.placeholderLabel.font = view.font
             needsLayout = true
+        }
+        // The colours come from the palette, so `isDark` says when they change.
+        if canRestyle, view.appliedIsDark != isDark {
+            view.appliedIsDark = isDark
+            view.textColor = textColor
+            view.placeholderLabel.textColor = placeholderColor
+            view.overrideUserInterfaceStyle = isDark ? .dark : .light
+            view.keyboardAppearance = isDark ? .dark : .light
+            if view.isFirstResponder { view.reloadInputViews() }
         }
         if view.maxLines != maxLines {
             view.maxLines = maxLines
             needsLayout = true
         }
-        if canRestyle, view.textColor != textColor { view.textColor = textColor }
-        if view.placeholderLabel.textColor != placeholderColor { view.placeholderLabel.textColor = placeholderColor }
         if view.placeholderLabel.text != placeholder {
             view.placeholderLabel.text = placeholder
             view.accessibilityLabel = placeholder
-        }
-        let style: UIUserInterfaceStyle = isDark ? .dark : .light
-        if view.overrideUserInterfaceStyle != style {
-            view.overrideUserInterfaceStyle = style
-            view.keyboardAppearance = isDark ? .dark : .light
-            if view.isFirstResponder { view.reloadInputViews() }
         }
         if needsLayout { view.refreshLayout() }
     }
@@ -251,6 +254,8 @@ final class IOSComposerUITextView: UITextView {
 
     let placeholderLabel = UILabel()
     var maxLines = 1
+    var appliedFontSize: CGFloat?
+    var appliedIsDark: Bool?
     var onCommandReturn: (() -> Void)?
     var onCompositionEnded: (() -> Void)?
     var onMovedToWindow: (() -> Void)?

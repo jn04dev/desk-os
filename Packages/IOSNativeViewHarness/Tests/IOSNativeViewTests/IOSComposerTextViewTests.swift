@@ -144,6 +144,23 @@ final class IOSComposerTextViewTests: XCTestCase {
         }
     }
 
+    /// Restyling mid-dictation can end it, so a re-render with the same theme and font must not restyle.
+    func testAnOrdinaryRerenderDoesNotRestyle() throws {
+        let view = try host()
+        view.textColor = .red
+
+        model.placeholder = "Queue for Alpha..."
+        model.draft = "typed"
+        settle()
+        XCTAssertEqual(view.placeholderLabel.text, "Queue for Alpha...")
+        XCTAssertEqual(view.text, "typed")
+        XCTAssertEqual(view.textColor, .red)
+
+        model.isDark = false
+        settle()
+        XCTAssertNotEqual(view.textColor, .red, "a theme change restyles")
+    }
+
     // MARK: - Marked text (dictation and input methods)
 
     func testRerendersAndUnrelatedDraftsLeaveMarkedTextAlone() throws {
