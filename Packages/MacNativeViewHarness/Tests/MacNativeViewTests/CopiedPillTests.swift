@@ -106,6 +106,7 @@ final class CopiedPillTests: XCTestCase {
         defer { hosted.close() }
         let textView = try LinkRoutingTests.onlyTextView(in: hosted)
         let clock = PillClock()
+        defer { clock.endAll() }
         let presenter = MacCopiedPill(timer: CopiedFeedbackTimer(sleep: clock.sleep))
         defer { presenter.remove() }
 
@@ -125,6 +126,7 @@ final class CopiedPillTests: XCTestCase {
         defer { hosted.close() }
         let textView = try LinkRoutingTests.onlyTextView(in: hosted)
         let clock = PillClock()
+        defer { clock.endAll() }
         let presenter = MacCopiedPill(timer: CopiedFeedbackTimer(sleep: clock.sleep))
         defer { presenter.remove() }
 
@@ -197,7 +199,7 @@ final class CopiedPillTests: XCTestCase {
 /// Waits that end only when the test says so.
 @MainActor
 private final class PillClock {
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [CheckedContinuation<Void, Never>?] = []
     var waits: Int { waiting.count }
 
     var sleep: CopiedFeedbackTimer.Sleep {
@@ -209,7 +211,13 @@ private final class PillClock {
     }
 
     func endWait(_ index: Int) {
-        waiting[index].resume()
+        waiting[index]?.resume()
+        waiting[index] = nil
+    }
+
+    /// Ends the waits a test left open, so their tasks do not outlive it.
+    func endAll() {
+        waiting.indices.forEach(endWait)
     }
 }
 

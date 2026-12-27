@@ -118,8 +118,9 @@ final class MacCopiedPill {
         var visible = content
         if let area {
             var frame = area.convert(area.bounds, to: nil)
-            frame.origin.y += bottomInset
-            frame.size.height -= bottomInset
+            let inset = min(bottomInset, frame.height)
+            frame.origin.y += inset
+            frame.size.height -= inset
             let clipped = frame.intersection(content)
             if !clipped.isEmpty { visible = clipped }
         }

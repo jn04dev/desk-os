@@ -119,7 +119,7 @@ final class IOSCopiedPill {
         if let area {
             // A scroll view's bounds are its viewport, so this is where it sits on screen.
             var frame = area.convert(area.bounds, to: window)
-            frame.size.height -= bottomInset
+            frame.size.height = max(0, frame.size.height - bottomInset)
             let clipped = frame.intersection(safe)
             if !clipped.isEmpty { visible = clipped }
         }

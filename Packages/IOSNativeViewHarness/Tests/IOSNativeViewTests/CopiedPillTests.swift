@@ -116,6 +116,7 @@ final class CopiedPillTests: XCTestCase {
         let (hosted, textView) = try hostedText()
         defer { hosted.close() }
         let clock = PillClock()
+        defer { clock.endAll() }
         let presenter = IOSCopiedPill(timer: CopiedFeedbackTimer(sleep: clock.sleep))
         defer { presenter.remove() }
 
@@ -134,6 +135,7 @@ final class CopiedPillTests: XCTestCase {
         let (hosted, textView) = try hostedText()
         defer { hosted.close() }
         let clock = PillClock()
+        defer { clock.endAll() }
         let presenter = IOSCopiedPill(timer: CopiedFeedbackTimer(sleep: clock.sleep))
         defer { presenter.remove() }
 
@@ -149,21 +151,28 @@ final class CopiedPillTests: XCTestCase {
         XCTAssertEqual(pills(in: hosted.window).count, 1)
     }
 
-    func testThePillShowsAboveAPresentedSheet() throws {
+    /// A sheet is a view UIKit adds to the window over everything already there. This test window has no
+    /// scene, so a real presentation never attaches here; a covering view stands in for it.
+    func testThePillGoesAboveWhatCoversTheWindowAsASheetDoes() throws {
         clearSharedPill()
         defer { clearSharedPill() }
         let (hosted, _) = try hostedText()
         defer { hosted.close() }
-        let sheet = UIViewController()
-        hosted.controller.present(sheet, animated: false)
-        defer { sheet.dismiss(animated: false) }
-        XCTAssertTrue(spin { sheet.view.window === hosted.window })
-
+        let sheet = UIView(frame: hosted.window.bounds)
+        hosted.window.addSubview(sheet)
+        defer { sheet.removeFromSuperview() }
         let presenter = IOSCopiedPill()
         defer { presenter.remove() }
-        presenter.show(from: sheet.view)
 
-        XCTAssertTrue(hosted.window.subviews.last === presenter.pill)
+        presenter.show(from: sheet)
+        XCTAssertTrue(hosted.window.subviews.last === presenter.pill, "above a sheet already up")
+
+        let second = UIView(frame: hosted.window.bounds)
+        hosted.window.addSubview(second)
+        defer { second.removeFromSuperview() }
+        presenter.show(from: second)
+        XCTAssertTrue(hosted.window.subviews.last === presenter.pill, "raised above a sheet that came after it")
+        XCTAssertEqual(pills(in: hosted.window).count, 1)
     }
 
     // MARK: - Helpers
@@ -211,7 +220,7 @@ final class CopiedPillTests: XCTestCase {
 /// Waits that end only when the test says so.
 @MainActor
 private final class PillClock {
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [CheckedContinuation<Void, Never>?] = []
     var waits: Int { waiting.count }
 
     var sleep: CopiedFeedbackTimer.Sleep {
@@ -223,7 +232,13 @@ private final class PillClock {
     }
 
     func endWait(_ index: Int) {
-        waiting[index].resume()
+        waiting[index]?.resume()
+        waiting[index] = nil
+    }
+
+    /// Ends the waits a test left open, so their tasks do not outlive it.
+    func endAll() {
+        waiting.indices.forEach(endWait)
     }
 }
 
