@@ -63,6 +63,8 @@ public final class CompanionFailover {
     @ObservationIgnored private let primaryAuth: DeskAuthManager
     @ObservationIgnored private let companionAuth: DeskAuthManager
     @ObservationIgnored private let api: DeskAPIClient
+    @ObservationIgnored private let primaryAPI: DeskAPIClient
+    @ObservationIgnored private let transport: HTTPTransport
     @ObservationIgnored private let makeStore: @MainActor (DeskAuthManager) -> DeskStore
     @ObservationIgnored private var policy = CompanionFailoverPolicy()
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
@@ -84,6 +86,8 @@ public final class CompanionFailover {
         self.primaryAuth = primaryAuth
         self.companionAuth = companionAuth
         self.api = DeskAPIClient(auth: companionAuth, transport: transport)
+        self.primaryAPI = DeskAPIClient(auth: primaryAuth, transport: transport)
+        self.transport = transport
         self.makeStore = makeStore
         self.store = makeStore(primaryAuth)
     }
@@ -272,17 +276,25 @@ public final class CompanionFailover {
     /// wait for a host switch in flight: that switch is abandoned and both sign-ins are erased first.
     public func unpairAll() async {
         unpairs += 1
+        let thisUnpair = unpairs
         lastTransition?.cancel()
         lastTransition = nil
         let loading = loadingStore
         loadingStore = nil
         // No probe starts a switch while this runs.
         isSwitching = true
-        defer { isSwitching = false }
+        defer { if unpairs == thisUnpair { isSwitching = false } }
         dropCompanion()
+        // A host with private Spaces unlocked is told to lock them. The requests are built before the
+        // erase, which takes away what they need, and are never waited on.
+        let primaryLock = await primaryAPI.heldLocalLockRequest()
+        let companionLock = await api.heldLocalLockRequest()
         // The sign-ins go before anything that could take time.
         try? await primaryAuth.unpair()
         try? await companionAuth.unpair()
+        for request in [primaryLock, companionLock].compactMap({ $0 }) {
+            Task { [transport] in _ = try? await transport.data(for: request) }
+        }
         await loading?.abandon()
         let old = store
         if role == .primary {

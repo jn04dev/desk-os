@@ -368,6 +368,54 @@ struct CompanionFailoverTests {
         #expect(held.requests.count == requestsBefore)
     }
 
+    @Test(
+        "Unpair tells a host with private Spaces unlocked to lock them",
+        arguments: [DeskHostRole.primary, .companion]
+    )
+    func unpairLocksPrivateSpaces(unlockedOn host: DeskHostRole) async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        if host == .companion {
+            rig.hosts.set(primaryURL, up: false)
+            await rig.probe(2)
+        }
+        let auth = host == .primary ? rig.primaryAuth : rig.companionAuth
+        await auth.setLocalUnlockSession(token: "unlock", expiresAtEpochMs: 4_000_000_000_000)
+
+        await rig.failover.unpairAll()
+
+        func locks() -> [URLRequest] {
+            rig.hosts.transport.recordedRequests.filter { $0.url?.path == "/api/local-unlock" }
+        }
+        #expect(await pollUntil { !locks().isEmpty })
+        #expect(locks().count == 1)
+        #expect(locks().first?.httpMethod == "DELETE")
+        #expect(locks().first?.url?.host == (host == .primary ? primaryURL : companionURL).host)
+        #expect(locks().first?.value(forHTTPHeaderField: "Authorization") != nil)
+        rig.expectTokensStayedHome()
+    }
+
+    @Test("Unpair erases without waiting for the lock request, which carries the live session token")
+    func unpairDoesNotWaitForTheLock() async throws {
+        let held = HeldTransport()
+        held.holdNext("/api/local-unlock")
+        let rig = try await Rig(claims: held)
+        await rig.primaryAuth.setLocalUnlockSession(token: "unlock", expiresAtEpochMs: 4_000_000_000_000)
+        #expect(await rig.primaryAuth.setDeviceSession(token: "session-token", expiresAtEpochMs: 4_000_000_000_000))
+
+        var unpaired = false
+        let unpair = Task {
+            await rig.failover.unpairAll()
+            unpaired = true
+        }
+        #expect(await held.waitForHeld("/api/local-unlock"))
+        #expect(await pollUntil { unpaired })
+        #expect(!rig.primarySecrets.hasStoredValue(for: .bearerToken))
+        #expect(held.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer session-token")
+        held.release("/api/local-unlock", json: #"{"ok":true,"locked":true}"#)
+        await unpair.value
+    }
+
     @Test("A switch still waiting its turn when the phone is unpaired never starts")
     func unpairDropsQueuedSwitch() async throws {
         let rig = try await Rig()
