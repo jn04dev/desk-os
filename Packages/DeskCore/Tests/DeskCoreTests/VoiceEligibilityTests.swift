@@ -25,8 +25,8 @@ struct VoiceEligibilityTests {
         )
     }
 
-    private func space(_ label: String, panes: [Pane], local: Bool = false, athena: Bool = false, focused: Bool = false) -> Space {
-        Space(spaceKey: label.lowercased(), workspaceId: "w", number: 1, label: label, isAthena: athena, focused: focused, status: .idle, summary: "", checklist: [], checklistSource: .live, ctxPct: nil, activeOffload: nil, paneCount: panes.count, tabCount: 1, openDecisionCount: 0, blockedCount: 0, local: local, primaryPaneId: panes.first?.paneId, panes: panes, feed: [], artifacts: [], updatedAt: 0)
+    private func space(_ label: String, panes: [Pane], local: Bool = false, athena: Bool = false, focused: Bool = false, feed: [FeedItem] = []) -> Space {
+        Space(spaceKey: label.lowercased(), workspaceId: "w", number: 1, label: label, isAthena: athena, focused: focused, status: .idle, summary: "", checklist: [], checklistSource: .live, ctxPct: nil, activeOffload: nil, paneCount: panes.count, tabCount: 1, openDecisionCount: 0, blockedCount: 0, local: local, primaryPaneId: panes.first?.paneId, panes: panes, feed: feed, artifacts: [], updatedAt: 0)
     }
 
     @Test func decodesPaneStaleAgyBinaryStates() throws {
@@ -60,6 +60,22 @@ struct VoiceEligibilityTests {
         #expect(unknownAgent.foundAgent == .unknown)
         #expect(unknownAgent.spaceLabel == "LAB")
         #expect(unknownAgent.staleAgyBinary == nil)
+    }
+
+    @Test func oldPrivateMessagesDoNotLockThePublicMicrophone() {
+        let old = FeedItem(id: "old", paneId: "p", role: .assistant, text: "sealed", at: "2026-12-16T10:00:00.000Z", local: true)
+        let mixed = space("Mixed", panes: [pane(.agy)], feed: [old])
+        #expect(mixed.isPrivateLocal, "its private message is still hidden and not stored")
+        #expect(!mixed.isVoiceSealed)
+        #expect(mixed.voiceEligibility == .supported)
+
+        // One private pane is enough to keep Live Voice out.
+        let worker = space("Worker", panes: [pane(.agy), pane(.claude, local: true)])
+        #expect(worker.isVoiceSealed)
+        #expect(worker.voiceEligibility == .privateLocal)
+        #expect(!worker.supportsNativeCliVoice)
+        #expect(worker.voiceEligibility.headline == "Private local Space")
+        #expect(worker.voiceEligibility.explanation.contains("stays on the Mac"))
     }
 
     @Test func classifiesPrivateUnsupportedStaleAndSupportedSpaces() {

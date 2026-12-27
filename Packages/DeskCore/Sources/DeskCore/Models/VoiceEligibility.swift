@@ -23,7 +23,7 @@ public enum VoiceEligibility: Equatable, Sendable, Hashable {
     public var headline: String {
         switch self {
         case .supported: return "Live Voice is ready"
-        case .privateLocal: return "Live Voice is unavailable here"
+        case .privateLocal: return "Private local Space"
         case .staleAgyBinary: return "Quick refresh needed for Live Voice"
         case .unsupportedAgent: return "Live Voice requires a Gemini session"
         case .noLiveAgyPane: return "Live Voice requires a Gemini session"
@@ -35,7 +35,7 @@ public enum VoiceEligibility: Equatable, Sendable, Hashable {
         case .supported:
             return "This Space has an active Gemini session."
         case .privateLocal:
-            return "Private local Spaces stay sealed, so Live Voice cannot be enabled here."
+            return "Audio from this Space stays on the Mac, so Live Voice is off here. You can still type."
         case .staleAgyBinary(let label):
             let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
             let name = trimmed.isEmpty ? "This Space" : trimmed
@@ -62,7 +62,7 @@ public extension AgentKind {
 
 public extension Space {
     var voiceEligibility: VoiceEligibility {
-        VoiceEligibilityResolver.classify(label: label, isPrivateLocal: isPrivateLocal, panes: panes, primaryPane: primaryPane)
+        VoiceEligibilityResolver.classify(label: label, isVoiceSealed: isVoiceSealed, panes: panes, primaryPane: primaryPane)
     }
 
     var supportsVoiceTarget: Bool { voiceEligibility.isSupported }
@@ -70,13 +70,13 @@ public extension Space {
 
 public extension SpaceChromeSummary {
     var voiceEligibility: VoiceEligibility {
-        VoiceEligibilityResolver.classify(label: label, isPrivateLocal: isPrivateLocal, panes: panes, primaryPane: resolvedPane(id: primaryPaneId))
+        VoiceEligibilityResolver.classify(label: label, isVoiceSealed: isVoiceSealed, panes: panes, primaryPane: resolvedPane(id: primaryPaneId))
     }
 }
 
 public enum VoiceEligibilityResolver {
-    static func classify(label: String, isPrivateLocal: Bool, panes: [Pane], primaryPane: Pane?) -> VoiceEligibility {
-        if isPrivateLocal { return .privateLocal }
+    static func classify(label: String, isVoiceSealed: Bool, panes: [Pane], primaryPane: Pane?) -> VoiceEligibility {
+        if isVoiceSealed { return .privateLocal }
         let livePublicAgyPanes = panes.filter {
             $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local
         }

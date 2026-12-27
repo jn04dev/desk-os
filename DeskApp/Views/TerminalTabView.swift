@@ -121,7 +121,7 @@ struct TerminalTabView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.inkSecondary)
             }
-            if !store.voice.isOpen && space?.isPrivateLocal != true {
+            if !store.voice.isOpen && space?.isVoiceSealed != true {
                 Button {
                     DeskHaptics.medium()
                     Task { await store.voice.start(space: space) }

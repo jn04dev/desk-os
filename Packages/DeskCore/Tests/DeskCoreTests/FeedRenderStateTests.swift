@@ -140,14 +140,14 @@ struct FeedRenderStateTests {
         #expect(alpha.spaceLabel == "ALPHA")
         #expect(alpha.draft == "for alpha")
         #expect(alpha.isBusyTarget)
-        #expect(!alpha.isPrivateLocal)
+        #expect(!alpha.isVoiceSealed)
 
         store.selectedSpaceKey = "vault"
         let vault = FeedComposerInputs(store: store)
         #expect(vault.spaceKey == "vault")
         #expect(vault.draft.isEmpty)
         #expect(!vault.isBusyTarget)
-        #expect(vault.isPrivateLocal)
+        #expect(vault.isVoiceSealed)
         #expect(vault.voiceEligibility == .privateLocal)
     }
     // MARK: - Hidden behind Terminal or Files

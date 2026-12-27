@@ -852,11 +852,11 @@ private struct MacSpaceTopBar: View {
                         .lineLimit(1)
                         .layoutPriority(1)
 
-                    if space.isPrivateLocal {
+                    if space.isVoiceSealed {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(palette.inkTertiary)
-                            .help("Private local Space (Live Voice disabled)")
+                            .help("Private local Space: audio stays on the Mac, so Live Voice is off")
                     }
 
                     if space.isActivelyWorking {
@@ -1407,7 +1407,7 @@ private struct MacSidebarSpaceRow: View, Equatable {
                         .foregroundStyle(isSelected || attention != nil ? palette.inkPrimary : palette.inkSecondary)
                         .lineLimit(1)
 
-                    if space.isPrivateLocal {
+                    if space.isVoiceSealed {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 9.5))
                             .foregroundStyle(palette.inkTertiary)
@@ -1573,7 +1573,7 @@ private struct MacSidebarSpaceRow: View, Equatable {
                 }
                 .disabled(store.isRollingOver)
             }
-            if !space.isPrivateLocal {
+            if !space.isVoiceSealed {
                 Button(isVoiceTarget ? "Hang Up Live Voice" : "Start Live Voice Here") {
                     if isVoiceTarget {
                         store.voice.hangUp()

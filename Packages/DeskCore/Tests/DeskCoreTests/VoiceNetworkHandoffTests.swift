@@ -249,15 +249,56 @@ struct VoiceNetworkHandoffTests {
         let call = try await Call.start { voice in
             voice.offeredVoiceNames = ["Aoede", "Puck"]
             voice.preferredVoiceName = "Puck"
+            voice.offeredSpeakingRates = ["relaxed", "normal", "brisk", "fast"]
+            voice.preferredSpeakingRate = "brisk"
         }
         #expect(call.server.request(0)["voiceName"] as? String == "Puck")
+        #expect(call.server.request(0)["speakingRate"] as? String == "brisk")
         call.voice.preferredVoiceName = "Aoede"
+        call.voice.preferredSpeakingRate = "fast"
         call.dropConnection()
         #expect(await pollUntil { call.server.requestCount == 2 })
         #expect(call.server.request(1)["voiceName"] as? String == "Puck")
+        #expect(call.server.request(1)["speakingRate"] as? String == "brisk")
 
-        let older = try await Call.start { $0.preferredVoiceName = "Puck" }
+        let older = try await Call.start {
+            $0.preferredVoiceName = "Puck"
+            $0.preferredSpeakingRate = "brisk"
+        }
         #expect(older.server.request(0)["voiceName"] == nil)
+        #expect(older.server.request(0)["speakingRate"] == nil)
+    }
+
+    @Test("Handed-over and finished work reaches the progress pill, and is no error in the call")
+    func workEvents() async throws {
+        var events: [SpaceProgressTracker.VoiceEvent] = []
+        let call = try await Call.start { $0.workHandler = { events.append($0) } }
+        let ws = call.network.socket(0)
+        ws.push(#"{"type":"action_result","action":"dispatch_work","delivered":false,"label":"WEB","error":"no live agent"}"#)
+        ws.push(#"{"type":"action_result","action":"send_chat","delivered":true,"label":"WEB"}"#)
+        ws.push(#"{"type":"action_result","action":"dispatch_work","delivered":true,"label":"WEB"}"#)
+        #expect(await pollUntil { events.count == 1 })
+        let lines = call.voice.transcriptLines.count
+        call.voice.errorMessage = nil
+        ws.push(
+            #"{"type":"agent_completion","id":"done-1","spaceKey":"web","label":"WEB","paneId":"w2:p1","agent":"claude","finishedAt":"2026-12-27T10:00:00.000Z","durationMs":90000,"snippet":null}"#
+        )
+        #expect(await pollUntil { events.count == 2 })
+        #expect(events == [.dispatched(label: "WEB"), .finished(AgentCompletion(id: "done-1", spaceKey: "web", label: "WEB"))])
+        #expect(call.voice.errorMessage == nil)
+        #expect(call.voice.transcriptLines.count == lines)
+    }
+
+    @Test("An old private message does not end a call in a public Space. A private pane does")
+    func privateRowIsNoPrivateSpace() async throws {
+        let call = try await Call.start()
+        func snapshot(_ space: Space) -> DeskSnapshot { DeskChromeStateTests.snapshot([space]) }
+        let old = DeskChromeStateTests.item("old", "[Private local message hidden on remote view]", local: true)
+        call.voice.enforceLocalPrivacyGuard(snapshot: snapshot(DeskChromeStateTests.space("athena", number: 0, feed: [old])))
+        #expect(call.voice.isOpen)
+        call.voice.enforceLocalPrivacyGuard(snapshot: snapshot(Call.space("athena", isPrivate: true)))
+        #expect(!call.voice.isOpen)
+        #expect(call.voice.errorMessage?.contains("private local") == true)
     }
 
     /// Long enough for queued work to run, so that "nothing happened" means something.

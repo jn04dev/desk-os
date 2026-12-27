@@ -36,7 +36,8 @@ struct FeedComposerStateTests {
             isTargetPrivateLocal: true
         )
         #expect(idlePrivate == .voiceBlockedLocal)
-        #expect(idlePrivate.isDisabled)
+        #expect(!idlePrivate.isDisabled, "a tap says why the microphone is locked")
+        #expect(idlePrivate.explainsBlockedVoice)
         #expect(!idlePrivate.triggersVoiceHangUp)
 
         // Active Live Voice, empty draft: disabled Send (never Hang Up, never duplicate Voice start)

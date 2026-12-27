@@ -40,6 +40,7 @@ enum ChromeReaders {
         _ = summary.isAthena
         _ = summary.isProtectedSystemSpace
         _ = summary.isPrivateLocal
+        _ = summary.isVoiceSealed
         _ = summary.isActivelyWorking
         _ = summary.isBlocked
         _ = summary.openDecisionCount

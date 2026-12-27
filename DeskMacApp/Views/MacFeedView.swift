@@ -54,8 +54,9 @@ private struct MacVoiceEligibilityWarningCard: View {
 
     private var isStale: Bool { staleSpaceLabel != nil }
     private var showsRefreshButton: Bool { staleSpaceLabel != nil && canRollOver && onRollOver != nil }
-    private var accentColor: Color { isStale ? palette.waiting : palette.blocked }
-    private var iconName: String { isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill" }
+    private var isPrivate: Bool { eligibility == .privateLocal }
+    private var accentColor: Color { isPrivate ? palette.accent : (isStale ? palette.waiting : palette.blocked) }
+    private var iconName: String { isPrivate ? "lock.fill" : (isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill") }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -1120,7 +1121,7 @@ struct MacFeedView: View, Equatable {
         maxHeight: CGFloat,
         isCompactWidth: Bool
     ) -> some View {
-        let isPrivate = renderState.isPrivateLocal
+        let isPrivate = renderState.space?.isVoiceSealed ?? renderState.isPrivateLocal
         let isBusyTarget = renderState.isBusyTarget
         let spaceKeyForDraft = renderState.space?.spaceKey
         let hasDraftText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1322,26 +1323,23 @@ struct MacFeedView: View, Equatable {
                 } else {
                     let isStaleEligibility = renderState.space?.voiceEligibility.isStaleAgyBinary == true
                     Button {
-                        if action == .voiceBlockedUnsupported {
+                        if action.explainsBlockedVoice {
                             voiceEligibilityWarning = renderState.space?.voiceEligibility
                         } else if action == .startVoice, !isPrivate, !store.voice.isOpen {
                             Task { await store.voice.start(space: renderState.space) }
                         }
                     } label: {
-                        Image(systemName: action == .voiceBlockedLocal || action == .voiceBlockedUnsupported ? "mic.slash.fill" : "mic.fill")
+                        Image(systemName: action.explainsBlockedVoice ? "mic.slash.fill" : "mic.fill")
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(action == .voiceBlockedLocal || action == .voiceBlockedUnsupported ? palette.inkTertiary : .white)
+                            .foregroundStyle(action.explainsBlockedVoice ? palette.inkTertiary : .white)
                             .frame(width: 34, height: 34)
-                            .background(
-                                action == .voiceBlockedLocal || action == .voiceBlockedUnsupported ? palette.surfaceMuted : palette.voiceActive,
-                                in: Circle()
-                            )
+                            .background(action.explainsBlockedVoice ? palette.surfaceMuted : palette.voiceActive, in: Circle())
                     }
                     .buttonStyle(MacScalePressButtonStyle())
                     .disabled(action.isDisabled)
                     .help(
                         action == .voiceBlockedLocal
-                            ? "Live Voice is disabled on private local Spaces"
+                            ? "Private local Space: audio stays on the Mac"
                             : action == .voiceBlockedUnsupported
                                 ? (isStaleEligibility
                                     ? "Refresh Space after Gemini update to use Live Voice"
