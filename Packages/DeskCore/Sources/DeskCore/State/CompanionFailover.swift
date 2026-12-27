@@ -70,6 +70,10 @@ public final class CompanionFailover {
     @ObservationIgnored private var lastTransition: Task<Void, Never>?
     /// Bumped by every removal and unpair, so a pairing still in flight then keeps nothing.
     @ObservationIgnored private var removals = 0
+    /// Bumped by every unpair. A switch asked for before it must change nothing afterwards.
+    @ObservationIgnored private var unpairs = 0
+    /// The store a switch is loading and has not shown yet.
+    @ObservationIgnored private var loadingStore: DeskStore?
 
     public init(
         primaryAuth: DeskAuthManager,
@@ -105,9 +109,10 @@ public final class CompanionFailover {
     }
 
     public func loadCompanion() async {
+        let removalsBefore = removals
         let url = await companionAuth.loadPersistedState()?.serverURL
-        // A cancelled monitor must not bring back a companion that was removed meanwhile.
-        if !Task.isCancelled { companionURL = url }
+        // A late load must not bring back a companion that was removed meanwhile.
+        if !Task.isCancelled, removals == removalsBefore { companionURL = url }
     }
 
     /// One probe cycle. A live primary connection needs no request at all.
@@ -133,14 +138,15 @@ public final class CompanionFailover {
         (try? await api.health(baseURL: url))?.ok == true
     }
 
-    /// Switches, removals and unpairs run one at a time, in the order asked, so none can land in the
-    /// middle of another or be dropped.
+    /// Switches and removals run one at a time, in the order asked, so none can land in the middle of
+    /// another. An unpair does not wait here: it drops whatever was asked for before it.
     private func serially(_ transition: @escaping @MainActor () async -> Void) async {
         let previous = lastTransition
+        let unpairsBefore = unpairs
         // Unstructured, so that backgrounding mid-switch does not cancel the new store's first load.
         let next = Task {
             await previous?.value
-            await transition()
+            if unpairs == unpairsBefore { await transition() }
         }
         lastTransition = next
         await next.value
@@ -149,22 +155,31 @@ public final class CompanionFailover {
     /// Only ever called inside `serially`.
     private func switchHost(to next: DeskHostRole) async {
         guard next != role else { return }
+        // Read again after every wait: once the phone is unpaired, this switch touches nothing.
+        let unpairsBefore = unpairs
         isSwitching = true
-        defer { isSwitching = false }
+        defer { if unpairs == unpairsBefore { isSwitching = false } }
         let old = store
         // The old host goes quiet before the new one loads, so nothing of it arrives afterwards.
         await Self.disconnect(old)
+        guard unpairs == unpairsBefore else { return }
         let fresh = build(next)
+        loadingStore = fresh
         fresh.setAppPresentation(old.appPresentation)
         await fresh.bootstrap()
         // That host may have been removed or unpaired while this was loading.
         let auth = next == .primary ? primaryAuth : companionAuth
-        guard await auth.isPaired() else {
+        let stillPaired = await auth.isPaired()
+        guard unpairs == unpairsBefore else { return await fresh.abandon() }
+        loadingStore = nil
+        guard stillPaired else {
             policy = CompanionFailoverPolicy()
             await Self.disconnect(fresh)
+            guard unpairs == unpairsBefore else { return }
             guard next == .primary else { return await old.startLiveSync() }
             // Unpaired or revoked by the primary: the companion goes with it, and the pairing screen shows.
             await forgetCompanion()
+            guard unpairs == unpairsBefore else { return }
             publish(build(.primary), as: .primary, after: old)
             return
         }
@@ -253,26 +268,46 @@ public final class CompanionFailover {
         await serially { [self] in await switchHost(to: .primary) }
     }
 
-    /// Unpairs this device from both hosts. Works from either one, with the primary unreachable.
+    /// Unpairs this device from both hosts. Works from either one, with the primary unreachable, and does not
+    /// wait for a host switch in flight: that switch is abandoned and both sign-ins are erased first.
     public func unpairAll() async {
-        await forgetCompanion()
-        await serially { [self] in
-            let old = store
-            guard role == .companion else { return await old.unpair() }
-            await Self.disconnect(old)
+        unpairs += 1
+        lastTransition?.cancel()
+        lastTransition = nil
+        let loading = loadingStore
+        loadingStore = nil
+        // No probe starts a switch while this runs.
+        isSwitching = true
+        defer { isSwitching = false }
+        dropCompanion()
+        // The sign-ins go before anything that could take time.
+        try? await primaryAuth.unpair()
+        try? await companionAuth.unpair()
+        await loading?.abandon()
+        let old = store
+        if role == .primary {
+            await old.unpair()
+        } else {
+            await old.abandon()
             let primary = build(.primary)
             await primary.unpair()
             publish(primary, as: .primary, after: old)
         }
+        // A companion load that began while this ran may have read the address before it was erased.
+        companionURL = nil
     }
 
     /// Takes effect at once, ahead of any queued transition: a switch, load or pairing still in flight
     /// then finds no companion to use.
     private func forgetCompanion() async {
+        dropCompanion()
+        try? await companionAuth.unpair()
+    }
+
+    private func dropCompanion() {
         removals += 1
         stopMonitoring()
         companionURL = nil
         policy = CompanionFailoverPolicy()
-        try? await companionAuth.unpair()
     }
 }

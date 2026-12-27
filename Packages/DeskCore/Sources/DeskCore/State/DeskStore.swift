@@ -760,7 +760,11 @@ public final class DeskStore {
     public func bootstrap() async {
         // Scrub any stale temporary artifact exports left over from a prior crash or force-quit.
         DeskArtifactExporter.cleanupAll()
-        if let state = await auth.loadPersistedState() {
+        let generation = pairingGeneration
+        let persisted = await auth.loadPersistedState()
+        // Unpaired or abandoned while the Keychain was read: what was read is gone.
+        guard generation == pairingGeneration else { return }
+        if let state = persisted {
             isPaired = true
             serverURLString = state.serverURL.absoluteString
             pairedDevice = state.device
@@ -873,6 +877,20 @@ public final class DeskStore {
         roadmapGeneration &+= 1
         showToast("Connected to local Desk v2 (\(validatedServer.host ?? "127.0.0.1"))")
         await startLiveSync()
+    }
+
+    /// For a store `CompanionFailover` throws away when the phone is unpaired: nothing it has in flight may
+    /// apply or connect again. Saved state is left alone, as it may belong to a newer pairing by then.
+    func abandon() async {
+        pairingGeneration &+= 1
+        snapshotStreamGeneration &+= 1
+        isPaired = false
+        wakeAllStartupSnapshotWaiters()
+        lazyFeedFallbackTask?.cancel()
+        feedPrefetchTask?.cancel()
+        voice.hangUp()
+        await snapshotStream.stop()
+        await terminalStream.disconnect()
     }
 
     public func unpair() async {

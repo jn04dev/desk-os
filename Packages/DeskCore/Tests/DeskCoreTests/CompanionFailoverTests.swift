@@ -65,9 +65,16 @@ private final class TwoHosts: @unchecked Sendable {
     }
 }
 
+/// Every store the failover made, shown or not.
+@MainActor
+private final class BuiltStores {
+    var all: [DeskStore] = []
+}
+
 @MainActor
 private struct Rig {
     let hosts = TwoHosts()
+    let built = BuiltStores()
     let primarySecrets = InMemorySecretStore()
     let companionSecrets = InMemorySecretStore()
     let primaryAuth: DeskAuthManager
@@ -86,13 +93,14 @@ private struct Rig {
             device: nil
         )
         let hosts = self.hosts
+        let built = self.built
         let defaults = UserDefaults(suiteName: "desk.tests.companion.\(UUID().uuidString)")!
         failover = CompanionFailover(
             primaryAuth: primaryAuth,
             companionAuth: companionAuth,
             transport: claims ?? hosts.transport,
             makeStore: { auth in
-                DeskStore(
+                let store = DeskStore(
                     auth: auth,
                     transport: stores ?? hosts.transport,
                     wsFactory: hosts.socketFactory(),
@@ -100,6 +108,8 @@ private struct Rig {
                     defaults: defaults,
                     startupSnapshotFallbackDelay: 0
                 )
+                built.all.append(store)
+                return store
             }
         )
         await failover.store.bootstrap()
@@ -303,6 +313,76 @@ struct CompanionFailoverTests {
         #expect(rig.failover.store.isPaired == !unpairing)
         #expect(rig.failover.companionURL == nil)
         #expect(rig.primarySecrets.hasStoredValue(for: .bearerToken) == !unpairing)
+    }
+
+    @Test(
+        "Unpair erases the primary sign-in without waiting for a host switch, and the switch changes nothing",
+        arguments: [DeskHostRole.companion, .primary]
+    )
+    func unpairErasesAtOnce(switchingTo next: DeskHostRole) async throws {
+        let held = HeldTransport()
+        let rig = try await Rig(stores: held)
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        if next == .primary {
+            await rig.probe(2)
+            rig.hosts.set(primaryURL, up: true)
+        }
+        await rig.probe(1)
+        held.holdNext("/api/snapshot")
+        let switching = Task { await rig.failover.probe() }
+        #expect(await held.waitForHeld("/api/snapshot"))
+        let loading = try #require(rig.built.all.last)
+        #expect(loading !== rig.failover.store)
+
+        var unpaired = false
+        let unpair = Task {
+            await rig.failover.unpairAll()
+            unpaired = true
+        }
+        // All of this while the new host is still loading.
+        #expect(await pollUntil { unpaired })
+        #expect(!rig.primarySecrets.hasStoredValue(for: .bearerToken))
+        #expect(!rig.primarySecrets.hasStoredValue(for: .activePairing))
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
+        #expect(!rig.failover.store.isPaired)
+        #expect(rig.failover.role == .primary)
+        #expect(rig.failover.companionURL == nil)
+        // The store that was still loading is finished too, not only the one on screen.
+        #expect(!loading.isPaired)
+
+        let shown = rig.failover.store
+        let requestsBefore = held.requests.count
+        held.release("/api/snapshot", with: (try JSONEncoder().encode(snapshot), 200))
+        await switching.value
+        await unpair.value
+
+        #expect(rig.failover.store === shown)
+        #expect(!rig.failover.store.isPaired)
+        #expect(rig.failover.store.snapshot.spaces.isEmpty)
+        #expect(!loading.isPaired)
+        #expect(loading.snapshot.spaces.isEmpty)
+        #expect(rig.failover.role == .primary)
+        #expect(!rig.primarySecrets.hasStoredValue(for: .bearerToken))
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
+        #expect(held.requests.count == requestsBefore)
+    }
+
+    @Test("A switch still waiting its turn when the phone is unpaired never starts")
+    func unpairDropsQueuedSwitch() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(1)
+        let probing = Task { await rig.failover.probe() }
+        let unpair = Task { await rig.failover.unpairAll() }
+        await probing.value
+        await unpair.value
+
+        #expect(rig.failover.role == .primary)
+        #expect(!rig.failover.store.isPaired)
+        #expect(!rig.primarySecrets.hasStoredValue(for: .bearerToken))
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
     }
 
     @Test("A primary pairing found gone on the way back takes the companion with it")
