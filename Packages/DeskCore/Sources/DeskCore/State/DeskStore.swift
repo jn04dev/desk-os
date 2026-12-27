@@ -59,6 +59,8 @@ public final class DeskStore {
     public let voice: VoiceSessionController
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
+    /// Past agent sessions and their storage limits (JND-149).
+    public let agentMemory: AgentMemoryStore
     public weak var notifier: DeskAlertNotifier?
     /// Set on a companion host's store (`CompanionFailover`): being forgotten there drops only that pairing,
     /// not the app's local data.
@@ -370,6 +372,7 @@ public final class DeskStore {
         self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
         self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
         self.masterFiles = MasterFileIndexStore(api: self.api)
+        self.agentMemory = AgentMemoryStore(api: self.api)
         self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
         self.defaults = defaults
         self.nowProvider = nowProvider
@@ -818,6 +821,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -868,6 +872,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -936,6 +941,7 @@ public final class DeskStore {
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         isLoadingRoadmap = false
@@ -1168,6 +1174,7 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
             masterFiles.reset()
+            agentMemory.reset()
         }
         dropPrivateContentCopies()
         DeskArtifactExporter.cleanupAll()

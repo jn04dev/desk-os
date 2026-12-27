@@ -214,6 +214,8 @@ struct MacSettingsSheet: View {
                     }
                 }
 
+                MacAgentMemorySection(store: store)
+
                 MacKrispGuardSection()
 
                 Section("Updates") {
