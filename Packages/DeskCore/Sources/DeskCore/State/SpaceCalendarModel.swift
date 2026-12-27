@@ -37,6 +37,7 @@ public final class SpaceCalendarModel: PrivateContentHolder {
     /// brings what the server lets a locked device see.
     func dropPrivateContent() {
         entries = []
+        selection = nil
         loadCount += 1
         isLoading = false
     }
@@ -65,7 +66,8 @@ public final class SpaceCalendarModel: PrivateContentHolder {
     }
 
     public var monthTitle: String {
-        month.start(calendar: calendar).formatted(.dateTime.month(.wide).year())
+        let style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
+        return month.start(calendar: calendar).formatted(style.month(.wide).year())
     }
 
     /// The same choice again takes it back.
@@ -103,7 +105,7 @@ public final class SpaceCalendarModel: PrivateContentHolder {
         isLoading = false
         loadFailed = answer == nil
         if let answer {
-            entries = answer.entries
+            entries = store.visible(answer.entries)
             isTruncated = answer.truncated
         }
     }
@@ -130,6 +132,13 @@ public final class SpaceCalendarModel: PrivateContentHolder {
 }
 
 extension DeskStore {
+    /// The server hides these already. This holds the app to it as well, as for every other private content.
+    func visible(_ entries: [CalendarEntry]) -> [CalendarEntry] {
+        guard !canAccessLocalSpaces else { return entries }
+        let privateIds = Set(snapshot.spaces.lazy.filter(\.isPrivateLocal).map(\.workspaceId))
+        return entries.filter { !$0.local && !privateIds.contains($0.workspaceId) }
+    }
+
     func loadCalendar(_ range: DateInterval) async -> CalendarResponse? {
         await ask(isPrivate: false, failure: nil) { pairing in
             try await self.api.fetchCalendar(range, expectedPairingGeneration: pairing)

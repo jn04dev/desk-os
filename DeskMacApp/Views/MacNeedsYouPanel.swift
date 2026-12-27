@@ -46,14 +46,14 @@ final class MacNeedsYouPanel: NSPanel {
         contentView = host
         let size = NSSize(width: Self.width, height: host.fittingSize.height)
         // Lower right, away from the notification banners.
-        let screen = NSScreen.main?.visibleFrame ?? .zero
+        let screens = NSScreen.screens
+        let screen = (NSScreen.main ?? screens.first)?.visibleFrame ?? .zero
         let standard = NSRect(
             origin: NSPoint(x: screen.maxX - Self.margin - size.width, y: screen.minY + Self.margin),
             size: size
         )
         let moved = corner.map { NSRect(origin: NSPoint(x: $0.x - size.width, y: $0.y), size: size) }
         // The display it was moved to can be gone.
-        let screens = NSScreen.screens
         let place = moved.flatMap { frame in
             screens.isEmpty || screens.contains { $0.visibleFrame.intersects(frame) } ? frame : nil
         }

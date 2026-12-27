@@ -112,6 +112,7 @@ struct SpaceCalendarTests {
         #expect(model.listedEntries.count == 2)
 
         await model.showMonth(offset: -1)
+        #expect(model.monthTitle.contains("2026"))
         #expect(model.month == CalendarMonth(year: 2026, month: 11) && model.listedEntries.map(\.id) == ["n"])
         await model.showToday()
         #expect(model.selection == .day(Self.calendar.startOfDay(for: Self.date(16))))
@@ -140,10 +141,16 @@ struct SpaceCalendarTests {
         await model.load()
         #expect(model.entries.count == 3)
         let key = model.reloadKey
+        model.select(.entry("secret"))
         await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
-        #expect(model.entries.isEmpty && model.reloadKey != key)
+        #expect(model.entries.isEmpty && model.selection == nil && model.reloadKey != key)
         await model.load()
         #expect(!model.loadFailed && !model.entries.isEmpty, "a locked device still has a calendar")
+        store.handleSnapshotEvent(.snapshot(SpaceInboxTests.fleet(SpaceInboxTests.inbox(), alphaLocal: true, locks: true, generatedAt: 1_200)))
+        store.setPairedForTesting(false)
+        await model.load()
+        #expect(model.entries.map(\.id) == ["beta"], "whatever the server sends")
+        store.setPairedForTesting(true)
 
         // An answer from before a lock is dropped.
         async let late: Void = model.load()

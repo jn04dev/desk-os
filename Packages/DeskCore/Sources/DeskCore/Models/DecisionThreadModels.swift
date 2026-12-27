@@ -138,15 +138,6 @@ public struct DecisionThreads: Codable, Sendable, Hashable {
             )
         })
     }
-
-    func replacing(_ thread: DecisionThread) -> DecisionThreads {
-        guard let index = items.firstIndex(where: { $0.decisionId == thread.decisionId }) else { return self }
-        // An answer that arrives after a newer snapshot must not bring an older draft back.
-        if (thread.draft?.revision ?? 0) < (items[index].draft?.revision ?? 0) { return self }
-        var next = items
-        next[index] = thread
-        return DecisionThreads(next)
-    }
 }
 
 // MARK: - Since you looked
