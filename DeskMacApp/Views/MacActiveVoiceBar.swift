@@ -276,18 +276,19 @@ struct MacActiveVoiceBar: View {
     private func pendingConfirmStrip(_ confirm: VoicePendingConfirm) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(confirm.kind == .decision ? "CONFIRM DECISION" : "CONFIRM VOICE SEND") • \(confirm.space)")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(palette.accent)
-                Text(confirm.text)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.inkPrimary)
-                    .lineLimit(2)
+                Text(
+                    "\(confirm.cardTitle) • \(confirm.space)"
+                        + (voice.pendingConfirms.count > 1 ? " • 1 of \(voice.pendingConfirms.count)" : "")
+                )
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.8)
+                .foregroundStyle(palette.accent)
+                MacConfirmCardText(text: confirm.text, ink: palette.inkPrimary, hint: palette.inkSecondary)
+                    .id(confirm.confirmId)
             }
             Spacer()
             Button("Approve") {
-                Task { await voice.resolvePendingConfirm(approved: true) }
+                Task { await voice.resolvePendingConfirm(confirmId: confirm.confirmId, approved: true) }
             }
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.black)
@@ -297,7 +298,7 @@ struct MacActiveVoiceBar: View {
             .buttonStyle(MacScalePressButtonStyle())
 
             Button("Cancel") {
-                Task { await voice.resolvePendingConfirm(approved: false) }
+                Task { await voice.resolvePendingConfirm(confirmId: confirm.confirmId, approved: false) }
             }
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(palette.inkPrimary)
@@ -369,6 +370,36 @@ struct MacActiveVoiceBar: View {
 /// Live meter: the newest `barCount` levels as one Core Animation shape. New levels go straight from the
 /// controller to the layer, up to 30 times a second. Drawn by SwiftUI, each one would make the window's
 /// `NSHostingView` render again, with the whole Feed in it (see `MacMotionDecorationView`).
+/// The whole text of a confirmation card. Approving sends all of it, so none of it is cut off: a long one
+/// scrolls, and says so.
+private struct MacConfirmCardText: View {
+    let text: String
+    let ink: Color
+    let hint: Color
+    private let maxHeight: CGFloat = 120
+    @State private var textHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ink)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+            }
+            .frame(height: min(max(textHeight, 17), maxHeight))
+            .scrollBounceBehavior(.basedOnSize)
+            if textHeight > maxHeight {
+                Text("Scroll to read all \(text.count) characters")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hint)
+            }
+        }
+    }
+}
+
 private struct MacVoiceWaveformView: NSViewRepresentable {
     let voice: VoiceSessionController
     let barCount: Int
