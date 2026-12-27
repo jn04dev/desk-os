@@ -206,7 +206,10 @@ public final class VoiceSessionController {
     /// Desk Server runs on this same Mac and `agy` uses the Mac's own mic and speakers: no AVAudioEngine, no mute.
     public private(set) var isDirectLocalAudio: Bool = false
 
-    public private(set) var pendingConfirm: VoicePendingConfirm?
+    private var confirmQueue = VoiceConfirmQueue()
+    /// Every card waiting for an answer, oldest first. Only `pendingConfirm` can be answered.
+    public var pendingConfirms: [VoicePendingConfirm] { confirmQueue.cards }
+    public var pendingConfirm: VoicePendingConfirm? { confirmQueue.first }
     public private(set) var transcriptLines: [VoiceLine] = []
     /// Meter bars, oldest first, published at most 30 times a second (`VoiceLevelMeter`).
     public private(set) var waveformBars: [Float] = VoiceLevelMeter.idleBars
@@ -750,13 +753,16 @@ public final class VoiceSessionController {
         audioEngine.setPlaybackVolume(clamped)
     }
 
-    public func resolvePendingConfirm(approved: Bool) async {
-        guard let confirm = pendingConfirm else { return }
-        pendingConfirm = nil
+    /// Answers the shown card. A view passes the `confirmId` it drew, so that a tap never answers another card.
+    public func resolvePendingConfirm(confirmId: String? = nil, approved: Bool) async {
+        guard let entry = confirmQueue.take(confirmId: confirmId, approved: approved, now: monotonicClock()) else { return }
+        let confirm = entry.confirm
         if isReconnecting || handoff.phase == .probing {
             // The answer must not vanish into a dead connection: send it on its own, and ask again if that fails.
             let sent = try? await api.confirmVoiceAction(confirmId: confirm.confirmId, approved: approved)
-            if sent == nil, isOpen, pendingConfirm == nil { pendingConfirm = confirm }
+            if sent == nil, isOpen, !confirmQueue.putBack(entry, now: monotonicClock()) {
+                appendTranscriptLine(role: .desk, text: "Your answer may not have arrived. Check the Space before asking again.")
+            }
         } else if isOpen {
             if confirm.kind == .decision {
                 sendCommand(.confirmDecision(confirmId: confirm.confirmId, approved: approved))
@@ -765,6 +771,20 @@ public final class VoiceSessionController {
             }
         } else {
             _ = try? await api.confirmVoiceAction(confirmId: confirm.confirmId, approved: approved)
+        }
+    }
+
+    private func queueConfirm(_ confirm: VoicePendingConfirm) {
+        confirmQueue.add(confirm, now: monotonicClock())
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(VoiceConfirmQueue.lifetime))
+            self?.dropExpiredConfirms()
+        }
+    }
+
+    func dropExpiredConfirms() {
+        if confirmQueue.dropExpired(now: monotonicClock()) {
+            appendTranscriptLine(role: .desk, text: "Confirmation expired. Nothing was sent.")
         }
     }
 
@@ -839,7 +859,7 @@ public final class VoiceSessionController {
         lastSendError = nil
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
-        pendingConfirm = nil
+        confirmQueue.clear()
         if waveformBars != VoiceLevelMeter.idleBars {
             waveformBars = VoiceLevelMeter.idleBars
         }
@@ -1349,7 +1369,7 @@ public final class VoiceSessionController {
             appendTranscriptLine(role: .assistant, text: text)
 
         case .confirmDecision(let confirm), .confirmSend(let confirm):
-            self.pendingConfirm = confirm
+            queueConfirm(confirm)
 
         case .decisionResult(let ok, let cancelled, _, _, let error):
             if let error, !ok {
@@ -1361,10 +1381,14 @@ public final class VoiceSessionController {
             }
 
         case .actionResult(let action, let delivered, let cancelled, let label, let error):
-            if let error, delivered != true {
-                self.errorMessage = "Voice action failed: The request could not be completed. Try again."
+            let isTask = action == "dispatch_work"
+            if error != nil, delivered != true {
+                // "Try again" would be wrong for a task: an unconfirmed one may have arrived.
+                self.errorMessage = isTask
+                    ? "The task may not have started. Check the Space before asking again."
+                    : "Voice action failed: The request could not be completed. Try again."
             } else if cancelled == true {
-                appendTranscriptLine(role: .desk, text: "\(action) cancelled.")
+                appendTranscriptLine(role: .desk, text: isTask ? "Task cancelled." : "\(action) cancelled.")
             } else if delivered == true {
                 appendTranscriptLine(role: .desk, text: "Delivered to \(label ?? targetLabel).")
                 if action == "dispatch_work" { workHandler?(.dispatched(label: label ?? targetLabel)) }
