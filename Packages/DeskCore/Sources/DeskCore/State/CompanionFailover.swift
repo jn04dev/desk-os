@@ -305,7 +305,9 @@ public final class CompanionFailover {
             await primary.unpair()
             publish(primary, as: .primary, after: old)
         }
-        // A companion load that began while this ran may have read the address before it was erased.
+        // A companion load that began while this ran may have read the address before it was erased: it is
+        // dropped whether it finishes before this or after.
+        removals += 1
         companionURL = nil
     }
 
