@@ -12,11 +12,13 @@ public enum DeskHostRole: String, Sendable, Equatable {
 public enum CompanionPairingError: Error, LocalizedError, Equatable, Sendable {
     case notPaired
     case sameAsPrimary
+    case cancelled
 
     public var errorDescription: String? {
         switch self {
         case .notPaired: return "Pair with your main Desk host first."
         case .sameAsPrimary: return "That is your main Desk host. Enter the companion's address."
+        case .cancelled: return "Pairing stopped because this iPhone or the companion was unpaired."
         }
     }
 }
@@ -65,6 +67,9 @@ public final class CompanionFailover {
     @ObservationIgnored private var policy = CompanionFailoverPolicy()
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
     @ObservationIgnored private var isSwitching = false
+    @ObservationIgnored private var lastTransition: Task<Void, Never>?
+    /// Bumped by every removal and unpair, so a pairing still in flight then keeps nothing.
+    @ObservationIgnored private var removals = 0
 
     public init(
         primaryAuth: DeskAuthManager,
@@ -118,40 +123,67 @@ public final class CompanionFailover {
         let primaryUp = await isReachable(await primaryAuth.currentServerURL())
         var companionUp = false
         if role == .primary, !primaryUp { companionUp = await isReachable(companionURL) }
-        // Unpaired or removed while the probe was out.
-        guard self.companionURL == companionURL, store.isPaired else { return }
+        // Backgrounded, unpaired or removed while the probe was out: its answers mean nothing.
+        guard !Task.isCancelled, !isSwitching, self.companionURL == companionURL, store.isPaired else { return }
         let next = policy.observe(primaryReachable: primaryUp, companionReachable: companionUp)
-        // Unstructured, so that backgrounding mid-switch does not cancel the new store's first load.
-        if next != role { await Task { await self.switchHost(to: next) }.value }
+        if next != role { await serially { [self] in await switchHost(to: next) } }
     }
 
     private func isReachable(_ url: URL) async -> Bool {
         (try? await api.health(baseURL: url))?.ok == true
     }
 
+    /// Switches, removals and unpairs run one at a time, in the order asked, so none can land in the
+    /// middle of another or be dropped.
+    private func serially(_ transition: @escaping @MainActor () async -> Void) async {
+        let previous = lastTransition
+        // Unstructured, so that backgrounding mid-switch does not cancel the new store's first load.
+        let next = Task {
+            await previous?.value
+            await transition()
+        }
+        lastTransition = next
+        await next.value
+    }
+
+    /// Only ever called inside `serially`.
     private func switchHost(to next: DeskHostRole) async {
-        guard !isSwitching else { return }
+        guard next != role else { return }
         isSwitching = true
         defer { isSwitching = false }
         let old = store
+        // The old host goes quiet before the new one loads, so nothing of it arrives afterwards.
+        await Self.disconnect(old)
         let fresh = build(next)
         fresh.setAppPresentation(old.appPresentation)
-        old.voice.hangUp()
         await fresh.bootstrap()
         // That host may have been removed or unpaired while this was loading.
         let auth = next == .primary ? primaryAuth : companionAuth
         guard await auth.isPaired() else {
             policy = CompanionFailoverPolicy()
             await Self.disconnect(fresh)
+            guard next == .primary else { return await old.startLiveSync() }
+            // Unpaired or revoked by the primary: the companion goes with it, and the pairing screen shows.
+            await forgetCompanion()
+            publish(build(.primary), as: .primary, after: old)
             return
         }
-        // Unsent text follows the user.
-        for key in old.composerDrafts.activeSpaceKeys {
+        // Unsent text follows the user, but only for Spaces the old host showed as not private.
+        let shareable = Set(old.snapshot.spaces.filter { !$0.isPrivateLocal }.map(\.spaceKey))
+        for key in old.composerDrafts.activeSpaceKeys where shareable.contains(key) {
             fresh.setComposerDraft(old.composerDraft(for: key), for: key)
         }
-        store = fresh
-        role = next
+        publish(fresh, as: next, after: old)
+        // The old host's screen was still up while the new one loaded and may have reconnected.
         await Self.disconnect(old)
+    }
+
+    private func publish(_ next: DeskStore, as role: DeskHostRole, after old: DeskStore) {
+        next.setAppPresentation(old.appPresentation)
+        // Text styled for the old host's messages is not kept for the new one.
+        FeedFinishedTextStore.shared.removeAll()
+        store = next
+        self.role = role
     }
 
     private func build(_ role: DeskHostRole) -> DeskStore {
@@ -189,6 +221,7 @@ public final class CompanionFailover {
             throw CompanionPairingError.sameAsPrimary
         }
         let label = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let removalsBefore = removals
         let response = try await api.claim(
             baseURL: server,
             code: parsed.code,
@@ -197,12 +230,18 @@ public final class CompanionFailover {
         guard response.ok, let token = response.token, !token.isEmpty else {
             throw AuthStateError.serverRejected(response.error ?? "Pairing failed. Get a fresh code on the companion.")
         }
+        guard await primaryAuth.isPaired(), removals == removalsBefore else { throw CompanionPairingError.cancelled }
         try await companionAuth.savePairing(
             serverURL: server,
             bearerToken: token,
             localUnlockSecret: nil,
             device: response.device
         )
+        // Checked again: an unpair may have run while the credential was being saved.
+        guard await primaryAuth.isPaired(), removals == removalsBefore else {
+            try? await companionAuth.unpair()
+            throw CompanionPairingError.cancelled
+        }
         policy = CompanionFailoverPolicy()
         companionURL = server
         startMonitoring()
@@ -210,28 +249,30 @@ public final class CompanionFailover {
 
     /// Forgets the companion and goes back to the primary.
     public func removeCompanion() async {
-        stopMonitoring()
-        companionURL = nil
-        policy = CompanionFailoverPolicy()
-        // Credentials first: a switch or a load still in flight then finds nothing to use.
-        try? await companionAuth.unpair()
-        if role == .companion { await switchHost(to: .primary) }
+        await forgetCompanion()
+        await serially { [self] in await switchHost(to: .primary) }
     }
 
     /// Unpairs this device from both hosts. Works from either one, with the primary unreachable.
     public func unpairAll() async {
+        await forgetCompanion()
+        await serially { [self] in
+            let old = store
+            guard role == .companion else { return await old.unpair() }
+            await Self.disconnect(old)
+            let primary = build(.primary)
+            await primary.unpair()
+            publish(primary, as: .primary, after: old)
+        }
+    }
+
+    /// Takes effect at once, ahead of any queued transition: a switch, load or pairing still in flight
+    /// then finds no companion to use.
+    private func forgetCompanion() async {
+        removals += 1
         stopMonitoring()
         companionURL = nil
         policy = CompanionFailoverPolicy()
-        let old = store
-        let primary = role == .primary ? old : build(.primary)
-        await primary.unpair()
-        store = primary
-        role = .primary
-        if old !== primary {
-            primary.setAppPresentation(old.appPresentation)
-            await Self.disconnect(old)
-        }
         try? await companionAuth.unpair()
     }
 }

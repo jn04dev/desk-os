@@ -49,10 +49,7 @@ struct DeskIOSApp: App {
                 }
                 .environment(failover)
                 .onAppear { attach(store) }
-                .onChange(of: ObjectIdentifier(store)) {
-                    FeedFinishedTextStore.shared.removeAll()
-                    attach(store)
-                }
+                .onChange(of: ObjectIdentifier(store)) { attach(store) }
                 .onChange(of: store.isPaired) { wasPaired, isPaired in
                     // Unpaired or revoked by the primary: the companion goes with it.
                     if wasPaired, !isPaired, failover.role == .primary {

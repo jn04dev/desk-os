@@ -5,6 +5,23 @@ import Testing
 private let primaryURL = URL(string: "https://primary.example.ts.net")!
 private let companionURL = URL(string: "https://companion.example.ts.net")!
 
+private func space(_ key: String, local: Bool) -> Space {
+    Space(
+        spaceKey: key, workspaceId: "w-\(key)", number: 1, label: key, isAthena: false, focused: false,
+        status: .waiting, summary: "", checklist: [], checklistSource: .live, ctxPct: 0, activeOffload: nil,
+        paneCount: 0, tabCount: 0, openDecisionCount: 0, blockedCount: 0, local: local, primaryPaneId: "p",
+        panes: [], feed: [], artifacts: [], updatedAt: 0
+    )
+}
+
+/// Both fake hosts show the same two Spaces.
+private let snapshot = DeskSnapshot(
+    schemaVersion: "desk-v2-1", generatedAt: 1, port: 8766, portKind: .remote, herdrOnline: true,
+    herdrError: nil, spaces: [space("space-a", local: false), space("space-private", local: true)],
+    decisions: [], permissions: [], rolloverCandidates: [], voice: .standby, telemetry: .empty,
+    reviewQueue: nil, security: nil
+)
+
 /// Two fake hosts behind one transport: which of them answer health checks, and every request made.
 private final class TwoHosts: @unchecked Sendable {
     private let lock = NSLock()
@@ -17,6 +34,8 @@ private final class TwoHosts: @unchecked Sendable {
             let host = request.url?.host ?? ""
             if lock.withLock({ downHosts.contains(host) }) { throw URLError(.cannotConnectToHost) }
             switch request.url?.path ?? "" {
+            case "/api/snapshot":
+                return (try JSONEncoder().encode(snapshot), 200)
             case "/api/health":
                 return (Data(#"{"ok":true,"service":"desk-v2"}"#.utf8), 200)
             case "/api/claim":
@@ -55,7 +74,9 @@ private struct Rig {
     let companionAuth: DeskAuthManager
     let failover: CompanionFailover
 
-    init() async throws {
+    /// `claims`, when given, carries the failover's own requests (health checks and the pairing claim);
+    /// `stores` carries the stores' requests.
+    init(claims: HTTPTransport? = nil, stores: HTTPTransport? = nil) async throws {
         primaryAuth = DeskAuthManager(secretStore: primarySecrets, hardwareKeyStore: InMemoryHardwareKeyStore())
         companionAuth = DeskAuthManager(secretStore: companionSecrets, hardwareKeyStore: InMemoryHardwareKeyStore())
         try await primaryAuth.savePairing(
@@ -69,11 +90,11 @@ private struct Rig {
         failover = CompanionFailover(
             primaryAuth: primaryAuth,
             companionAuth: companionAuth,
-            transport: hosts.transport,
+            transport: claims ?? hosts.transport,
             makeStore: { auth in
                 DeskStore(
                     auth: auth,
-                    transport: hosts.transport,
+                    transport: stores ?? hosts.transport,
                     wsFactory: hosts.socketFactory(),
                     audioEngine: MockAudioDuplexEngine(),
                     defaults: defaults,
@@ -188,6 +209,10 @@ struct CompanionFailoverTests {
         let rig = try await Rig()
         try await rig.pairCompanion()
         rig.failover.store.setComposerDraft("half a thought", for: "space-a")
+        rig.failover.store.setComposerDraft("about private work", for: "space-private")
+        rig.failover.store.setComposerDraft("for a Space nobody shows", for: "space-gone")
+        let styled = FeedTextKey(text: "from the primary \(UUID())", fontSize: 13, isDark: true)
+        _ = FeedFinishedTextStore.shared.text(for: styled) { NSAttributedString(string: styled.text) }
 
         rig.hosts.set(primaryURL, up: false)
         await rig.probe(1)
@@ -196,6 +221,9 @@ struct CompanionFailoverTests {
         #expect(rig.failover.role == .companion)
         #expect(URL(string: rig.failover.store.serverURLString)?.host == companionURL.host)
         #expect(rig.failover.store.composerDraft(for: "space-a") == "half a thought")
+        #expect(rig.failover.store.composerDraft(for: "space-private").isEmpty)
+        #expect(rig.failover.store.composerDraft(for: "space-gone").isEmpty)
+        #expect(!FeedFinishedTextStore.shared.holds(styled))
 
         rig.hosts.set(primaryURL, up: true)
         await rig.probe(2)
@@ -230,6 +258,67 @@ struct CompanionFailoverTests {
         #expect(rig.primarySecrets.hasStoredValue(for: .bearerToken))
         await rig.failover.loadCompanion()
         #expect(rig.failover.companionURL == nil)
+    }
+
+    @Test("A pairing still in flight when the phone is unpaired keeps no credential")
+    func unpairDuringPairing() async throws {
+        let held = HeldTransport()
+        held.holdNext("/api/claim")
+        let rig = try await Rig(claims: held)
+        let pairing = Task { try await rig.pairCompanion() }
+        #expect(await held.waitForHeld("/api/claim"))
+        await rig.failover.unpairAll()
+        let device = #"{"id":"dev-c","label":"Desk iPhone","pairedAt":0,"lastUsedAt":0,"expiresAt":4000000000000}"#
+        held.release("/api/claim", json: #"{"ok":true,"token":"companion-token","device":\#(device)}"#)
+
+        await #expect(throws: CompanionPairingError.cancelled) { try await pairing.value }
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
+        #expect(rig.failover.companionURL == nil)
+    }
+
+    @Test(
+        "Unpairing or removing while the companion is still loading ends on the primary",
+        arguments: [true, false]
+    )
+    func changeDuringSwitch(unpairing: Bool) async throws {
+        let held = HeldTransport()
+        let rig = try await Rig(stores: held)
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(1)
+        held.holdNext("/api/snapshot")
+        let switching = Task { await rig.failover.probe() }
+        #expect(await held.waitForHeld("/api/snapshot"))
+
+        let change = Task {
+            if unpairing { await rig.failover.unpairAll() } else { await rig.failover.removeCompanion() }
+        }
+        // The credential goes at once, while the switch is still in flight.
+        #expect(await pollUntil { !rig.companionSecrets.hasStoredValue(for: .bearerToken) })
+        held.release("/api/snapshot", json: "{}", status: 503)
+        await switching.value
+        await change.value
+
+        #expect(rig.failover.role == .primary)
+        #expect(rig.failover.store.isPaired == !unpairing)
+        #expect(rig.failover.companionURL == nil)
+        #expect(rig.primarySecrets.hasStoredValue(for: .bearerToken) == !unpairing)
+    }
+
+    @Test("A primary pairing found gone on the way back takes the companion with it")
+    func primaryGoneOnReturn() async throws {
+        let rig = try await Rig()
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(2)
+        try await rig.primaryAuth.unpair()
+        rig.hosts.set(primaryURL, up: true)
+        await rig.probe(2)
+
+        #expect(rig.failover.role == .primary)
+        #expect(!rig.failover.store.isPaired)
+        #expect(rig.failover.companionURL == nil)
+        #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
     }
 
     @Test("A companion that forgets this phone does not unpair the primary")
