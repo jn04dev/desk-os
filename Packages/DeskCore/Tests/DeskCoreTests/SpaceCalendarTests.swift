@@ -48,8 +48,10 @@ struct SpaceCalendarTests {
         let layout = Self.layout([Self.entry("a", Self.date(11, hour: 23), Self.date(15))])
         let first = try #require(layout.weeks[1].bars.first)
         let second = try #require(layout.weeks[2].bars.first)
-        #expect([first.startColumn, first.endColumn] == [4, 6] && first.continuesAfter && !first.continuesBefore)
-        #expect([second.startColumn, second.endColumn] == [0, 1] && second.continuesBefore && !second.continuesAfter)
+        #expect(first.startColumn == 4 && first.endColumn == 6)
+        #expect(first.continuesAfter && !first.continuesBefore)
+        #expect(second.startColumn == 0 && second.endColumn == 1)
+        #expect(second.continuesBefore && !second.continuesAfter)
         #expect(layout.weeks[3].bars.isEmpty)
     }
 
