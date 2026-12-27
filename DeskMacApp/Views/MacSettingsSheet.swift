@@ -214,6 +214,8 @@ struct MacSettingsSheet: View {
                     }
                 }
 
+                MacKrispGuardSection()
+
                 Section("Updates") {
                     LabeledContent("Installed Version", value: updater.currentDisplayVersion)
                     HStack {
