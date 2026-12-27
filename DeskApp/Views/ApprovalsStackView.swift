@@ -13,8 +13,7 @@ struct ApprovalsStackView: View {
                 summary: summary,
                 inFlight: store.approvalsInFlight,
                 onApprove: { item in Task { await store.approveDeferred(item) } },
-                onDismiss: { item in Task { await store.dismissDeferred(item) } },
-                onApproveBatch: { ids in Task { await store.approveDeferredBatch(ids: ids) } }
+                onDismiss: { item in Task { await store.dismissDeferred(item) } }
             )
         }
     }
@@ -28,28 +27,22 @@ struct ApprovalsListView: View {
     let inFlight: Set<String>
     let onApprove: (DeferredApproval) -> Void
     let onDismiss: (DeferredApproval) -> Void
-    let onApproveBatch: ([String]) -> Void
 
     @State private var openRowID: String?
-    @State private var selection: ApprovalSelection
     @Environment(\.deskPalette) private var palette
 
     init(
         summary: ApprovalsSummary,
         inFlight: Set<String> = [],
         openRowID: String? = nil,
-        selection: ApprovalSelection = ApprovalSelection(),
         onApprove: @escaping (DeferredApproval) -> Void,
-        onDismiss: @escaping (DeferredApproval) -> Void,
-        onApproveBatch: @escaping ([String]) -> Void
+        onDismiss: @escaping (DeferredApproval) -> Void
     ) {
         self.summary = summary
         self.inFlight = inFlight
         self.onApprove = onApprove
         self.onDismiss = onDismiss
-        self.onApproveBatch = onApproveBatch
         _openRowID = State(initialValue: openRowID)
-        _selection = State(initialValue: selection)
     }
 
     var body: some View {
@@ -57,7 +50,7 @@ struct ApprovalsListView: View {
             header
             ForEach(summary.items) { item in
                 row(item)
-                if openRowID == item.id, !selection.isSelecting { detail(item) }
+                if openRowID == item.id { detail(item) }
             }
             if summary.truncated {
                 Text("Older commands are not shown. Answer some of these first.")
@@ -65,7 +58,6 @@ struct ApprovalsListView: View {
                     .foregroundStyle(palette.inkTertiary)
                     .padding(.vertical, 6)
             }
-            if selection.isSelecting { batchFooter }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
@@ -75,7 +67,7 @@ struct ApprovalsListView: View {
         .accessibilityIdentifier("desk.approvals-stack")
     }
 
-    // MARK: Header and footer
+    // MARK: Header
 
     private var header: some View {
         HStack(spacing: 14) {
@@ -87,59 +79,20 @@ struct ApprovalsListView: View {
                 .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
                 .foregroundStyle(palette.waiting)
             Spacer(minLength: 0)
-            if selection.isSelecting {
-                headerButton("All safe") { selection.selectAll(in: summary, except: inFlight) }
-                headerButton("Cancel") { selection.end() }
-            } else if summary.items.contains(where: \.isBulkSelectable) {
-                headerButton("Select") { selection.begin() }
-            }
         }
         .frame(height: 36)
-    }
-
-    private func headerButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(minWidth: 44, minHeight: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-    }
-
-    private var batchFooter: some View {
-        let ids = selection.ids(in: summary)
-        return HStack(spacing: 10) {
-            Text("Live changes need their own approval.")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.inkTertiary)
-            Spacer(minLength: 4)
-            Button("Approve \(ids.count)") {
-                onApproveBatch(ids)
-                selection.end()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(ids.isEmpty)
-            .fixedSize()
-        }
-        .padding(.vertical, 8)
     }
 
     // MARK: Rows
 
     private func row(_ item: DeferredApproval) -> some View {
-        let isLocked = selection.isSelecting && (!item.isBulkSelectable || inFlight.contains(item.id))
-        return Button {
-            if selection.isSelecting {
-                selection.toggle(item)
-            } else {
-                openRowID = openRowID == item.id ? nil : item.id
-            }
+        Button {
+            openRowID = openRowID == item.id ? nil : item.id
         } label: {
             HStack(spacing: 10) {
-                leadingIcon(item)
+                Image(systemName: item.symbolName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint(item))
                     .frame(width: 18, height: 18)
                 Text(item.rowText)
                     .font(.system(size: 14, weight: .medium))
@@ -157,24 +110,7 @@ struct ApprovalsListView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isLocked)
-        .opacity(isLocked ? 0.55 : 1)
         .accessibilityLabel("\(item.rowText), \(item.statusText)")
-        .accessibilityHint(isLocked ? (item.isBulkSelectable ? "On its way" : "Needs its own approval") : "")
-        .accessibilityAddTraits(selection.contains(item) ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private func leadingIcon(_ item: DeferredApproval) -> some View {
-        if selection.isSelecting {
-            Image(systemName: !item.isBulkSelectable ? "lock.fill" : selection.contains(item) ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 15))
-                .foregroundStyle(selection.contains(item) ? palette.working : palette.inkTertiary)
-        } else {
-            Image(systemName: item.symbolName)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tint(item))
-        }
     }
 
     private func tint(_ item: DeferredApproval) -> Color {

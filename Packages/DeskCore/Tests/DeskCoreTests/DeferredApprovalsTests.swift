@@ -3,8 +3,8 @@ import Observation
 import Testing
 @testable import DeskCore
 
-/// Deferred Approvals (JND-167): what the app reads from the server, what may be ticked for a bulk
-/// approval, what a locked device may see, and that the Approvals stack never re-runs the rail around it.
+/// Deferred Approvals (JND-167): what the app reads from the server, what each command's own buttons
+/// do, what a locked device may see, and that the Approvals stack never re-runs the rail around it.
 @Suite("Deferred approvals (JND-167)")
 @MainActor
 struct DeferredApprovalsTests {
@@ -15,8 +15,7 @@ struct DeferredApprovalsTests {
     static func item(
         _ id: String,
         status: DeferredApprovalStatus = .pending,
-        category: DeferredApprovalCategory = .cleanup,
-        bulk: Bool = true,
+        category: DeferredApprovalCategory = .other,
         drift: String? = nil,
         replayable: Bool = true,
         queuedForRun: Bool = false,
@@ -28,7 +27,6 @@ struct DeferredApprovalsTests {
             id: id,
             status: status,
             category: category,
-            bulkEligible: bulk,
             title: "rm \(id)",
             command: "rm -rf \(id)",
             cwd: "/Users/alice/Code/garage",
@@ -74,7 +72,7 @@ struct DeferredApprovalsTests {
     }
 
     static let wireItem = """
-    {"id":"DA-007","status":"pending","category":"cleanup","bulkEligible":true,"source":"timeout",
+    {"id":"DA-007","status":"pending","category":"other","source":"timeout",
      "title":"rm prototype/node_modules","plainSummary":"Deletes prototype/node_modules. It runs in ~/Code/garage.",
      "reason":"Confirmation required: rm","command":"rm -rf prototype/node_modules","cwd":"/Users/alice/Code/garage",
      "gitHeadSha":"abc","gitBranch":"feature","driftWarning":null,"replayable":true,"queuedForRun":false,
@@ -89,7 +87,6 @@ struct DeferredApprovalsTests {
         let item = try JSONDecoder().decode(DeferredApproval.self, from: Data(Self.wireItem.utf8))
         #expect(item.rowText == "Garage · rm prototype/node_modules")
         #expect(item.placeText == "In ~/Code/garage, on branch feature")
-        #expect(item.isBulkSelectable)
         #expect(item.approveAction == .approve)
         #expect(!item.local)
     }
@@ -99,7 +96,7 @@ struct DeferredApprovalsTests {
         let json = """
         {"version":1,"openCount":5,"items":[
           {"id":"DA-001","status":"pending","command":"ls"},
-          {"id":"DA-002","status":"paused","category":"rocket","command":"ls","bulkEligible":true,"replayable":true},
+          {"id":"DA-002","status":"paused","category":"rocket","command":"ls","replayable":true},
           {"id":"DA-003"},
           \(Self.wireItem)
         ]}
@@ -108,10 +105,10 @@ struct DeferredApprovalsTests {
         #expect(summary.items.map(\.id) == ["DA-001", "DA-002", "DA-007"])
         #expect(summary.openCount == 5)
         let bare = summary.items[0]
-        #expect(bare.local && !bare.bulkEligible && !bare.replayable)
-        #expect(bare.approveAction == nil && !bare.isBulkSelectable)
+        #expect(bare.local && !bare.replayable)
+        #expect(bare.approveAction == nil)
         #expect(summary.items[1].status == .unknown)
-        #expect(summary.items[1].approveAction == nil && !summary.items[1].isBulkSelectable && !summary.items[1].canDismiss)
+        #expect(summary.items[1].approveAction == nil && !summary.items[1].canDismiss)
     }
 
     @Test("A snapshot without approvals, or with unreadable ones, still loads")
@@ -143,7 +140,8 @@ struct DeferredApprovalsTests {
 
     @Test("Each state offers the right single button")
     func approveActions() {
-        #expect(Self.item("a", category: .production, bulk: false).approveAction == .approveLive)
+        #expect(Self.item("a").approveAction == .approve)
+        #expect(Self.item("a", category: .production).approveAction == .approveLive)
         #expect(Self.item("a", status: .stale).approveAction == .forceApprove)
         #expect(Self.item("a", status: .stale, replayable: false).approveAction == nil)
         #expect(Self.item("a", queuedForRun: true).approveAction == nil)
@@ -153,39 +151,6 @@ struct DeferredApprovalsTests {
         #expect(Self.item("a", status: .failed).canDismiss)
         #expect(!Self.item("a", status: .running).canDismiss)
         #expect(!Self.item("a", queuedForRun: true).canDismiss)
-    }
-
-    @Test("Live, stale, changed, unrunnable and queued commands can never be ticked, not even by All safe")
-    func selectionLeavesOutUnsafeItems() {
-        let safe = Self.item("safe")
-        let unsafe = [
-            Self.item("live", category: .production, bulk: false),
-            Self.item("mislabelled", category: .production, bulk: true),
-            Self.item("unclear", category: .other, bulk: false),
-            Self.item("unknown-category", category: .other, bulk: true),
-            Self.item("stale", status: .stale),
-            Self.item("drift", drift: "The folder is now on branch other."),
-            Self.item("unrunnable", replayable: false),
-            Self.item("next", queuedForRun: true),
-            Self.item("running", status: .running),
-        ]
-        let summary = ApprovalsSummary(items: unsafe + [safe])
-        var selection = ApprovalSelection()
-        selection.toggle(safe)
-        #expect(selection.ids(in: summary).isEmpty, "ticking works only in Select mode")
-        selection.begin()
-        for item in unsafe { selection.toggle(item) }
-        #expect(selection.ids(in: summary).isEmpty)
-        selection.selectAll(in: summary)
-        #expect(selection.ids(in: summary) == ["safe"])
-        selection.selectAll(in: summary, except: ["safe"])
-        #expect(selection.ids(in: summary).isEmpty)
-        selection.selectAll(in: summary)
-
-        // The ticked command changed state meanwhile: its tick no longer counts.
-        #expect(selection.ids(in: ApprovalsSummary(items: [Self.item("safe", status: .stale)])).isEmpty)
-        selection.end()
-        #expect(!selection.isSelecting && selection.ids(in: summary).isEmpty)
     }
 
     // MARK: - Privacy
@@ -287,23 +252,6 @@ struct DeferredApprovalsTests {
         // It names the state on the screen, so the server can refuse when the folder moved again.
         let bodies = transport.recordedRequests.compactMap(\.httpBody).compactMap { try? JSONSerialization.jsonObject(with: $0) as? NSDictionary }
         #expect(bodies.contains(["allowStale": true, "reviewedAt": 5]))
-    }
-
-    @Test("A bulk approval sends safe ids only, and none at all when nothing is safe")
-    func batchSendsSafeIdsOnly() async throws {
-        let transport = MockHTTPTransport()
-        let items = [Self.item("a"), Self.item("live", category: .production, bulk: false), Self.item("b")]
-        let store = try await Self.store(items, transport: transport)
-        transport.handler = { req in
-            req.url?.path == "/api/approvals/batch" ? (Data(#"{"ok":true,"accepted":["a","b"]}"#.utf8), 202) : (Data(), 500)
-        }
-        #expect(await store.approveDeferredBatch(ids: ["a", "live", "b", "gone", "a"]))
-        // Shown as approved at once, before the next snapshot.
-        #expect(store.chrome.approvals.items.filter(\.queuedForRun).map(\.id) == ["a", "b"])
-        #expect(await store.approveDeferredBatch(ids: ["live"]) == false)
-        let sent = transport.recordedRequests.filter { $0.url?.path == "/api/approvals/batch" }
-        #expect(sent.count == 1)
-        #expect(sent.first?.httpBody.map { String(decoding: $0, as: UTF8.self) } == #"{"ids":["a","b"]}"#)
     }
 
     @Test("An answer that arrives after a new pairing or a lock changes and shows nothing", arguments: ["unpair", "lock"])

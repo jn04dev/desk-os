@@ -2,9 +2,9 @@ import Foundation
 
 // MARK: - Deferred Approvals Queue (JND-167)
 //
-// Commands that waited too long for an answer, or that a Space queued ahead of time. The server decides
-// what may run and what may be approved in bulk. Whatever is missing or unknown here reads as the
-// stricter case: private, not runnable, not for bulk approval.
+// Commands that waited too long for an answer, or that a Space queued ahead of time. Each one is approved
+// or dismissed on its own, and the server decides what may run. Whatever is missing or unknown here reads
+// as the stricter case: private and not runnable.
 
 public enum DeferredApprovalStatus: String, Codable, Sendable, Hashable {
     case pending, running, succeeded, failed, stale, dismissed
@@ -17,7 +17,8 @@ public enum DeferredApprovalStatus: String, Codable, Sendable, Hashable {
 }
 
 public enum DeferredApprovalCategory: String, Codable, Sendable, Hashable {
-    case cleanup, git, install, local, production, other
+    /// `production`: it can change something live. A label only.
+    case production, other
 
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
@@ -28,8 +29,6 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
     public let id: String
     public let status: DeferredApprovalStatus
     public let category: DeferredApprovalCategory
-    /// False for live production work and for anything the server cannot fully read.
-    public let bulkEligible: Bool
     /// One short line, for example `rm prototype/node_modules`.
     public let title: String
     public let plainSummary: String
@@ -42,7 +41,7 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
     /// False when the server kept no exact copy of the command, so it cannot run it.
     public let replayable: Bool
     /// Approved, and waiting for another command in the same folder.
-    public private(set) var queuedForRun: Bool
+    public let queuedForRun: Bool
     public let spaceId: String
     public let spaceKey: String
     public let spaceLabel: String
@@ -58,7 +57,6 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
         id: String,
         status: DeferredApprovalStatus,
         category: DeferredApprovalCategory = .other,
-        bulkEligible: Bool = false,
         title: String,
         plainSummary: String = "",
         reason: String = "",
@@ -82,7 +80,6 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
         self.id = id
         self.status = status
         self.category = category
-        self.bulkEligible = bulkEligible
         self.title = title
         self.plainSummary = plainSummary
         self.reason = reason
@@ -104,14 +101,8 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
         self.local = local
     }
 
-    fileprivate func approvedAndWaiting() -> DeferredApproval {
-        var copy = self
-        copy.queuedForRun = true
-        return copy
-    }
-
     private enum CodingKeys: String, CodingKey {
-        case id, status, category, bulkEligible, title, plainSummary, reason, command, cwd, gitBranch
+        case id, status, category, title, plainSummary, reason, command, cwd, gitBranch
         case driftWarning, replayable, queuedForRun, spaceId, spaceKey, spaceLabel, createdAt, updatedAt, finishedAt
         case exitCode, outputExcerpt, note, local
     }
@@ -123,7 +114,6 @@ public struct DeferredApproval: Codable, Sendable, Hashable, Identifiable {
             id: try c.decode(String.self, forKey: .id),
             status: try c.decode(DeferredApprovalStatus.self, forKey: .status),
             category: try c.decodeIfPresent(DeferredApprovalCategory.self, forKey: .category) ?? .other,
-            bulkEligible: try c.decodeIfPresent(Bool.self, forKey: .bulkEligible) ?? false,
             title: try c.decodeIfPresent(String.self, forKey: .title) ?? command,
             plainSummary: try c.decodeIfPresent(String.self, forKey: .plainSummary) ?? "",
             reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "",
@@ -154,9 +144,9 @@ public extension DeferredApproval {
     /// The one approval button of the expanded row.
     enum ApproveAction: Sendable, Equatable {
         case approve
-        /// Live production work: its own button, never part of a bulk approval.
+        /// It can change something live, and the button says so.
         case approveLive
-        /// The folder changed and a person has seen that. Always on its own.
+        /// The folder changed and a person has seen that.
         case forceApprove
     }
 
@@ -166,16 +156,6 @@ public extension DeferredApproval {
         case .pending: return category == .production ? .approveLive : .approve
         case .stale: return .forceApprove
         default: return nil
-        }
-    }
-
-    /// Whether Select mode offers a checkbox. The server checks the same again and has the last word.
-    var isBulkSelectable: Bool {
-        guard status == .pending, bulkEligible, replayable, !queuedForRun, driftWarning == nil else { return false }
-        switch category {
-        case .cleanup, .git, .install, .local: return true
-        // `.other` also stands for a category this version does not know.
-        case .production, .other: return false
         }
     }
 
@@ -297,12 +277,6 @@ public struct ApprovalsSummary: Codable, Sendable, Hashable {
         return ApprovalsSummary(items: shown, truncated: truncated && shown.count == items.count)
     }
 
-    /// Shows commands of an accepted bulk approval as approved. One that the server has already updated stays.
-    func markingApproved(_ sent: [DeferredApproval]) -> ApprovalsSummary {
-        let next = items.map { sent.contains($0) ? $0.approvedAndWaiting() : $0 }
-        return ApprovalsSummary(items: next, openCount: openCount, truncated: truncated)
-    }
-
     /// `item` in place of an older one with the same id. A dismissed item leaves the list. An answer that
     /// arrives after a newer snapshot changes nothing, so a finished command never shows as running again.
     func replacing(_ item: DeferredApproval) -> ApprovalsSummary {
@@ -314,37 +288,6 @@ public struct ApprovalsSummary: Codable, Sendable, Hashable {
         let openChange = next.count(where: \.isOpen) - items.count(where: \.isOpen)
         return ApprovalsSummary(items: next, openCount: max(0, openCount + openChange), truncated: truncated)
     }
-}
-
-/// Which rows are ticked in Select mode. Ticks on rows that are no longer selectable do not count.
-public struct ApprovalSelection: Equatable, Sendable {
-    public private(set) var isSelecting = false
-    private var ticked: Set<String> = []
-
-    public init() {}
-
-    public mutating func begin() { isSelecting = true }
-
-    public mutating func end() {
-        isSelecting = false
-        ticked = []
-    }
-
-    public mutating func toggle(_ item: DeferredApproval) {
-        guard isSelecting, item.isBulkSelectable else { return }
-        if ticked.remove(item.id) == nil { ticked.insert(item.id) }
-    }
-
-    /// Ticks every row that allows it. Live and unclear rows stay out, and those already on their way.
-    public mutating func selectAll(in summary: ApprovalsSummary, except inFlight: Set<String> = []) {
-        guard isSelecting else { return }
-        ticked = Set(summary.items.filter(\.isBulkSelectable).map(\.id)).subtracting(inFlight)
-    }
-
-    public func contains(_ item: DeferredApproval) -> Bool { item.isBulkSelectable && ticked.contains(item.id) }
-
-    /// The ids to send, in the order of the list.
-    public func ids(in summary: ApprovalsSummary) -> [String] { summary.items.filter(contains).map(\.id) }
 }
 
 extension DeskSnapshot {
@@ -381,13 +324,10 @@ struct ApproveDeferredRequest: Encodable, Sendable {
     /// `updatedAt` of the stale item on the screen. The server refuses when it has moved on since.
     let reviewedAt: Double?
 }
-struct ApproveBatchRequest: Encodable, Sendable { let ids: [String] }
 
 public struct ApprovalMutationResponse: Decodable, Sendable, Equatable {
     public let ok: Bool
     public let item: DeferredApproval?
-    public let accepted: [String]?
-    public let rejected: [String]?
     public let reason: String?
     public let locked: Bool?
     public let error: String?

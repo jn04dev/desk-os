@@ -1284,15 +1284,6 @@ public final class DeskAPIClient: Sendable {
         )
     }
 
-    /// All or nothing: one id that needs its own approval makes the server refuse the whole call.
-    public func approveDeferredBatch(ids: [String], expectedPairingGeneration: UInt64? = nil) async throws -> ApprovalMutationResponse {
-        try await executeApprovalMutation(
-            path: "/api/approvals/batch",
-            body: try encoder.encode(ApproveBatchRequest(ids: ids)),
-            expectedPairingGeneration: expectedPairingGeneration
-        )
-    }
-
     public func dismissDeferred(id: String, expectedPairingGeneration: UInt64? = nil) async throws -> ApprovalMutationResponse {
         try await executeApprovalMutation(
             path: "/api/approvals/\(encodePathSegment(id))/dismiss",

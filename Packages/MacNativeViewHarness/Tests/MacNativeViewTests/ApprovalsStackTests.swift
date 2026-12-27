@@ -14,7 +14,7 @@ final class ApprovalsStackTests: XCTestCase {
     private static func item(
         _ id: String,
         status: DeferredApprovalStatus = .pending,
-        category: DeferredApprovalCategory = .cleanup,
+        category: DeferredApprovalCategory = .other,
         title: String = "rm prototype/node_modules",
         command: String = "rm -rf prototype/node_modules",
         drift: String? = nil
@@ -23,7 +23,6 @@ final class ApprovalsStackTests: XCTestCase {
             id: id,
             status: status,
             category: category,
-            bulkEligible: category != .production,
             title: title,
             plainSummary: "Deletes prototype/node_modules. It runs in ~/Code/garage.",
             reason: "Confirmation required: rm",
@@ -50,10 +49,8 @@ final class ApprovalsStackTests: XCTestCase {
                         MacApprovalsList(
                             summary: model.summary,
                             openRowID: model.openRowID,
-                            selection: model.selection,
                             onApprove: { _ in },
-                            onDismiss: { _ in },
-                            onApproveBatch: { _ in }
+                            onDismiss: { _ in }
                         )
                         .id(model.identity)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("rail")) } action: { model.stack = $0 }
@@ -77,8 +74,7 @@ final class ApprovalsStackTests: XCTestCase {
     final class Model {
         var summary: ApprovalsSummary
         var openRowID: String?
-        var selection = ApprovalSelection()
-        /// A new value rebuilds the list with the open row and selection above.
+        /// A new value rebuilds the list with the open row above.
         var identity = 0
         @ObservationIgnored var above: CGRect = .zero
         @ObservationIgnored var stack: CGRect = .zero
@@ -163,22 +159,5 @@ final class ApprovalsStackTests: XCTestCase {
         model.identity += 1
         settle(hosted)
         XCTAssertEqual(model.stack, closed)
-    }
-
-    func testSelectModeKeepsTheRowsAndAddsOnlyItsFooter() {
-        let model = Model([Self.item("a"), Self.item("live", category: .production)])
-        let hosted = host(model)
-        defer { hosted.close() }
-        settle(hosted)
-        let (above, closed) = (model.above, model.stack)
-
-        model.selection.begin()
-        model.identity += 1
-        settle(hosted)
-        XCTAssertEqual(model.above, above)
-        XCTAssertEqual(model.stack.width, closed.width, accuracy: 0.5)
-        let footer = model.stack.height - closed.height
-        XCTAssertGreaterThan(footer, 24)
-        XCTAssertLessThan(footer, 60)
     }
 }
