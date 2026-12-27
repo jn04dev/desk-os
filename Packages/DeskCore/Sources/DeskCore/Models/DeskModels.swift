@@ -936,6 +936,12 @@ public struct VoicePendingConfirm: Codable, Sendable, Identifiable, Hashable {
         self.boundary = boundary
         self.expiresAt = expiresAt
     }
+
+    /// What the card asks for. A `send` with the `voice_dispatch` boundary starts work on a Space's agent.
+    public var cardTitle: String {
+        if kind == .decision { return "CONFIRM DECISION" }
+        return boundary == "voice_dispatch" ? "CONFIRM TASK" : "CONFIRM VOICE SEND"
+    }
 }
 
 public struct VoiceLine: Codable, Sendable, Identifiable, Hashable {

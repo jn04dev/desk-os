@@ -714,6 +714,24 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: LocalLockResponse.self)
     }
 
+    /// The `localLock()` request, built only from what is already in memory and with no handshake, so Unpair
+    /// can build it, erase the sign-in at once and send it afterwards. Nil when nothing is unlocked.
+    func heldLocalLockRequest() async -> URLRequest? {
+        guard await auth.activeLocalUnlockToken() != nil else { return nil }
+        // A device with a hardware key is refused with its pairing token: use the session token if one is held.
+        let sessionToken = await auth.activeDeviceSessionToken(leewaySeconds: 0)
+        var request = try? await makeRequest(
+            method: "DELETE",
+            path: "/api/local-unlock",
+            allowLocalUnlockHeader: false,
+            useDeviceSessionToken: false
+        )
+        if let sessionToken {
+            request?.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     // MARK: - Snapshot & Feed / Decisions / Permissions / Rollover
 
     public func snapshot(activeSpaceKey: String? = nil) async throws -> DeskSnapshot {

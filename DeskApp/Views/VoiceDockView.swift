@@ -376,23 +376,26 @@ struct VoiceDockView: View {
     private func floatingPendingConfirmCard(_ confirm: VoicePendingConfirm) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(confirm.kind == .decision ? "CONFIRM DECISION" : "CONFIRM VOICE SEND")
+                Text(confirm.cardTitle)
                     .font(.system(size: 10, weight: .bold))
                     .tracking(0.8)
                     .foregroundStyle(palette.accent)
+                if voice.pendingConfirms.count > 1 {
+                    Text("1 of \(voice.pendingConfirms.count)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.inkSecondary)
+                }
                 Spacer()
                 Text(confirm.space)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.inkSecondary)
             }
-            Text(confirm.text)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.inkPrimary)
-                .lineLimit(3)
+            ConfirmCardText(text: confirm.text, ink: palette.inkPrimary, hint: palette.inkSecondary)
+                .id(confirm.confirmId)
             HStack(spacing: 8) {
                 Button("Approve") {
                     DeskHaptics.success()
-                    Task { await voice.resolvePendingConfirm(approved: true) }
+                    Task { await voice.resolvePendingConfirm(confirmId: confirm.confirmId, approved: true) }
                 }
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.black)
@@ -403,7 +406,7 @@ struct VoiceDockView: View {
 
                 Button("Cancel") {
                     DeskHaptics.light()
-                    Task { await voice.resolvePendingConfirm(approved: false) }
+                    Task { await voice.resolvePendingConfirm(confirmId: confirm.confirmId, approved: false) }
                 }
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
@@ -527,6 +530,35 @@ struct VoiceDockView: View {
             return "Echo Guard"
         }
         return inputRouteLabel
+    }
+}
+
+/// The whole text of a confirmation card. Approving sends all of it, so none of it is cut off: a long one
+/// scrolls, and says so.
+private struct ConfirmCardText: View {
+    let text: String
+    let ink: Color
+    let hint: Color
+    private let maxHeight: CGFloat = 150
+    @State private var textHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+            }
+            .frame(height: min(max(textHeight, 18), maxHeight))
+            .scrollBounceBehavior(.basedOnSize)
+            if textHeight > maxHeight {
+                Text("Scroll to read all \(text.count) characters")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(hint)
+            }
+        }
     }
 }
 
