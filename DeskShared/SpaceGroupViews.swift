@@ -272,7 +272,10 @@ struct SpaceGroupPrompts: ViewModifier {
                 if case .rename(_, let current) = next { name = current } else if next != nil { name = "" }
             }
             // The name in the question may belong to private Spaces.
-            .onChange(of: store.canAccessLocalSpaces) { prompt = nil }
+            .onChange(of: store.canAccessLocalSpaces) {
+                prompt = nil
+                name = ""
+            }
             .alert(isRenaming ? "Rename" : "New Group", isPresented: isShown { !$0.isDelete }, presenting: prompt) { asked in
                 TextField("Group name", text: $name)
                 Button(isRenaming ? "Rename" : "Create") { submit(asked) }

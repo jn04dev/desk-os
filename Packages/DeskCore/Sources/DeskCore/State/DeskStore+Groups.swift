@@ -39,7 +39,7 @@ public extension DeskStore {
     @discardableResult
     func moveGroup(id: String, by step: Int) async -> Bool {
         let ids = groupIds
-        guard let from = ids.firstIndex(of: id), ids.indices.contains(from + step) else { return false }
+        guard step != 0, let from = ids.firstIndex(of: id), ids.indices.contains(from + step) else { return false }
         return await moveGroup(id: id, before: Self.groupAfterMove(of: id, onto: ids[from + step], in: ids))
     }
 
