@@ -137,6 +137,18 @@ struct DecisionThreadTests {
         )
     }
 
+    /// What the floating panel of the Mac says about the card, when it comes up and one snapshot later.
+    private static func panel(_ snapshot: DeskSnapshot) -> [String] {
+        var overlay = NeedsYouOverlay()
+        var tracker = DeskAlertTracker()
+        overlay.setDeskInFront(false)
+        return (0..<2).flatMap { _ in
+            let batch = tracker.ingest(snapshot)
+            overlay.ingest(batch, snapshot: snapshot, tracker: tracker)
+            return overlay.items.map { "\($0.title): \($0.detail)" }
+        }
+    }
+
     private static func queue(_ snapshot: DeskSnapshot, unlocked: Bool) -> [String] {
         let privateKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
         return DeskAgendaQueue.make(snapshot: snapshot, privateSpaceKeys: privateKeys, canAccessLocalSpaces: unlocked).decisions.map(\.id)
@@ -156,6 +168,8 @@ struct DecisionThreadTests {
         var tracker = DeskAlertTracker()
         let alert = try #require(tracker.ingest(fleet).newDecisions.first)
         #expect(alert.local && alert.space == "Private Space" && alert.question != "Ship?")
+        let general = "Private Space: \(CrossSpaceBlockerEvaluator.privateNotificationBody)"
+        #expect(Self.panel(fleet) == [general, general])
     }
 
     @Test("The card of an agent in a public Space, or of a closed Space, stays visible while locked")
@@ -166,6 +180,8 @@ struct DecisionThreadTests {
             #expect(Self.queue(fleet, unlocked: false) == ["d1"])
             var tracker = DeskAlertTracker()
             #expect(tracker.ingest(fleet).newDecisions == fleet.decisions)
+            let line = "\(fleet.decisions[0].space): Ship?"
+            #expect(Self.panel(fleet) == [line, line])
         }
     }
 

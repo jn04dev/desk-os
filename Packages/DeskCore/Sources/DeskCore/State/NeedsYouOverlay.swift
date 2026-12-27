@@ -43,10 +43,12 @@ public struct NeedsYouOverlay: Equatable, Sendable {
     mutating func ingest(_ batch: DeskAlertBatch, snapshot: DeskSnapshot, tracker: DeskAlertTracker) {
         guard !isDeskInFront else { return }
         let privateSpaceKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
-        let publicDecisionIds = snapshot.publicDecisionIds
+        let publicCardIds = Set(
+            snapshot.decisions.lazy.filter { !snapshot.isPrivateCard($0, privateSpaceKeys: privateSpaceKeys) }.map(\.id)
+        )
         func shown(_ item: Item) -> Item {
             let isPrivate = privateSpaceKeys.contains(item.spaceKey)
-                || (item.kind == .decision && !publicDecisionIds.contains(item.id))
+                || (item.kind == .decision && !publicCardIds.contains(item.id))
             return isPrivate ? Self.generalised(item) : item
         }
         items = items.compactMap { item in
