@@ -95,9 +95,11 @@ extension VoiceSessionController {
                 spaceKey: targetSpaceKey,
                 paneId: targetPaneId,
                 speakReplies: speakReplies,
-                capabilities: voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : [],
+                capabilities: (voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : [])
+                    + [DeskProtocolConstants.voiceCompletionsCapability],
                 resumeSessionId: handoff.resumeSessionId,
-                voiceName: callVoiceName
+                voiceName: callVoiceName,
+                speakingRate: callSpeakingRate
             )
             guard handoff.isCurrent(token: token) else { return }
             guard resp.ok, let ticket = resp.ticket, !ticket.isEmpty else {

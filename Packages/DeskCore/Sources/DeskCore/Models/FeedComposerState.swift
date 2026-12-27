@@ -14,11 +14,16 @@ public enum FeedComposerAction: Equatable, Sendable {
 
     public var isDisabled: Bool {
         switch self {
-        case .sending, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
+        case .sending, .sendDisabledWhileVoiceActive:
             return true
-        case .queueOrSteer, .send, .startVoice, .voiceBlockedUnsupported:
+        case .queueOrSteer, .send, .startVoice, .voiceBlockedLocal, .voiceBlockedUnsupported:
             return false
         }
+    }
+
+    /// The button cannot start Live Voice here. Tapping it shows why (`VoiceEligibility`).
+    public var explainsBlockedVoice: Bool {
+        self == .voiceBlockedLocal || self == .voiceBlockedUnsupported
     }
 
     public var submitsText: Bool {
@@ -151,7 +156,7 @@ public enum FeedComposerPolicy: Sendable {
         case .startVoice:
             return "Start Live Voice on \(label)"
         case .voiceBlockedLocal:
-            return "Live Voice disabled on private local Space"
+            return "Live Voice is off. Private local Space: audio stays on the Mac."
         case .voiceBlockedUnsupported:
             if case .staleAgyBinary = voiceEligibility {
                 return "Refresh Space after Gemini update to use Live Voice"

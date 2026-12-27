@@ -97,7 +97,7 @@ public enum VoiceControllerError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .localSpaceBlocked:
-            return "Live Voice is disabled on private local Spaces."
+            return "Live Voice is disabled on private local Spaces. Their audio stays on the Mac."
         case .busyNeedsTakeover(let msg):
             return msg
         case .noLiveTarget:
@@ -172,6 +172,11 @@ public final class VoiceSessionController {
     public var preferredVoiceName: String?
     /// The voices the server offers, from the newest snapshot. A call only ever asks for one of these.
     @ObservationIgnored public var offeredVoiceNames: [String] = []
+    /// How fast Gemini Live should talk, from the next call on. Works like `preferredVoiceName`.
+    public var preferredSpeakingRate: String?
+    @ObservationIgnored public var offeredSpeakingRates: [String] = []
+    /// Told when the call hands work to an agent, and when an agent finishes.
+    @ObservationIgnored var workHandler: ((SpaceProgressTracker.VoiceEvent) -> Void)?
 
     /// The call lost its connection and is getting a new one. The microphone stays open but is not sent.
     public private(set) var isReconnecting: Bool = false
@@ -305,7 +310,8 @@ public final class VoiceSessionController {
     @ObservationIgnored var reconnectFailure: String?
     /// The voice this call asked for. A reconnect asks for the same one.
     @ObservationIgnored private(set) var callVoiceName: String?
-    /// Private Spaces of the newest snapshot.
+    @ObservationIgnored private(set) var callSpeakingRate: String?
+    /// Private Spaces of the newest snapshot (`Space.isVoiceSealed`).
     @ObservationIgnored private(set) var privateSpaceKeys: Set<String> = []
     /// A Space the user moved the call to while it was reconnecting.
     @ObservationIgnored private var targetChosenWhileAway: Space?
@@ -370,16 +376,16 @@ public final class VoiceSessionController {
     public func handleViewedSpaceChanged(_ space: Space?) async {
         guard isOpen, autoFollowSpace, let space else { return }
         // Hard privacy rule: Auto-Follow NEVER switches Live Voice onto a `local: true` Space.
-        guard !space.isPrivateLocal else { return }
+        guard !space.isVoiceSealed else { return }
         guard space.spaceKey != targetSpaceKey else { return }
         await switchTarget(to: space)
     }
 
     /// Defense-in-depth check called whenever a new snapshot arrives: if the active voice Space turns `local: true`, hang up immediately.
     public func enforceLocalPrivacyGuard(snapshot: DeskSnapshot) {
-        privateSpaceKeys = Set(snapshot.spaces.lazy.filter(\.isPrivateLocal).map(\.spaceKey))
+        privateSpaceKeys = Set(snapshot.spaces.lazy.filter(\.isVoiceSealed).map(\.spaceKey))
         guard isOpen, let key = targetSpaceKey else { return }
-        if let space = snapshot.spaces.first(where: { $0.spaceKey == key }), space.isPrivateLocal {
+        if privateSpaceKeys.contains(key) {
             hangUp()
             errorMessage = VoiceControllerError.localSpaceBlocked.localizedDescription
         }
@@ -399,7 +405,7 @@ public final class VoiceSessionController {
         }
 
         // HARD PRIVACY BOUNDARY: Never start Live Voice on a `local: true` Space.
-        if let space, space.isPrivateLocal {
+        if let space, space.isVoiceSealed {
             errorMessage = VoiceControllerError.localSpaceBlocked.localizedDescription
             status = .error
             return
@@ -448,6 +454,7 @@ public final class VoiceSessionController {
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
         callVoiceName = preferredVoiceName.flatMap { offeredVoiceNames.contains($0) ? $0 : nil }
+        callSpeakingRate = preferredSpeakingRate.flatMap { offeredSpeakingRates.contains($0) ? $0 : nil }
         syncNowPlaying()
 
         var openedWS: DeskWebSocketTaskProtocol?
@@ -460,8 +467,9 @@ public final class VoiceSessionController {
                 speakReplies: speakReplies,
                 takeover: takeover ? true : nil,
                 capabilities: (voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : [])
-                    + [DeskProtocolConstants.voiceDirectCapability],
-                voiceName: callVoiceName
+                    + [DeskProtocolConstants.voiceDirectCapability, DeskProtocolConstants.voiceCompletionsCapability],
+                voiceName: callVoiceName,
+                speakingRate: callSpeakingRate
             )
 
             // Bail out cleanly if user hung up or restarted while awaiting /api/voice.
@@ -711,7 +719,7 @@ public final class VoiceSessionController {
 
     public func switchTarget(to space: Space) async {
         guard isOpen else { return }
-        guard !space.isPrivateLocal else {
+        guard !space.isVoiceSealed else {
             errorMessage = VoiceControllerError.localSpaceBlocked.localizedDescription
             return
         }
@@ -1359,7 +1367,12 @@ public final class VoiceSessionController {
                 appendTranscriptLine(role: .desk, text: "\(action) cancelled.")
             } else if delivered == true {
                 appendTranscriptLine(role: .desk, text: "Delivered to \(label ?? targetLabel).")
+                if action == "dispatch_work" { workHandler?(.dispatched(label: label ?? targetLabel)) }
             }
+
+        case .agentCompletion(let completion):
+            // Work this call handed over is also announced with `speak_fallback`, so no transcript line here.
+            workHandler?(.finished(completion))
 
         case .target(let spaceKey, let label, let paneId):
             self.targetSpaceKey = spaceKey

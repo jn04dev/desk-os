@@ -90,7 +90,7 @@ public struct FeedRenderState: Sendable {
 public struct FeedComposerInputs: Equatable, Sendable {
     public let spaceKey: String?
     public let spaceLabel: String?
-    public let isPrivateLocal: Bool
+    public let isVoiceSealed: Bool
     public let isBusyTarget: Bool
     public let canRollOver: Bool
     public let isRollingOver: Bool
@@ -106,7 +106,7 @@ public struct FeedComposerInputs: Equatable, Sendable {
         let slice = store.currentFeedSlice
         spaceKey = slice?.spaceKey
         spaceLabel = slice?.label
-        isPrivateLocal = slice?.isPrivateLocal ?? false
+        isVoiceSealed = slice.map { $0.space?.isVoiceSealed ?? $0.isPrivateLocal } ?? false
         isBusyTarget = slice?.isBusyTarget ?? false
         canRollOver = slice?.space?.canRollOver ?? false
         isRollingOver = store.isRollingOver(space: slice?.space)

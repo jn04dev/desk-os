@@ -674,7 +674,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                                 .font(.system(size: 14, weight: isSelected || attention != nil ? .semibold : .medium))
                                 .foregroundStyle(palette.inkPrimary)
                                 .lineLimit(1)
-                            if space.isPrivateLocal {
+                            if space.isVoiceSealed {
                                 Image(systemName: "lock.fill")
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(palette.inkTertiary)

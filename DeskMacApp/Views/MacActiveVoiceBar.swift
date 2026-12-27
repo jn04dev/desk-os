@@ -312,13 +312,13 @@ struct MacActiveVoiceBar: View {
     }
 
     private var busyTakeoverStrip: some View {
-        let isPrivate = store.currentSpace?.isPrivateLocal == true
+        let isPrivate = store.currentSpace?.isVoiceSealed == true
         return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(palette.accent)
             Text(
                 isPrivate
-                    ? "Live Voice is active on another device. Switch to a non-local Space to take over."
+                    ? "Live Voice is active on another device. This Space is private and its audio stays on the Mac: switch to a public Space to take over."
                     : "Live Voice is active on another device."
             )
             .font(.system(size: 12.5, weight: .medium))
@@ -326,7 +326,7 @@ struct MacActiveVoiceBar: View {
             Spacer()
             if !isPrivate {
                 Button("Take Over") {
-                    guard store.currentSpace?.isPrivateLocal != true else { return }
+                    guard store.currentSpace?.isVoiceSealed != true else { return }
                     Task { await voice.start(space: store.currentSpace, takeover: true) }
                 }
                 .font(.system(size: 12, weight: .semibold))

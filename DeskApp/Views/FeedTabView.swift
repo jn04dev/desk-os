@@ -312,6 +312,11 @@ struct FeedTabView: View {
                         isExplicitUserAction: true
                     )
                 }
+                // A tap on the progress pill in the header (`SpaceProgressPill`).
+                .onChange(of: store.progress.jumpToLatestRequests) { _, _ in
+                    scrollController.jumpToLatest()
+                    scheduleScrollToBottom(proxy: proxy, animated: true, isExplicitUserAction: true)
+                }
             }
             .background {
                 if isActive {
@@ -1012,7 +1017,6 @@ private struct FeedComposerSection: View {
     }
 
     private func composerBar(_ inputs: FeedComposerInputs) -> some View {
-        let isPrivateLocal = inputs.isPrivateLocal
         let isBusyTarget = inputs.isBusyTarget
         let spaceLabel = inputs.spaceLabel
         let spaceKey = inputs.spaceKey
@@ -1022,7 +1026,7 @@ private struct FeedComposerSection: View {
             isSending: isSending,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
-            isTargetPrivateLocal: isPrivateLocal,
+            isTargetPrivateLocal: inputs.isVoiceSealed,
             voiceEligibility: inputs.voiceEligibility
         )
         let placeholder = FeedComposerPolicy.placeholder(
@@ -1140,13 +1144,14 @@ private struct FeedComposerSection: View {
                     case .send:
                         Task { await sendDraft() }
                     case .startVoice:
-                        guard !isPrivateLocal, !store.voice.isOpen else { return }
+                        guard !inputs.isVoiceSealed, !store.voice.isOpen else { return }
                         dismissKeyboard()
                         DeskHaptics.medium()
                         Task { await store.voice.start(space: store.currentFeedSlice?.space ?? store.currentSpace) }
-                    case .voiceBlockedUnsupported:
+                    case .voiceBlockedLocal, .voiceBlockedUnsupported:
+                        DeskHaptics.light()
                         voiceEligibilityWarning = inputs.voiceEligibility
-                    case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
+                    case .sending, .queueOrSteer, .sendDisabledWhileVoiceActive:
                         break
                     }
                 } label: {
@@ -1299,8 +1304,9 @@ private struct VoiceEligibilityWarningCard: View {
 
     private var isStale: Bool { staleSpaceLabel != nil }
     private var showsRefreshButton: Bool { staleSpaceLabel != nil && canRollOver && onRollOver != nil }
-    private var accentColor: Color { isStale ? palette.waiting : palette.blocked }
-    private var iconName: String { isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill" }
+    private var isPrivate: Bool { eligibility == .privateLocal }
+    private var accentColor: Color { isPrivate ? palette.accent : (isStale ? palette.waiting : palette.blocked) }
+    private var iconName: String { isPrivate ? "lock.fill" : (isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill") }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {

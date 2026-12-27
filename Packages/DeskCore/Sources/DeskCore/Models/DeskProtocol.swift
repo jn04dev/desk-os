@@ -20,6 +20,7 @@ public enum DeskProtocolConstants {
     public static let capabilitiesHeader = "X-Desk-Capabilities"
     public static let voiceDTXCapability = "voice-dtx-v1"
     public static let voiceDirectCapability = "voice-direct-v1"
+    public static let voiceCompletionsCapability = "voice-completions-v1"
     public static let snapshotDeltaCapability = "snapshot-delta-v1"
     public static let lazyFeedsCapability = "lazy-feeds-v1"
     public static let feedPatchTailCapability = "feed-patch-tail-v1"
@@ -1102,6 +1103,8 @@ public struct VoiceSessionRequest: Codable, Sendable, Equatable {
     public let resumeSessionId: String?
     /// One of `VoiceEngineStatus.voices`.
     public let voiceName: String?
+    /// One of `VoiceEngineStatus.speakingRates`.
+    public let speakingRate: String?
 
     public init(
         mode: VoiceMode = .live,
@@ -1110,7 +1113,8 @@ public struct VoiceSessionRequest: Codable, Sendable, Equatable {
         speakReplies: Bool = true,
         takeover: Bool? = nil,
         resumeSessionId: String? = nil,
-        voiceName: String? = nil
+        voiceName: String? = nil,
+        speakingRate: String? = nil
     ) {
         self.action = "session"
         self.mode = mode
@@ -1120,6 +1124,7 @@ public struct VoiceSessionRequest: Codable, Sendable, Equatable {
         self.takeover = takeover
         self.resumeSessionId = resumeSessionId
         self.voiceName = voiceName
+        self.speakingRate = speakingRate
     }
 }
 
@@ -1322,6 +1327,13 @@ public enum VoiceCommand: Sendable, Equatable {
     }
 }
 
+/// An agent in a public Space finished its work.
+public struct AgentCompletion: Decodable, Sendable, Equatable {
+    public let id: String
+    public let spaceKey: String
+    public let label: String
+}
+
 public enum VoiceServerEvent: Sendable, Equatable {
     case ready(
         sessionId: String,
@@ -1345,6 +1357,7 @@ public enum VoiceServerEvent: Sendable, Equatable {
     case confirmSend(VoicePendingConfirm)
     case decisionResult(ok: Bool, cancelled: Bool?, recorded: Bool?, decisionId: String?, error: String?)
     case actionResult(action: String, delivered: Bool?, cancelled: Bool?, label: String?, error: String?)
+    case agentCompletion(AgentCompletion)
     case target(spaceKey: String, label: String, paneId: String)
     case mode(VoiceMode)
     case mute(Bool)
@@ -1439,6 +1452,8 @@ extension VoiceServerEvent: Decodable {
                 label: try c.decodeIfPresent(String.self, forKey: .label),
                 error: try c.decodeIfPresent(String.self, forKey: .error)
             )
+        case "agent_completion":
+            self = .agentCompletion(try AgentCompletion(from: decoder))
         case "target":
             self = .target(
                 spaceKey: try c.decode(String.self, forKey: .spaceKey),

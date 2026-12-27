@@ -77,6 +77,12 @@ struct SettingsSheet: View {
                                 .foregroundStyle(palette.inkSecondary)
                         }
                     }
+                    if let rates = store.snapshot.voice.speakingRates, !rates.isEmpty {
+                        Picker("Speaking Rate", selection: Binding(get: { store.geminiSpeakingRate }, set: { store.setGeminiSpeakingRate($0) })) {
+                            Text("Default (\(store.snapshot.voice.speakingRate?.capitalized ?? "server"))").tag(String?.none)
+                            ForEach(rates, id: \.self) { Text($0.capitalized).tag(Optional($0)) }
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Label(
