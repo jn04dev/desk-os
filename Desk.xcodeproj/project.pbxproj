@@ -29,6 +29,7 @@
 		7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */; };
 		70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */; };
 		783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */; };
+		C0A17E5A1D0B4F2E9A6B3C01 /* IOSComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A17E5A1D0B4F2E9A6B3C02 /* IOSComposerTextView.swift */; };
 		F42DAA051AB8DF38E5633113 /* IOSFinishedMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */; };
 		B9ED24CD64D2332397DE715E /* IOSMarkdownTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */; };
 		12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */; };
@@ -121,6 +122,7 @@
 		B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedTabView.swift"; path = "DeskApp/Views/FeedTabView.swift"; sourceTree = "<group>"; };
 		CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedWave1Views.swift"; path = "DeskApp/Views/FeedWave1Views.swift"; sourceTree = "<group>"; };
 		0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilePreviewSheet.swift"; path = "DeskApp/Views/FilePreviewSheet.swift"; sourceTree = "<group>"; };
+		C0A17E5A1D0B4F2E9A6B3C02 /* IOSComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSComposerTextView.swift"; path = "DeskApp/Views/IOSComposerTextView.swift"; sourceTree = "<group>"; };
 		E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSFinishedMarkdownView.swift"; path = "DeskApp/Views/IOSFinishedMarkdownView.swift"; sourceTree = "<group>"; };
 		CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSMarkdownTableView.swift"; path = "DeskApp/Views/IOSMarkdownTableView.swift"; sourceTree = "<group>"; };
 		61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSSelectableRichTextView.swift"; path = "DeskApp/Views/IOSSelectableRichTextView.swift"; sourceTree = "<group>"; };
@@ -306,6 +308,7 @@
 				B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */,
 				CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */,
 				0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */,
+				C0A17E5A1D0B4F2E9A6B3C02 /* IOSComposerTextView.swift */,
 				E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */,
 				CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */,
 				61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */,
@@ -533,6 +536,7 @@
 				7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */,
 				70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */,
 				783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */,
+				C0A17E5A1D0B4F2E9A6B3C01 /* IOSComposerTextView.swift in Sources */,
 				F42DAA051AB8DF38E5633113 /* IOSFinishedMarkdownView.swift in Sources */,
 				B9ED24CD64D2332397DE715E /* IOSMarkdownTableView.swift in Sources */,
 				12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */,
