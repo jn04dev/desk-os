@@ -31,7 +31,7 @@
 		7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */; };
 		70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */; };
 		783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */; };
-		C0A17E5A1D0B4F2E9A6B3C01 /* IOSComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A17E5A1D0B4F2E9A6B3C02 /* IOSComposerTextView.swift */; };
+		6A8CDA99CFF96C15B939FD59 /* IOSComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07A26D3A4B6C7FC50464B971 /* IOSComposerTextView.swift */; };
 		F42DAA051AB8DF38E5633113 /* IOSFinishedMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */; };
 		B9ED24CD64D2332397DE715E /* IOSMarkdownTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */; };
 		12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */; };
@@ -60,6 +60,7 @@
 		2B2BA24FD12DD3CE6D2BC2C4 /* MacNowPlayingVoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1993D213D1C4F954E8E98EE9 /* MacNowPlayingVoiceController.swift */; };
 		9D9A769D4D79DE7A21D94E90 /* MacVoiceEnrollmentRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1249FBFA9D0774668A329684 /* MacVoiceEnrollmentRecorder.swift */; };
 		AFF00DE8CD44C05D71EAE59D /* MacKeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51D78A8AE0B25BAB56331AB5 /* MacKeychainSecretStore.swift */; };
+		39638C17347074EC9A769BA9 /* MacNeedsYouPanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB92A42A37AEB3E71BF7BF9F /* MacNeedsYouPanelController.swift */; };
 		23068A56DE23DB600D41CCC9 /* MacUpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED548D8B68BFBEB8551F09F0 /* MacUpdateManager.swift */; };
 		3C010A482EA818C2EDF06AAC /* MacTerminalFrameNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1130095CD187C8C94FB9D86C /* MacTerminalFrameNormalizer.swift */; };
 		C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */; };
@@ -83,6 +84,7 @@
 		89D899768E9EF4763953A7C5 /* MacMasterFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */; };
 		382D76D439645258DB87045F /* MacMinisHealthPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */; };
 		6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */; };
+		C8925734E8B8BD19FD016D74 /* MacNeedsYouPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */; };
 		B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3EEF345A29740989D3B877B /* MacPairingView.swift */; };
 		03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */; };
 		3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */; };
@@ -99,6 +101,12 @@
 		B6EB700E78C43B2E6145470D /* MacTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A186FF0CAF0CD8CC6C1227 /* MacTerminalView.swift */; };
 		2F740DF426CD242B23DF51CE /* MacUpdateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB2C756692837EEC9579683 /* MacUpdateSheet.swift */; };
 		DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0C2623C67A7B709564FFDF /* MacWorkspaceView.swift */; };
+		26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
+		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
+		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
+		2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
+		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
+		A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -130,7 +138,7 @@
 		B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedTabView.swift"; path = "DeskApp/Views/FeedTabView.swift"; sourceTree = "<group>"; };
 		CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FeedWave1Views.swift"; path = "DeskApp/Views/FeedWave1Views.swift"; sourceTree = "<group>"; };
 		0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FilePreviewSheet.swift"; path = "DeskApp/Views/FilePreviewSheet.swift"; sourceTree = "<group>"; };
-		C0A17E5A1D0B4F2E9A6B3C02 /* IOSComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSComposerTextView.swift"; path = "DeskApp/Views/IOSComposerTextView.swift"; sourceTree = "<group>"; };
+		07A26D3A4B6C7FC50464B971 /* IOSComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSComposerTextView.swift"; path = "DeskApp/Views/IOSComposerTextView.swift"; sourceTree = "<group>"; };
 		E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSFinishedMarkdownView.swift"; path = "DeskApp/Views/IOSFinishedMarkdownView.swift"; sourceTree = "<group>"; };
 		CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSMarkdownTableView.swift"; path = "DeskApp/Views/IOSMarkdownTableView.swift"; sourceTree = "<group>"; };
 		61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IOSSelectableRichTextView.swift"; path = "DeskApp/Views/IOSSelectableRichTextView.swift"; sourceTree = "<group>"; };
@@ -159,6 +167,7 @@
 		1993D213D1C4F954E8E98EE9 /* MacNowPlayingVoiceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNowPlayingVoiceController.swift"; path = "DeskMacApp/Audio/MacNowPlayingVoiceController.swift"; sourceTree = "<group>"; };
 		1249FBFA9D0774668A329684 /* MacVoiceEnrollmentRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacVoiceEnrollmentRecorder.swift"; path = "DeskMacApp/Audio/MacVoiceEnrollmentRecorder.swift"; sourceTree = "<group>"; };
 		51D78A8AE0B25BAB56331AB5 /* MacKeychainSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacKeychainSecretStore.swift"; path = "DeskMacApp/Services/MacKeychainSecretStore.swift"; sourceTree = "<group>"; };
+		EB92A42A37AEB3E71BF7BF9F /* MacNeedsYouPanelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNeedsYouPanelController.swift"; path = "DeskMacApp/Services/MacNeedsYouPanelController.swift"; sourceTree = "<group>"; };
 		ED548D8B68BFBEB8551F09F0 /* MacUpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacUpdateManager.swift"; path = "DeskMacApp/Services/MacUpdateManager.swift"; sourceTree = "<group>"; };
 		1130095CD187C8C94FB9D86C /* MacTerminalFrameNormalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacTerminalFrameNormalizer.swift"; path = "DeskMacApp/Terminal/MacTerminalFrameNormalizer.swift"; sourceTree = "<group>"; };
 		5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDeskTheme.swift"; path = "DeskMacApp/Theme/MacDeskTheme.swift"; sourceTree = "<group>"; };
@@ -182,6 +191,7 @@
 		1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMasterFilesView.swift"; path = "DeskMacApp/Views/MacMasterFilesView.swift"; sourceTree = "<group>"; };
 		7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMinisHealthPopover.swift"; path = "DeskMacApp/Views/MacMinisHealthPopover.swift"; sourceTree = "<group>"; };
 		65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMotionDecorationView.swift"; path = "DeskMacApp/Views/MacMotionDecorationView.swift"; sourceTree = "<group>"; };
+		A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNeedsYouPanel.swift"; path = "DeskMacApp/Views/MacNeedsYouPanel.swift"; sourceTree = "<group>"; };
 		E3EEF345A29740989D3B877B /* MacPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPairingView.swift"; path = "DeskMacApp/Views/MacPairingView.swift"; sourceTree = "<group>"; };
 		C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuickJumpOverlay.swift"; path = "DeskMacApp/Views/MacQuickJumpOverlay.swift"; sourceTree = "<group>"; };
 		86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRailActionButtonStyle.swift"; path = "DeskMacApp/Views/MacRailActionButtonStyle.swift"; sourceTree = "<group>"; };
@@ -198,6 +208,9 @@
 		54A186FF0CAF0CD8CC6C1227 /* MacTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacTerminalView.swift"; path = "DeskMacApp/Views/MacTerminalView.swift"; sourceTree = "<group>"; };
 		3DB2C756692837EEC9579683 /* MacUpdateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacUpdateSheet.swift"; path = "DeskMacApp/Views/MacUpdateSheet.swift"; sourceTree = "<group>"; };
 		AB0C2623C67A7B709564FFDF /* MacWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacWorkspaceView.swift"; path = "DeskMacApp/Views/MacWorkspaceView.swift"; sourceTree = "<group>"; };
+		9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionThreadView.swift"; path = "DeskShared/DecisionThreadView.swift"; sourceTree = "<group>"; };
+		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
+		FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceInboxViews.swift"; path = "DeskShared/SpaceInboxViews.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -227,6 +240,7 @@
 			children = (
 				634CB8B9C9DB1A18C4543844 /* DeskApp */,
 				F97C38F7C01E5C228D41B0F1 /* DeskMacApp */,
+				196A12FAC6CBDE20A2A23B0E /* DeskShared */,
 				1B3039B2E15DD2AB7EA6156D /* Config */,
 				AE7805B56D1DCAFAA071416F /* Products */,
 			);
@@ -259,6 +273,16 @@
 				2A0ADC2B588E1783541BD6DB /* Views */,
 			);
 			name = DeskMacApp;
+			sourceTree = "<group>";
+		};
+		196A12FAC6CBDE20A2A23B0E /* DeskShared */ = {
+			isa = PBXGroup;
+			children = (
+				9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */,
+				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
+				FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */,
+			);
+			name = DeskShared;
 			sourceTree = "<group>";
 		};
 		1B3039B2E15DD2AB7EA6156D /* Config */ = {
@@ -322,7 +346,7 @@
 				B99E14AD3AA5F531FC05EC68 /* FeedTabView.swift */,
 				CC37C7A8706EBA02A4AA7598 /* FeedWave1Views.swift */,
 				0AFA529646004E3665E2B814 /* FilePreviewSheet.swift */,
-				C0A17E5A1D0B4F2E9A6B3C02 /* IOSComposerTextView.swift */,
+				07A26D3A4B6C7FC50464B971 /* IOSComposerTextView.swift */,
 				E6DF1E0ACEDA64EC44798975 /* IOSFinishedMarkdownView.swift */,
 				CCBA0F1A65238D6DA01A292D /* IOSMarkdownTableView.swift */,
 				61DA3AB78B235CCD980613A6 /* IOSSelectableRichTextView.swift */,
@@ -372,6 +396,7 @@
 			isa = PBXGroup;
 			children = (
 				51D78A8AE0B25BAB56331AB5 /* MacKeychainSecretStore.swift */,
+				EB92A42A37AEB3E71BF7BF9F /* MacNeedsYouPanelController.swift */,
 				ED548D8B68BFBEB8551F09F0 /* MacUpdateManager.swift */,
 			);
 			name = "Services";
@@ -416,6 +441,7 @@
 				1D5F315F596198FA24C11CD3 /* MacMasterFilesView.swift */,
 				7F795BE7359DCF21C83BF183 /* MacMinisHealthPopover.swift */,
 				65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */,
+				A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */,
 				E3EEF345A29740989D3B877B /* MacPairingView.swift */,
 				C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */,
 				86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */,
@@ -556,7 +582,7 @@
 				7CF601540990757FB8C4E349 /* FeedTabView.swift in Sources */,
 				70D756AA64975A73617EFCC7 /* FeedWave1Views.swift in Sources */,
 				783C3C67CD5955FABF27354D /* FilePreviewSheet.swift in Sources */,
-				C0A17E5A1D0B4F2E9A6B3C01 /* IOSComposerTextView.swift in Sources */,
+				6A8CDA99CFF96C15B939FD59 /* IOSComposerTextView.swift in Sources */,
 				F42DAA051AB8DF38E5633113 /* IOSFinishedMarkdownView.swift in Sources */,
 				B9ED24CD64D2332397DE715E /* IOSMarkdownTableView.swift in Sources */,
 				12006B64D3D1DAAC7406441E /* IOSSelectableRichTextView.swift in Sources */,
@@ -576,6 +602,9 @@
 				92D2C39A0A562B0396B4491F /* TelemetrySheet.swift in Sources */,
 				B92F77206C64400DF2384D77 /* TerminalTabView.swift in Sources */,
 				A4FFD4C530EBA7D3C10670AA /* VoiceDockView.swift in Sources */,
+				26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */,
+				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
+				5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -592,6 +621,7 @@
 				2B2BA24FD12DD3CE6D2BC2C4 /* MacNowPlayingVoiceController.swift in Sources */,
 				9D9A769D4D79DE7A21D94E90 /* MacVoiceEnrollmentRecorder.swift in Sources */,
 				AFF00DE8CD44C05D71EAE59D /* MacKeychainSecretStore.swift in Sources */,
+				39638C17347074EC9A769BA9 /* MacNeedsYouPanelController.swift in Sources */,
 				23068A56DE23DB600D41CCC9 /* MacUpdateManager.swift in Sources */,
 				3C010A482EA818C2EDF06AAC /* MacTerminalFrameNormalizer.swift in Sources */,
 				C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */,
@@ -615,6 +645,7 @@
 				89D899768E9EF4763953A7C5 /* MacMasterFilesView.swift in Sources */,
 				382D76D439645258DB87045F /* MacMinisHealthPopover.swift in Sources */,
 				6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */,
+				C8925734E8B8BD19FD016D74 /* MacNeedsYouPanel.swift in Sources */,
 				B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */,
 				03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */,
 				3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */,
@@ -631,6 +662,9 @@
 				B6EB700E78C43B2E6145470D /* MacTerminalView.swift in Sources */,
 				2F740DF426CD242B23DF51CE /* MacUpdateSheet.swift in Sources */,
 				DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */,
+				2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */,
+				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,
+				A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

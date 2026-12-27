@@ -3,6 +3,7 @@
 Deterministic Xcode project generator for Desk (`Desk.xcodeproj`).
 Produces a clean, diffable Xcode project with TWO native targets sharing `Packages/DeskCore` + `SwiftTerm`:
   - `Desk` (iOS 18+, Free Apple ID signing via `Config/Base.xcconfig` -> `Config/Local.xcconfig`)
+    (plus the SwiftUI views in `DeskShared`, which both targets compile)
   - `DeskMac` (Universal macOS `arm64` + `x86_64`, macOS 15.0 Sequoia+, `Config/Mac.xcconfig` -> `Config/LocalMac.xcconfig`)
 """
 
@@ -83,12 +84,14 @@ def build_group_tree(
 def generate_pbxproj() -> tuple[str, int, int]:
     ios_swift_files = collect_swift_files("DeskApp")
     mac_swift_files = collect_swift_files("DeskMacApp")
+    shared_swift_files = collect_swift_files("DeskShared")
 
     # Shared project & group IDs (preserving exact iOS IDs from initial generator)
     project_id = uid("project:Desk")
     main_group_id = uid("group:main")
     deskapp_group_id = uid("group:DeskApp")
     deskmac_group_id = uid("group:DeskMacApp")
+    deskshared_group_id = uid("group:DeskShared")
     config_group_id = uid("group:Config")
     products_group_id = uid("group:Products")
 
@@ -201,6 +204,23 @@ def generate_pbxproj() -> tuple[str, int, int]:
         build_seed_prefix="mac:",
     )
 
+    # One file reference per shared view, and one build entry in each target.
+    deskshared_children: list[str] = []
+    for prefix, entries in (("", ios_source_build_entries), ("mac:", mac_source_build_entries)):
+        is_first = prefix == ""
+        children = build_group_tree(
+            root_folder="DeskShared",
+            swift_files=shared_swift_files,
+            extra_children=[],
+            file_ref_lines=file_ref_lines if is_first else [],
+            build_file_lines=build_file_lines,
+            source_build_entries=entries,
+            subgroup_blocks=subgroup_blocks if is_first else [],
+            build_seed_prefix=prefix,
+        )
+        if is_first:
+            deskshared_children = children
+
     pbx = f"""// !$*UTF8*$!
 {{
 \tarchiveVersion = 1;
@@ -244,6 +264,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tchildren = (
 \t\t\t\t{deskapp_group_id} /* DeskApp */,
 \t\t\t\t{deskmac_group_id} /* DeskMacApp */,
+\t\t\t\t{deskshared_group_id} /* DeskShared */,
 \t\t\t\t{config_group_id} /* Config */,
 \t\t\t\t{products_group_id} /* Products */,
 \t\t\t);
@@ -263,6 +284,14 @@ def generate_pbxproj() -> tuple[str, int, int]:
 {chr(10).join(deskmac_children)}
 \t\t\t);
 \t\t\tname = DeskMacApp;
+\t\t\tsourceTree = "<group>";
+\t\t}};
+\t\t{deskshared_group_id} /* DeskShared */ = {{
+\t\t\tisa = PBXGroup;
+\t\t\tchildren = (
+{chr(10).join(deskshared_children)}
+\t\t\t);
+\t\t\tname = DeskShared;
 \t\t\tsourceTree = "<group>";
 \t\t}};
 \t\t{config_group_id} /* Config */ = {{

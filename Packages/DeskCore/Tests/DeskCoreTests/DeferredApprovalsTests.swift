@@ -48,7 +48,7 @@ struct DeferredApprovalsTests {
             ],
             generatedAt: generatedAt
         )
-        return items.map { base.replacingApprovals(ApprovalsSummary(items: $0)) } ?? base
+        return items.map { base.replacing(approvals: ApprovalsSummary(items: $0)) } ?? base
     }
 
     static func store(_ items: [DeferredApproval], transport: any HTTPTransport = MockHTTPTransport()) async throws -> DeskStore {

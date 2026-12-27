@@ -127,13 +127,13 @@ struct DeskChromeStateTests {
         )
     }
 
-    static func decision(_ id: String, spaceKey: String, status: DecisionStatus = .open) -> DecisionCard {
+    static func decision(_ id: String, spaceKey: String, paneId: String? = nil, status: DecisionStatus = .open) -> DecisionCard {
         DecisionCard(
             id: id,
             space: spaceKey.uppercased(),
             spaceKey: spaceKey,
             boundary: "deploy",
-            paneId: "w-\(spaceKey):p1",
+            paneId: paneId ?? "w-\(spaceKey):p1",
             question: "Ship?",
             text: "Ship?",
             ifYes: "Ships",

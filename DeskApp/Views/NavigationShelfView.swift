@@ -161,7 +161,15 @@ struct NavigationShelfView: View {
             switch selectedSection {
             case .spaces:
                 HStack(spacing: 6) {
-                    if store.chrome.sortedSpaces.count > 1 {
+                    if store.hasSpaceInbox {
+                        FlatListToggle(store: store)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .background(palette.surfaceElevated, in: Circle())
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+                            .buttonStyle(ScalePressButtonStyle())
+                    }
+                    if store.chrome.sortedSpaces.count > 1, store.railPreferences.isFlat || !store.hasSpaceInbox {
                         Button {
                             DeskHaptics.light()
                             withAnimation(.easeOut(duration: 0.16)) {
@@ -445,29 +453,21 @@ struct NavigationShelfView: View {
                     // Each row observes only its own Space summary: a change in one Space re-runs
                     // that row alone, and feed-only updates re-run none.
                     let currentKey = store.chrome.currentSpace?.spaceKey
-                    ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, summary in
-                        NavigationShelfSpaceRow(
-                            store: store,
-                            space: summary,
-                            index: index,
-                            totalCount: orderedSpaces.count,
-                            isSelected: currentKey == summary.spaceKey,
-                            isReorderingSpaces: isReorderingSpaces,
-                            isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
-                            setDropTarget: { workspaceId, targeted in
-                                if targeted {
-                                    dropTargetWorkspaceId = workspaceId
-                                } else if dropTargetWorkspaceId == workspaceId {
-                                    dropTargetWorkspaceId = nil
-                                }
-                            },
-                            onDismiss: onDismiss,
-                            onSelectSpace: onSelectSpace,
-                            onRenameSpace: onRenameSpace,
-                            onCloseSpace: onCloseSpace,
-                            onRollover: onRollover
-                        )
-                        .equatable()
+                    if let sections = store.chrome.inboxSections, !store.railPreferences.isFlat {
+                        let places = Dictionary(orderedSpaces.enumerated().map { ($1.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+                        SpaceInboxSectionsView(
+                            sections: sections,
+                            preferences: store.railPreferences,
+                            onChangePreferences: { store.setRailPreferences($0) }
+                        ) { spaceKey in
+                            if let summary = store.chrome.summary(for: spaceKey), let index = places[spaceKey] {
+                                row(summary, index: index, totalCount: orderedSpaces.count, currentKey: currentKey, canReorder: false)
+                            }
+                        }
+                    } else {
+                        ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, summary in
+                            row(summary, index: index, totalCount: orderedSpaces.count, currentKey: currentKey, canReorder: true)
+                        }
                     }
                 }
             }
@@ -477,6 +477,32 @@ struct NavigationShelfView: View {
         .refreshable {
             await store.refreshNow()
         }
+    }
+
+    private func row(_ summary: SpaceChromeSummary, index: Int, totalCount: Int, currentKey: String?, canReorder: Bool) -> some View {
+        NavigationShelfSpaceRow(
+            store: store,
+            space: summary,
+            index: index,
+            totalCount: totalCount,
+            canReorder: canReorder,
+            isSelected: currentKey == summary.spaceKey,
+            isReorderingSpaces: isReorderingSpaces && canReorder,
+            isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
+            setDropTarget: { workspaceId, targeted in
+                if targeted {
+                    dropTargetWorkspaceId = workspaceId
+                } else if dropTargetWorkspaceId == workspaceId {
+                    dropTargetWorkspaceId = nil
+                }
+            },
+            onDismiss: onDismiss,
+            onSelectSpace: onSelectSpace,
+            onRenameSpace: onRenameSpace,
+            onCloseSpace: onCloseSpace,
+            onRollover: onRollover
+        )
+        .equatable()
     }
 
     // MARK: - Anchored Bottom Footer (Settings / Bookmarks / Theme)
@@ -606,6 +632,8 @@ private struct NavigationShelfSpaceRow: View, Equatable {
     let space: SpaceChromeSummary
     let index: Int
     let totalCount: Int
+    /// Only the flat list has an order of its own to change.
+    let canReorder: Bool
     let isSelected: Bool
     let isReorderingSpaces: Bool
     let isDropTarget: Bool
@@ -621,6 +649,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
         lhs.space === rhs.space
             && lhs.index == rhs.index
             && lhs.totalCount == rhs.totalCount
+            && lhs.canReorder == rhs.canReorder
             && lhs.isSelected == rhs.isSelected
             && lhs.isReorderingSpaces == rhs.isReorderingSpaces
             && lhs.isDropTarget == rhs.isDropTarget
@@ -629,8 +658,8 @@ private struct NavigationShelfSpaceRow: View, Equatable {
     var body: some View {
         let _ = DeskBodyRunCounter.tick("NavigationShelfSpaceRow")
         let isVoiceTarget = store.voice.isOpen && store.voice.targetSpaceKey == space.spaceKey
-        let hasLifecycleActions = space.canRollOver || !space.isProtectedSystemSpace || totalCount > 1
-        let attention = space.attention
+        // A settled Space asks for nothing.
+        let attention = space.settledOutcome == nil ? space.attention : nil
         let showPreview = store.showSpacePreviewAndBranch
         let cleanBranch = showPreview ? space.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let cleanLastLine = showPreview ? space.lastLine?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
@@ -640,6 +669,65 @@ private struct NavigationShelfSpaceRow: View, Equatable {
             }
             return isSelected ? palette.hairlineStrong : Color.clear
         }()
+
+        // One tap away where the work just ended, or on the Space that is open. The menu has them for all.
+        let showsChips = store.hasSpaceInbox && !isReorderingSpaces && space.settledOutcome == nil
+            && (attention == .doneUnread || (isSelected && attention == nil && !space.isActivelyWorking))
+
+        return VStack(alignment: .leading, spacing: 8) {
+            mainRow(attention: attention, isVoiceTarget: isVoiceTarget, cleanBranch: cleanBranch, cleanLastLine: cleanLastLine)
+            if showsChips {
+                SpaceOutcomeChips(isBusy: store.inboxInFlight.contains(space.spaceKey)) { outcome in
+                    DeskHaptics.light()
+                    Task { await store.settleSpace(space, as: outcome) }
+                }
+                .padding(.leading, 24)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(
+            isSelected ? palette.surfaceElevated : Color.clear,
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(rowBorderColor, lineWidth: attention != nil ? 1.2 : 1)
+        )
+        .overlay(alignment: .top) {
+            if isReorderingSpaces && isDropTarget {
+                Capsule()
+                    .fill(palette.accent)
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 8)
+                    .offset(y: -1.5)
+            }
+        }
+        .dropDestination(for: String.self) { items, _ in
+            setDropTarget(space.workspaceId, false)
+            guard isReorderingSpaces,
+                  let sourceWorkspaceId = items.first,
+                  sourceWorkspaceId != space.workspaceId
+            else {
+                return false
+            }
+            DeskHaptics.light()
+            Task {
+                await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
+            }
+            return true
+        } isTargeted: { targeted in
+            setDropTarget(space.workspaceId, targeted && isReorderingSpaces)
+        }
+    }
+
+    private func mainRow(
+        attention: SpaceAttentionKind?,
+        isVoiceTarget: Bool,
+        cleanBranch: String?,
+        cleanLastLine: String?
+    ) -> some View {
+        let hasMenu = space.canRollOver || !space.isProtectedSystemSpace || totalCount > 1 || store.hasSpaceInbox
 
         return HStack(spacing: 8) {
             Button {
@@ -724,7 +812,12 @@ private struct NavigationShelfSpaceRow: View, Equatable {
 
                     Spacer(minLength: 4)
 
-                    if attention == .doneUnread && space.openDecisionCount == 0 {
+                    if let outcome = space.settledOutcome {
+                        Image(systemName: outcome.symbolName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.color(for: outcome))
+                            .accessibilityLabel("Settled as \(outcome.title)")
+                    } else if attention == .doneUnread && space.openDecisionCount == 0 {
                         Text("Done")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(.black)
@@ -784,9 +877,10 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                         .draggable(space.workspaceId)
                         .accessibilityLabel("Drag to reorder \(space.label)")
                 }
-            } else if hasLifecycleActions {
+            } else if hasMenu {
                 Menu {
-                    if totalCount > 1 {
+                    SpaceInboxMenuItems(store: store, space: space)
+                    if canReorder, totalCount > 1 {
                         if index > 0 {
                             Button {
                                 DeskHaptics.light()
@@ -824,7 +918,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                             onDismiss()
                             withLiveSpace(onCloseSpace)
                         } label: {
-                            Label("Close Space", systemImage: "xmark.circle")
+                            Label("Retire Space", systemImage: "archivebox")
                         }
                     }
                 } label: {
@@ -836,41 +930,6 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                 }
                 .accessibilityLabel("Actions for \(space.label)")
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(
-            isSelected ? palette.surfaceElevated : Color.clear,
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(rowBorderColor, lineWidth: attention != nil ? 1.2 : 1)
-        )
-        .overlay(alignment: .top) {
-            if isReorderingSpaces && isDropTarget {
-                Capsule()
-                    .fill(palette.accent)
-                    .frame(height: 2.5)
-                    .padding(.horizontal, 8)
-                    .offset(y: -1.5)
-            }
-        }
-        .dropDestination(for: String.self) { items, _ in
-            setDropTarget(space.workspaceId, false)
-            guard isReorderingSpaces,
-                  let sourceWorkspaceId = items.first,
-                  sourceWorkspaceId != space.workspaceId
-            else {
-                return false
-            }
-            DeskHaptics.light()
-            Task {
-                await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
-            }
-            return true
-        } isTargeted: { targeted in
-            setDropTarget(space.workspaceId, targeted && isReorderingSpaces)
         }
     }
 

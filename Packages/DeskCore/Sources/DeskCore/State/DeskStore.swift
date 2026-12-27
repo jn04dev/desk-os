@@ -236,6 +236,10 @@ public final class DeskStore {
     public private(set) var showSessionMetadataStrip: Bool = true
     public private(set) var decisionKeyHintsExpanded: Bool = false
     public private(set) var liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
+    public private(set) var showNeedsYouOverlay: Bool = true
+    /// What the floating Needs You panel of the Mac shows.
+    public internal(set) var needsYouOverlay = NeedsYouOverlay()
+    public private(set) var railPreferences: SpaceRailPreferences
 
     // Per-device done-unread & feed bookmarks. Not observed directly (A-07): readers subscribe to
     // `viewedRevision` / `bookmarksRevision`, which change only when the tracked data really changes.
@@ -253,6 +257,12 @@ public final class DeskStore {
     public var reviewQueueNeedsUnlock: Bool = false
     /// Deferred approvals with a request on its way. Their buttons are off until it is answered.
     public internal(set) var approvalsInFlight: Set<String> = []
+    /// Spaces whose settle, wake or pin is on its way, by `spaceKey`.
+    public internal(set) var inboxInFlight: Set<String> = []
+    /// What this device saw last on each decision card.
+    @ObservationIgnored private var decisionLooks: DecisionLookStore
+    /// Tells the server which app wrote a draft.
+    @ObservationIgnored let draftClientId = UUID().uuidString
 
     public var canGoBackInFilePreview: Bool {
         filePreviewHistory.canGoBack
@@ -380,6 +390,8 @@ public final class DeskStore {
         self.feedPrefetchDelay = feedPrefetchDelay
         self.hydratedFeedLRU = SpaceFeedLRUCache(capacity: hydratedFeedLRUCapacity)
         self.viewedTracker = SpaceViewedTracker(defaults: defaults)
+        self.decisionLooks = DecisionLookStore(defaults: defaults)
+        self.railPreferences = SpaceRailPreferences.load(from: defaults)
         self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
         self.hasVisibleBookmarks = !self.bookmarkStore.visibleBookmarks(
             canAccessLocalSpaces: false,
@@ -393,6 +405,7 @@ public final class DeskStore {
         self.showSessionMetadataStrip = featureSettings.showSessionMetadataStrip
         self.decisionKeyHintsExpanded = featureSettings.decisionKeyHintsExpanded
         self.liveVoiceVolume = featureSettings.liveVoiceVolume
+        self.showNeedsYouOverlay = featureSettings.showNeedsYouOverlay
         self.voice.setPlaybackVolume(featureSettings.liveVoiceVolume)
 
         if let rawAppearance = defaults.string(forKey: DefaultsKeys.appearance),
@@ -599,10 +612,16 @@ public final class DeskStore {
 
     // MARK: - Waiting Spaces, Done-Unread & Fleet Rollup
 
+    /// A settled Space waits for nobody until something new brings it back.
+    private var unsettledSpaces: [Space] {
+        let settled = Set(snapshot.inbox?.settled.map(\.workspaceId) ?? [])
+        return settled.isEmpty ? sortedSpaces : sortedSpaces.filter { !settled.contains($0.workspaceId) }
+    }
+
     public var waitingSpaces: [WaitingSpaceEntry] {
         _ = viewedRevision
         return SpaceAttentionEvaluator.waitingSpaces(
-            spaces: sortedSpaces,
+            spaces: unsettledSpaces,
             lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
             canAccessLocalSpaces: canAccessLocalSpaces,
             lastLockAt: viewedTracker.lastLockAt
@@ -616,7 +635,7 @@ public final class DeskStore {
     public var fleetRollup: FleetRollupSummary {
         _ = viewedRevision
         return SpaceAttentionEvaluator.fleetRollup(
-            spaces: sortedSpaces,
+            spaces: unsettledSpaces,
             lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
             canAccessLocalSpaces: canAccessLocalSpaces,
             lastLockAt: viewedTracker.lastLockAt
@@ -893,6 +912,7 @@ public final class DeskStore {
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
+        decisionLooks.clearAll(defaults: defaults)
         viewedRevision &+= 1
         bookmarkStore.clearAll(defaults: defaults)
         lastBookmarkScrubState = nil
@@ -961,6 +981,7 @@ public final class DeskStore {
         pairedDevicesError = nil
         pairedDevicesGeneration &+= 1
         alertTracker.reset()
+        needsYouOverlay.dismissAll()
     }
 
     private func startSnapshotStream() async {
@@ -1158,6 +1179,7 @@ public final class DeskStore {
         clearAnsweredPrompts()
         composerDrafts.clearDrafts(for: privateSpaceKeys)
         viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
+        decisionLooks.scrubPrivate()
         viewedRevision &+= 1
         bookmarkStore.scrubLocalBookmarks(privateSpaceKeys: privateSpaceKeys, defaults: defaults)
         hydratedFeedLRU.scrubPrivate(privateSpaceKeys: privateSpaceKeys)
@@ -1436,6 +1458,8 @@ public final class DeskStore {
             telemetry: redactedTelemetry,
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
             approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
+            inbox: snap.inbox?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
+            decisionThreads: snap.decisionThreads?.redacted(publicDecisionIds: snap.publicDecisionIds),
             security: snap.security
         )
     }
@@ -1806,6 +1830,27 @@ public final class DeskStore {
             slice.updateShowTurnReceipts(enabled)
         }
     }
+
+    public func setShowNeedsYouOverlay(_ enabled: Bool) {
+        showNeedsYouOverlay = enabled
+        defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showNeedsYouOverlay)
+    }
+
+    public func setRailPreferences(_ next: SpaceRailPreferences) {
+        guard railPreferences != next else { return }
+        railPreferences = next
+        next.save(to: defaults)
+    }
+
+    /// What this device saw on the card of `decisionId` the last time, or nil when it never showed it.
+    public func lastLook(atDecision decisionId: String) -> DecisionLook? { decisionLooks[decisionId] }
+
+    public func recordLook(at thread: DecisionThread) {
+        let isPrivate = isPrivateDecision(thread.decisionId)
+        decisionLooks.record(DecisionLook(thread), for: thread.decisionId, isPrivate: isPrivate, defaults: defaults)
+    }
+
+    func isPrivateDecision(_ decisionId: String) -> Bool { !untrackedSnapshot.publicDecisionIds.contains(decisionId) }
 
     public func setShowAgentOptionButtons(_ enabled: Bool) {
         showAgentOptionButtons = enabled
@@ -2339,6 +2384,8 @@ public final class DeskStore {
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
+            inbox: snapshot.inbox,
+            decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )
         syncFeedSlices(from: snapshot)
@@ -2381,6 +2428,8 @@ public final class DeskStore {
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
+            inbox: snapshot.inbox,
+            decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )
         syncFeedSlices(from: snapshot)
@@ -2734,6 +2783,8 @@ public final class DeskStore {
                 telemetry: wireSnap.telemetry,
                 reviewQueue: wireSnap.reviewQueue,
                 approvals: wireSnap.approvals,
+                inbox: wireSnap.inbox,
+                decisionThreads: wireSnap.decisionThreads,
                 security: wireSnap.security
             )
             : wireSnap
@@ -2997,6 +3048,9 @@ public final class DeskStore {
 
     private func detectAndDispatchLocalAlerts(_ snap: DeskSnapshot) {
         let batch = alertTracker.ingest(snap)
+        var overlay = needsYouOverlay
+        overlay.ingest(batch, snapshot: snap, tracker: alertTracker)
+        if overlay != needsYouOverlay { needsYouOverlay = overlay }
         guard !batch.isEmpty else { return }
         for card in batch.newDecisions {
             notifier?.notifyNewDecision(card)
@@ -3594,6 +3648,8 @@ public final class DeskStore {
             telemetry: snapshot.telemetry,
             reviewQueue: nextQueue,
             approvals: snapshot.approvals,
+            inbox: snapshot.inbox,
+            decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )
     }
@@ -3603,7 +3659,7 @@ public final class DeskStore {
         guard let current = snapshot.approvals else { return }
         let next = current.replacing(item)
         guard next != current else { return }
-        snapshot = snapshot.replacingApprovals(next)
+        snapshot = snapshot.replacing(approvals: next)
     }
 
     // MARK: - Read-Only Linear Roadmap

@@ -10,6 +10,9 @@ struct AgendaSheetView: View {
     @Environment(\.deskPalette) private var palette
     @State private var newTaskTitle = ""
     @State private var selectedDetail: AgendaDetail?
+    @State private var isCalendarOpen = false
+    /// Opens once the calendar is gone, as a view shows one sheet at a time.
+    @State private var detailAfterCalendar: AgendaDetail?
 
     var body: some View {
         NavigationStack {
@@ -60,9 +63,31 @@ struct AgendaSheetView: View {
             .navigationTitle("Agenda")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if store.hasSpaceInbox {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Calendar", systemImage: "calendar") { isCalendarOpen = true }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $isCalendarOpen) {
+                selectedDetail = detailAfterCalendar
+                detailAfterCalendar = nil
+            } content: {
+                SpaceCalendarView(
+                    store: store,
+                    onOpenSpace: { key in
+                        isCalendarOpen = false
+                        selectLiveWorkSpace(key)
+                    },
+                    onOpenAgendaItem: { item in
+                        detailAfterCalendar = .review(item)
+                        isCalendarOpen = false
+                    },
+                    onClose: { isCalendarOpen = false }
+                )
             }
             .sheet(item: $selectedDetail) { detail in
                 AgendaDetailSheet(store: store, detail: detail, onOpenSpace: { spaceKey in
@@ -330,6 +355,15 @@ private struct AgendaDetailSheet: View {
                     Text(title).font(.system(size: 21, weight: .semibold)).foregroundStyle(palette.inkPrimary)
                     Text(bodyText).font(.system(size: 15)).foregroundStyle(palette.inkSecondary).textSelection(.enabled)
                     metadata
+                    if case .decision(let card) = detail {
+                        DecisionThreadView(store: store, card: card, onAnswer: card.local ? nil : { text in
+                            let recorded = await store.reportingFailure(fallback: "Could not send that answer.") {
+                                await store.answerDecision(card, yes: false, customAnswer: text)
+                            }
+                            if recorded { dismiss() }
+                            return recorded
+                        })
+                    }
                     actions
                     if let pending = undoQueue.pending {
                         HStack(spacing: 8) {

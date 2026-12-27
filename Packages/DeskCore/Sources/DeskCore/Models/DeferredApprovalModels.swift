@@ -296,7 +296,23 @@ extension DeskSnapshot {
         Set(spaces.lazy.filter { !$0.isPrivateLocal }.map(\.workspaceId))
     }
 
-    func replacingApprovals(_ next: ApprovalsSummary) -> DeskSnapshot {
+    /// Decisions whose thread may be shown while private content is locked. One that no live Space has
+    /// counts as private, as nobody can tell any more.
+    var publicDecisionIds: Set<String> {
+        Set(decisions.lazy.filter { card in
+            let owners = spaces.filter { space in
+                space.spaceKey == card.spaceKey || space.panes.contains { $0.paneId == card.paneId }
+            }
+            return !card.local && !owners.isEmpty && !owners.contains(where: \.isPrivateLocal)
+        }.map(\.id))
+    }
+
+    /// The snapshot with other queues. Whatever is not given stays.
+    func replacing(
+        approvals nextApprovals: ApprovalsSummary? = nil,
+        inbox nextInbox: SpaceInboxSummary? = nil,
+        decisionThreads nextThreads: DecisionThreads? = nil
+    ) -> DeskSnapshot {
         DeskSnapshot(
             schemaVersion: schemaVersion,
             generatedAt: generatedAt,
@@ -311,7 +327,9 @@ extension DeskSnapshot {
             voice: voice,
             telemetry: telemetry,
             reviewQueue: reviewQueue,
-            approvals: next,
+            approvals: nextApprovals ?? approvals,
+            inbox: nextInbox ?? inbox,
+            decisionThreads: nextThreads ?? decisionThreads,
             security: security
         )
     }
@@ -325,10 +343,12 @@ struct ApproveDeferredRequest: Encodable, Sendable {
     let reviewedAt: Double?
 }
 
-public struct ApprovalMutationResponse: Decodable, Sendable, Equatable {
+public struct ApprovalMutationResponse: ServerAnswer, Equatable {
     public let ok: Bool
     public let item: DeferredApproval?
     public let reason: String?
     public let locked: Bool?
     public let error: String?
+
+    var explainsRefusal: Bool { error != nil || item != nil }
 }
