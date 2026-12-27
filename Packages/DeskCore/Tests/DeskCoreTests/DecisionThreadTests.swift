@@ -123,6 +123,52 @@ struct DecisionThreadTests {
         #expect(!isPublic([F.space("beta", number: 1, feed: [])]))
     }
 
+    // MARK: - The card itself
+
+    /// The card names the public Space BETA. The agent that asked works in ALPHA.
+    private static func cardFleet(alphaLocal: Bool, closed: Bool = false) -> DeskSnapshot {
+        let card = closed
+            ? F.decision("d1", spaceKey: "gone", paneId: "w-gone:p1")
+            : F.decision("d1", spaceKey: "beta", paneId: "w-alpha:p1")
+        let quote = ChecklistItem(id: "c1", text: "Decision d1: Ship?", status: .blocked, source: .live)
+        return F.snapshot(
+            [F.space("alpha", number: 1, feed: [], local: alphaLocal), F.space("beta", number: 2, feed: [], checklist: [quote])],
+            decisions: [card]
+        )
+    }
+
+    private static func queue(_ snapshot: DeskSnapshot, unlocked: Bool) -> [String] {
+        let privateKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        return DeskAgendaQueue.make(snapshot: snapshot, privateSpaceKeys: privateKeys, canAccessLocalSpaces: unlocked).decisions.map(\.id)
+    }
+
+    @Test("A lock hides the card of an agent in a private Space, whatever Space the card names")
+    func cardOfPrivateAgent() throws {
+        let fleet = Self.cardFleet(alphaLocal: true)
+        let lockedFleet = DeskStore.redactedSnapshotForLockedState(fleet)
+        #expect(lockedFleet.spaces.flatMap(\.checklist) == [], "BETA quotes the question in its checklist")
+        #expect(lockedFleet.spaces.last?.summary == "Summary beta")
+        let locked = try #require(lockedFleet.decisions.first)
+        #expect(locked.local && locked.question != "Ship?" && locked.text != "Ship?" && locked.yesDefault == nil)
+        #expect(Self.queue(fleet, unlocked: false).isEmpty)
+        #expect(Self.queue(fleet, unlocked: true) == ["d1"])
+
+        var tracker = DeskAlertTracker()
+        let alert = try #require(tracker.ingest(fleet).newDecisions.first)
+        #expect(alert.local && alert.space == "Private Space" && alert.question != "Ship?")
+    }
+
+    @Test("The card of an agent in a public Space, or of a closed Space, stays visible while locked")
+    func cardStaysVisible() throws {
+        for fleet in [Self.cardFleet(alphaLocal: false), Self.cardFleet(alphaLocal: true, closed: true)] {
+            let locked = DeskStore.redactedSnapshotForLockedState(fleet)
+            #expect(locked.decisions == fleet.decisions && locked.spaces.last == fleet.spaces.last)
+            #expect(Self.queue(fleet, unlocked: false) == ["d1"])
+            var tracker = DeskAlertTracker()
+            #expect(tracker.ingest(fleet).newDecisions == fleet.decisions)
+        }
+    }
+
     // MARK: - The shared draft
 
     @MainActor private final class Saves {

@@ -1315,8 +1315,16 @@ public final class DeskStore {
 
     /// Synchronously scrubs private local Space content from the in-memory snapshot when locking.
     public static func redactedSnapshotForLockedState(_ snap: DeskSnapshot) -> DeskSnapshot {
+        let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        // A public Space quotes the open decisions that name it in its checklist, hidden ones included. The
+        // server sends a clean checklist with the next snapshot.
+        let quotesHiddenCard = Set(
+            snap.openDecisions.filter { snap.isPrivateCard($0, privateSpaceKeys: privateSpaceKeys) }.map(\.spaceKey)
+        )
         let redactedSpaces = snap.spaces.map { space -> Space in
-            guard space.isPrivateLocal else { return space }
+            guard space.isPrivateLocal else {
+                return quotesHiddenCard.contains(space.spaceKey) ? copySpace(space, feed: space.feed, checklist: []) : space
+            }
             return Space(
                 spaceKey: space.spaceKey,
                 workspaceId: space.workspaceId,
@@ -1368,10 +1376,9 @@ public final class DeskStore {
                 feedTruncated: false
             )
         }
-        let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
         let redactedPerms = snap.permissions.filter { !$0.local && !privateSpaceKeys.contains($0.spaceKey) }
         let redactedDecisions = snap.decisions.map { d -> DecisionCard in
-            guard d.local || privateSpaceKeys.contains(d.spaceKey) else { return d }
+            guard snap.isPrivateCard(d, privateSpaceKeys: privateSpaceKeys) else { return d }
             let hidden = "[Private local decision hidden while locked]"
             return DecisionCard(
                 id: d.id,
@@ -3021,7 +3028,7 @@ public final class DeskStore {
         progress.observe(spaces: untrackedSnapshot.spaces, viewedKey: effectiveSelectedSpaceKey)
     }
 
-    private static func copySpace(_ space: Space, feed: [FeedItem]) -> Space {
+    private static func copySpace(_ space: Space, feed: [FeedItem], checklist: [ChecklistItem]? = nil) -> Space {
         Space(
             spaceKey: space.spaceKey,
             workspaceId: space.workspaceId,
@@ -3031,7 +3038,7 @@ public final class DeskStore {
             focused: space.focused,
             status: space.status,
             summary: space.summary,
-            checklist: space.checklist,
+            checklist: checklist ?? space.checklist,
             checklistSource: space.checklistSource,
             ctxPct: space.ctxPct,
             activeOffload: space.activeOffload,

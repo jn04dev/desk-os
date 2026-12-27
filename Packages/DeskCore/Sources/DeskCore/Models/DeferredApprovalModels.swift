@@ -296,15 +296,27 @@ extension DeskSnapshot {
         Set(spaces.lazy.filter { !$0.isPrivateLocal }.map(\.workspaceId))
     }
 
-    /// Decisions whose thread may be shown while private content is locked. One that no live Space has
-    /// counts as private, as nobody can tell any more.
+    /// Whether a decision card is hidden while private content is locked: by its own mark, by the Space it
+    /// names, or by the Space of the agent that asked. The card of a closed Space stays visible (Jake,
+    /// 2026-12-27). Same rule as `isDecisionCardPrivateForRemote` on the server.
+    func isPrivateCard(_ card: DecisionCard, privateSpaceKeys: Set<String>) -> Bool {
+        card.local || spaces(of: card).contains { privateSpaceKeys.contains($0.spaceKey) }
+    }
+
+    /// Decisions whose thread may be shown while private content is locked. Stricter than the card: one that
+    /// no live Space has counts as private, as nobody can tell any more.
     var publicDecisionIds: Set<String> {
-        Set(decisions.lazy.filter { card in
-            let owners = spaces.filter { space in
-                space.spaceKey == card.spaceKey || space.panes.contains { $0.paneId == card.paneId }
-            }
-            return !card.local && !owners.isEmpty && !owners.contains(where: \.isPrivateLocal)
+        let privateSpaceKeys = Set(spaces.lazy.filter(\.isPrivateLocal).map(\.spaceKey))
+        return Set(decisions.lazy.filter { card in
+            !isPrivateCard(card, privateSpaceKeys: privateSpaceKeys) && !spaces(of: card).isEmpty
         }.map(\.id))
+    }
+
+    /// The live Spaces of a decision: the one it names, and the one of the agent that asked.
+    private func spaces(of card: DecisionCard) -> [Space] {
+        spaces.filter { space in
+            space.spaceKey == card.spaceKey || space.panes.contains { $0.paneId == card.paneId }
+        }
     }
 
     /// The snapshot with other queues. Whatever is not given stays.

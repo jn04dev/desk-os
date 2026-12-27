@@ -36,7 +36,8 @@ struct DeskChromeStateTests {
         local: Bool = false,
         updatedAt: Double = 1_000,
         feedTotalCount: Int? = nil,
-        feedTruncated: Bool? = nil
+        feedTruncated: Bool? = nil,
+        checklist: [ChecklistItem] = []
     ) -> Space {
         Space(
             spaceKey: key,
@@ -47,7 +48,7 @@ struct DeskChromeStateTests {
             focused: false,
             status: status,
             summary: "Summary \(key)",
-            checklist: [],
+            checklist: checklist,
             checklistSource: .live,
             ctxPct: 42,
             activeOffload: nil,

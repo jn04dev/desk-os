@@ -69,7 +69,7 @@ public struct DeskAlertTracker: Sendable {
         var emittedDecisionIds: Set<String> = []
         for card in openDecisions where newlyOpenedIds.contains(card.id) {
             guard emittedDecisionIds.insert(card.id).inserted else { continue }
-            let isPrivate = card.local || privateSpaceKeys.contains(card.spaceKey)
+            let isPrivate = snap.isPrivateCard(card, privateSpaceKeys: privateSpaceKeys)
             decisionsToNotify.append(isPrivate ? Self.privacySafeDecision(card) : card)
         }
         activeDecisionIds = currentOpenIds
