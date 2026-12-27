@@ -286,7 +286,6 @@ struct MacActiveVoiceBar: View {
                 MacConfirmCardText(text: confirm.text, ink: palette.inkPrimary, hint: palette.inkSecondary)
                     .id(confirm.confirmId)
             }
-            Spacer()
             Button("Approve") {
                 Task { await voice.resolvePendingConfirm(confirmId: confirm.confirmId, approved: true) }
             }
@@ -367,9 +366,6 @@ struct MacActiveVoiceBar: View {
     }
 }
 
-/// Live meter: the newest `barCount` levels as one Core Animation shape. New levels go straight from the
-/// controller to the layer, up to 30 times a second. Drawn by SwiftUI, each one would make the window's
-/// `NSHostingView` render again, with the whole Feed in it (see `MacMotionDecorationView`).
 /// The whole text of a confirmation card. Approving sends all of it, so none of it is cut off: a long one
 /// scrolls, and says so.
 private struct MacConfirmCardText: View {
@@ -400,6 +396,9 @@ private struct MacConfirmCardText: View {
     }
 }
 
+/// Live meter: the newest `barCount` levels as one Core Animation shape. New levels go straight from the
+/// controller to the layer, up to 30 times a second. Drawn by SwiftUI, each one would make the window's
+/// `NSHostingView` render again, with the whole Feed in it (see `MacMotionDecorationView`).
 private struct MacVoiceWaveformView: NSViewRepresentable {
     let voice: VoiceSessionController
     let barCount: Int

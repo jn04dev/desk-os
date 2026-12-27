@@ -122,6 +122,17 @@ struct VoiceConfirmQueueTests {
         #expect(call.controller.pendingConfirms.map(\.confirmId) == ["b"])
     }
 
+    @Test("A decision card with no decision id replaces nothing")
+    func unnamedDecisionKeepsOtherCards() async throws {
+        let call = try await Call()
+        #expect(await call.receive(
+            card("a"),
+            card("b", kind: "decision"),
+            until: { call.controller.pendingConfirms.contains { $0.confirmId == "b" } }
+        ))
+        #expect(call.controller.pendingConfirms.map(\.confirmId) == ["a", "b"])
+    }
+
     @Test("A card the server has let expire no longer blocks the next one")
     func expiredCardsLeave() async throws {
         let call = try await Call()

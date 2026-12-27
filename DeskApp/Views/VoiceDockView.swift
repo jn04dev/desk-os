@@ -533,9 +533,6 @@ struct VoiceDockView: View {
     }
 }
 
-/// Isolated meter leaf so level ticks never re-evaluate sibling Voice controls or Feed's composer.
-/// The controller publishes at most 30 times a second; the bars are drawn in one `Canvas` with no
-/// per-bar views and no layout animation (JND-113 C2-04).
 /// The whole text of a confirmation card. Approving sends all of it, so none of it is cut off: a long one
 /// scrolls, and says so.
 private struct ConfirmCardText: View {
@@ -565,6 +562,9 @@ private struct ConfirmCardText: View {
     }
 }
 
+/// Isolated meter leaf so level ticks never re-evaluate sibling Voice controls or Feed's composer.
+/// The controller publishes at most 30 times a second; the bars are drawn in one `Canvas` with no
+/// per-bar views and no layout animation (JND-113 C2-04).
 private struct CompactVoiceWaveformView: View {
     let voice: VoiceSessionController
     let accentColor: Color

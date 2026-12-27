@@ -24,7 +24,8 @@ struct VoiceConfirmQueue {
         // A newer answer to the same decision makes the older card wrong.
         remove(now: now) {
             $0.confirm.confirmId == confirm.confirmId
-                || (confirm.kind == .decision && $0.confirm.decisionId == confirm.decisionId)
+                || (confirm.decisionId != nil && confirm.kind == .decision && $0.confirm.kind == .decision
+                    && $0.confirm.decisionId == confirm.decisionId)
         }
         entries.append(Entry(confirm: confirm, arrived: now))
     }
