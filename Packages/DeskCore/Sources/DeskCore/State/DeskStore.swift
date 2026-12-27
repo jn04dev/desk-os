@@ -251,6 +251,8 @@ public final class DeskStore {
     public private(set) var activeFilePreviewRequest: FilePreviewSheetRequest?
     public private(set) var filePreviewHistory = FilePreviewHistoryStack()
     public var reviewQueueNeedsUnlock: Bool = false
+    /// Deferred approvals with a request on its way. Their buttons are off until it is answered.
+    public internal(set) var approvalsInFlight: Set<String> = []
 
     public var canGoBackInFilePreview: Bool {
         filePreviewHistory.canGoBack
@@ -1433,6 +1435,7 @@ public final class DeskStore {
             voice: snap.voice,
             telemetry: redactedTelemetry,
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
+            approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             security: snap.security
         )
     }
@@ -2335,6 +2338,7 @@ public final class DeskStore {
             voice: snapshot.voice,
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
+            approvals: snapshot.approvals,
             security: snapshot.security
         )
         syncFeedSlices(from: snapshot)
@@ -2376,6 +2380,7 @@ public final class DeskStore {
             voice: snapshot.voice,
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
+            approvals: snapshot.approvals,
             security: snapshot.security
         )
         syncFeedSlices(from: snapshot)
@@ -2728,6 +2733,7 @@ public final class DeskStore {
                 voice: wireSnap.voice,
                 telemetry: wireSnap.telemetry,
                 reviewQueue: wireSnap.reviewQueue,
+                approvals: wireSnap.approvals,
                 security: wireSnap.security
             )
             : wireSnap
@@ -3587,8 +3593,17 @@ public final class DeskStore {
             voice: snapshot.voice,
             telemetry: snapshot.telemetry,
             reviewQueue: nextQueue,
+            approvals: snapshot.approvals,
             security: snapshot.security
         )
+    }
+
+    /// Shows the server's answer to an approval at once, without waiting for the next snapshot.
+    func applyApproval(_ item: DeferredApproval) {
+        guard let current = snapshot.approvals else { return }
+        let next = current.replacing(item)
+        guard next != current else { return }
+        snapshot = snapshot.replacingApprovals(next)
     }
 
     // MARK: - Read-Only Linear Roadmap
