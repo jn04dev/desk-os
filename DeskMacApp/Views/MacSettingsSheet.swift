@@ -90,6 +90,17 @@ struct MacSettingsSheet: View {
 
                 Section("Voice") {
                     LabeledContent("Engine", value: store.snapshot.voice.label)
+                    if let voices = store.snapshot.voice.voices, !voices.isEmpty {
+                        Picker(selection: Binding(get: { store.geminiVoiceName }, set: { store.setGeminiVoiceName($0) })) {
+                            Text("Default (\(store.snapshot.voice.voiceName ?? "server"))").tag(String?.none)
+                            ForEach(voices, id: \.self) { Text($0).tag(Optional($0)) }
+                        } label: {
+                            Text("Voice")
+                            Text("Applies from the next Live Voice call.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.inkSecondary)
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Label(

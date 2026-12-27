@@ -504,7 +504,7 @@ struct VoiceDockView: View {
     }
 
     private var liveStatusLabel: String {
-        if voice.isAutoRecoveringMic {
+        if voice.isReconnecting || voice.isAutoRecoveringMic {
             return "Reconnecting..."
         }
         if voice.isEchoGuardActive && voice.status != .speaking {

@@ -107,6 +107,10 @@ public enum VoiceEngineKind: String, Codable, Sendable, Hashable {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = VoiceEngineKind(rawValue: raw) ?? .unconfigured
     }
+
+    /// The reply comes out of this device's speaker while its microphone is open, and the server guards the
+    /// call against hearing it too.
+    public var hasEchoGuard: Bool { self == .nativeCli || self == .geminiLive }
 }
 
 public enum VoiceAudioOutKind: String, Codable, Sendable, Hashable {
@@ -846,6 +850,10 @@ public struct VoiceEngineStatus: Codable, Sendable, Hashable {
     public let isCloud: Bool
     public let audioOut: VoiceAudioOutKind
     public let hint: String
+    /// The voice the server uses unless a call asks for another of `voices`. Gemini Live only.
+    public let voiceName: String?
+    /// The voices a call may ask for; `nil` when the engine offers no choice.
+    public let voices: [String]?
 
     public static let standby = VoiceEngineStatus(
         engine: .unconfigured,
@@ -862,7 +870,9 @@ public struct VoiceEngineStatus: Codable, Sendable, Hashable {
         ready: Bool,
         isCloud: Bool,
         audioOut: VoiceAudioOutKind,
-        hint: String
+        hint: String,
+        voiceName: String? = nil,
+        voices: [String]? = nil
     ) {
         self.engine = engine
         self.label = label
@@ -870,6 +880,8 @@ public struct VoiceEngineStatus: Codable, Sendable, Hashable {
         self.isCloud = isCloud
         self.audioOut = audioOut
         self.hint = hint
+        self.voiceName = voiceName
+        self.voices = voices
     }
 }
 

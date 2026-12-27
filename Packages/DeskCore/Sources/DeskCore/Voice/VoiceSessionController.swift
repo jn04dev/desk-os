@@ -168,7 +168,15 @@ public final class VoiceSessionController {
         }
     }
 
-    public private(set) var activeSessionId: String? {
+    /// The voice the user picked for Gemini Live, from the next call on. `nil` is the server's own choice.
+    public var preferredVoiceName: String?
+    /// The voices the server offers, from the newest snapshot. A call only ever asks for one of these.
+    @ObservationIgnored public var offeredVoiceNames: [String] = []
+
+    /// The call lost its connection and is getting a new one. The microphone stays open but is not sent.
+    public private(set) var isReconnecting: Bool = false
+
+    public internal(set) var activeSessionId: String? {
         didSet {
             guard !isApplyingServerEvent else { return }
             let sid = activeSessionId
@@ -186,7 +194,7 @@ public final class VoiceSessionController {
         }
     }
     public private(set) var detail: String = ""
-    public private(set) var errorMessage: String?
+    public internal(set) var errorMessage: String?
     public private(set) var busyTakeoverPending: Bool = false
     public private(set) var staleAgySpaceKey: String?
     public private(set) var staleAgySpaceLabel: String?
@@ -273,10 +281,14 @@ public final class VoiceSessionController {
 
     private static let micLiveWindow: TimeInterval = 3.5
 
-    private let api: DeskAPIClient
-    private let wsFactory: DeskWebSocketFactory
+    static let disconnectedMessage =
+        "Live Voice disconnected: The connection ended. Start Live Voice again to continue."
+
+    let api: DeskAPIClient
+    let wsFactory: DeskWebSocketFactory
     private let audioEngine: AudioDuplexEngine
-    private let monotonicClock: VoiceMonotonicClock
+    let monotonicClock: VoiceMonotonicClock
+    let handoffSleep: @Sendable (TimeInterval) async throws -> Void
     public weak var remoteControlBridge: VoiceRemoteControlBridge?
 
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
@@ -284,7 +296,19 @@ public final class VoiceSessionController {
     /// fields in wire order, so the mirrors must not push the main actor's (possibly older) copies back.
     @ObservationIgnored private var isApplyingServerEvent = false
     @ObservationIgnored private var wsTask: DeskWebSocketTaskProtocol?
-    @ObservationIgnored private var pump: VoiceAudioPump?
+    @ObservationIgnored private(set) var pump: VoiceAudioPump?
+    @ObservationIgnored private let pumpRelay = VoicePumpRelay()
+    @ObservationIgnored var handoff: VoiceHandoff
+    @ObservationIgnored var handoffTimer: Task<Void, Never>?
+    @ObservationIgnored var attemptTask: Task<Void, Never>?
+    /// Why the last reconnect attempt failed, for the message if none succeeds.
+    @ObservationIgnored var reconnectFailure: String?
+    /// The voice this call asked for. A reconnect asks for the same one.
+    @ObservationIgnored private(set) var callVoiceName: String?
+    /// Private Spaces of the newest snapshot.
+    @ObservationIgnored private(set) var privateSpaceKeys: Set<String> = []
+    /// A Space the user moved the call to while it was reconnecting.
+    @ObservationIgnored private var targetChosenWhileAway: Space?
     @ObservationIgnored private var pumpEventTask: Task<Void, Never>?
     @ObservationIgnored private var pingTask: Task<Void, Never>?
     @ObservationIgnored private var deadMicWatchdogTask: Task<Void, Never>?
@@ -292,7 +316,7 @@ public final class VoiceSessionController {
     @ObservationIgnored private var micLivenessTask: Task<Void, Never>?
     @ObservationIgnored private var listeningWatchdogBaselineUptime: TimeInterval?
     @ObservationIgnored private var sampleRateIn: Int = 16_000
-    /// True from the start of a call until the server's first `ready`.
+    /// True from the start of a call, or the loss of its connection, until the server's next `ready`.
     @ObservationIgnored private var isAwaitingFirstReady = false
     /// The user's mute choice made while `isAwaitingFirstReady`; sent to the server once `ready` arrives.
     @ObservationIgnored private var pendingMute: Bool? {
@@ -302,16 +326,36 @@ public final class VoiceSessionController {
         }
     }
 
-    public init(
+    public convenience init(
         api: DeskAPIClient,
         wsFactory: DeskWebSocketFactory = URLSessionWebSocketFactory(),
         audioEngine: AudioDuplexEngine,
         monotonicClock: @escaping VoiceMonotonicClock = { ProcessInfo.processInfo.systemUptime }
     ) {
+        self.init(
+            api: api,
+            wsFactory: wsFactory,
+            audioEngine: audioEngine,
+            monotonicClock: monotonicClock,
+            handoffTiming: VoiceHandoff.Timing(),
+            handoffSleep: { try await Task.sleep(for: .seconds($0)) }
+        )
+    }
+
+    init(
+        api: DeskAPIClient,
+        wsFactory: DeskWebSocketFactory,
+        audioEngine: AudioDuplexEngine,
+        monotonicClock: @escaping VoiceMonotonicClock,
+        handoffTiming: VoiceHandoff.Timing,
+        handoffSleep: @escaping @Sendable (TimeInterval) async throws -> Void
+    ) {
         self.api = api
         self.wsFactory = wsFactory
         self.audioEngine = audioEngine
         self.monotonicClock = monotonicClock
+        self.handoff = VoiceHandoff(timing: handoffTiming)
+        self.handoffSleep = handoffSleep
     }
 
     // MARK: - Space Peek vs Voice Follow Helpers
@@ -333,6 +377,7 @@ public final class VoiceSessionController {
 
     /// Defense-in-depth check called whenever a new snapshot arrives: if the active voice Space turns `local: true`, hang up immediately.
     public func enforceLocalPrivacyGuard(snapshot: DeskSnapshot) {
+        privateSpaceKeys = Set(snapshot.spaces.lazy.filter(\.isPrivateLocal).map(\.spaceKey))
         guard isOpen, let key = targetSpaceKey else { return }
         if let space = snapshot.spaces.first(where: { $0.spaceKey == key }), space.isPrivateLocal {
             hangUp()
@@ -402,6 +447,7 @@ public final class VoiceSessionController {
         lastSendError = nil
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
+        callVoiceName = preferredVoiceName.flatMap { offeredVoiceNames.contains($0) ? $0 : nil }
         syncNowPlaying()
 
         var openedWS: DeskWebSocketTaskProtocol?
@@ -414,7 +460,8 @@ public final class VoiceSessionController {
                 speakReplies: speakReplies,
                 takeover: takeover ? true : nil,
                 capabilities: (voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : [])
-                    + [DeskProtocolConstants.voiceDirectCapability]
+                    + [DeskProtocolConstants.voiceDirectCapability],
+                voiceName: callVoiceName
             )
 
             // Bail out cleanly if user hung up or restarted while awaiting /api/voice.
@@ -493,37 +540,16 @@ public final class VoiceSessionController {
                 pendingMute = nil
             }
 
-            // Build WS upgrade request with Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>,
-            // opt-in voice-dtx-v1 capability negotiation, and NO X-Desk-Local-Unlock header.
-            let advertisedCaps = voiceDTXEnabled ? [DeskProtocolConstants.voiceDTXCapability] : []
-            let wsQueryItems: [URLQueryItem] = advertisedCaps.isEmpty
-                ? []
-                : [URLQueryItem(name: "caps", value: advertisedCaps.joined(separator: ","))]
-            let wsExtraHeaders: [String: String] = advertisedCaps.isEmpty
-                ? [:]
-                : [DeskProtocolConstants.capabilitiesHeader: advertisedCaps.joined(separator: ",")]
-            let wsRequest = try await api.makeWebSocketRequest(
-                path: "/api/voicews",
-                queryItems: wsQueryItems,
-                voiceTicket: ticket,
-                allowLocalUnlockHeader: false,
-                extraHeaders: wsExtraHeaders,
-                // A call cannot renew its token on the way, so it starts with one that has just been issued.
-                forceRefreshSession: true
-            )
+            let wsRequest = try await makeVoiceSocketRequest(ticket: ticket)
             guard sessionGeneration == myGen, isOpen else { return }
 
             let ws = wsFactory.makeTask(with: wsRequest)
             openedWS = ws
-            wsTask = ws
-            let sessionPump = makePump(ws: ws)
-            pump = sessionPump
-            startPumpEventLoop(sessionPump, generation: myGen)
-            ws.resume()
+            let sessionPump = openLink(ws)
 
             if isDirectLocalAudio {
                 // `agy` already hears and speaks through this Mac: keep only the control and status socket.
-                startPingLoop(ws: ws, generation: myGen)
+                startPingLoop(sessionPump)
                 sessionPump.startReceiveLoop()
                 syncNowPlaying()
                 return
@@ -539,19 +565,20 @@ public final class VoiceSessionController {
                     }
                 }
             }
-            audioEngine.setPlayoutDrainedHandler { [weak sessionPump] in
-                sessionPump?.handlePlayoutDrained()
+            pumpRelay.current = sessionPump
+            audioEngine.setPlayoutDrainedHandler { [pumpRelay] in
+                pumpRelay.current?.handlePlayoutDrained()
             }
-            audioEngine.setPlaybackReleasedHandler { [weak sessionPump] in
-                sessionPump?.handlePlaybackReleased()
+            audioEngine.setPlaybackReleasedHandler { [pumpRelay] in
+                pumpRelay.current?.handlePlaybackReleased()
             }
 
             // Start native duplex audio capture & playback. Microphone buffers go from the engine's
             // tap thread straight into the pump: no main-actor hop per buffer.
             try await audioEngine.start(
                 inputSampleRate: sampleRateIn,
-                onMicPCM16: { [weak sessionPump] pcmData, rms in
-                    sessionPump?.ingestMicFrame(pcm16: pcmData, rms: rms)
+                onMicPCM16: { [pumpRelay] pcmData, rms in
+                    pumpRelay.current?.ingestMicFrame(pcm16: pcmData, rms: rms)
                 },
                 onInterruptionChanged: { [weak self] interrupted in
                     Task { @MainActor [weak self] in
@@ -576,7 +603,7 @@ public final class VoiceSessionController {
             audioEngine.setMuted(isMuted)
             audioDiagnostics = audioEngine.currentDiagnostics()
             sessionPump.startSendLoop()
-            startPingLoop(ws: ws, generation: myGen)
+            startPingLoop(sessionPump)
             sessionPump.startReceiveLoop()
             syncNowPlaying()
         } catch {
@@ -655,7 +682,7 @@ public final class VoiceSessionController {
 
     public func setEchoGuardEnabled(_ enabled: Bool) {
         echoGuardEnabled = enabled
-        if isOpen && engineStatus.engine == .nativeCli {
+        if isOpen && engineStatus.engine.hasEchoGuard {
             sendCommand(.setEchoGuard(enabled))
         }
     }
@@ -690,6 +717,15 @@ public final class VoiceSessionController {
         }
         errorMessage = nil
         detail = "Moving voice to \(space.label)..."
+        if isReconnecting {
+            // The next connection opens on this Space, or moves there if it was already being opened.
+            targetChosenWhileAway = space
+            targetSpaceKey = space.spaceKey
+            targetLabel = space.label
+            targetPaneId = space.primaryPaneId
+            syncNowPlaying()
+            return
+        }
         sendCommand(.setTarget(spaceKey: space.spaceKey, paneId: space.primaryPaneId))
     }
 
@@ -709,7 +745,11 @@ public final class VoiceSessionController {
     public func resolvePendingConfirm(approved: Bool) async {
         guard let confirm = pendingConfirm else { return }
         pendingConfirm = nil
-        if isOpen {
+        if isReconnecting || handoff.phase == .probing {
+            // The answer must not vanish into a dead connection: send it on its own, and ask again if that fails.
+            let sent = try? await api.confirmVoiceAction(confirmId: confirm.confirmId, approved: approved)
+            if sent == nil, isOpen, pendingConfirm == nil { pendingConfirm = confirm }
+        } else if isOpen {
             if confirm.kind == .decision {
                 sendCommand(.confirmDecision(confirmId: confirm.confirmId, approved: approved))
             } else {
@@ -741,6 +781,15 @@ public final class VoiceSessionController {
         staleAgySpaceKey = nil
         staleAgySpaceLabel = nil
         sessionGeneration &+= 1
+        handoff.reset()
+        handoffTimer?.cancel()
+        handoffTimer = nil
+        attemptTask?.cancel()
+        attemptTask = nil
+        reconnectFailure = nil
+        targetChosenWhileAway = nil
+        isReconnecting = false
+        pumpRelay.current = nil
         pump?.close()
         pump = nil
         pumpEventTask?.cancel()
@@ -789,6 +838,81 @@ public final class VoiceSessionController {
         syncNowPlaying()
     }
 
+    // MARK: - Connection
+
+    /// The WS upgrade request: `Sec-WebSocket-Protocol: desk-voice-v1, desk-ticket-<hex>`, opt-in
+    /// voice-dtx-v1 capability negotiation, and NO `X-Desk-Local-Unlock` header.
+    func makeVoiceSocketRequest(ticket: String) async throws -> URLRequest {
+        let capabilities = voiceDTXEnabled ? DeskProtocolConstants.voiceDTXCapability : nil
+        return try await api.makeWebSocketRequest(
+            path: "/api/voicews",
+            queryItems: capabilities.map { [URLQueryItem(name: "caps", value: $0)] } ?? [],
+            voiceTicket: ticket,
+            allowLocalUnlockHeader: false,
+            extraHeaders: capabilities.map { [DeskProtocolConstants.capabilitiesHeader: $0] } ?? [:],
+            // A connection cannot renew its token on the way, so it starts with one that has just been issued.
+            forceRefreshSession: true
+        )
+    }
+
+    /// Makes `ws` the call's connection. The caller starts the pump's loops.
+    func openLink(_ ws: DeskWebSocketTaskProtocol) -> VoiceAudioPump {
+        wsTask = ws
+        let newPump = makePump(ws: ws)
+        pump = newPump
+        startPumpEventLoop(newPump, generation: sessionGeneration)
+        ws.resume()
+        return newPump
+    }
+
+    /// Leaves the current connection without a goodbye, which a dead one could not deliver. Its pump goes
+    /// first, so none of its audio reaches the player afterwards.
+    func closeLink() {
+        pumpRelay.current = nil
+        pump?.close()
+        pump = nil
+        pumpEventTask?.cancel()
+        pumpEventTask = nil
+        pingTask?.cancel()
+        pingTask = nil
+        wsTask?.abort()
+        wsTask = nil
+    }
+
+    /// The connection is lost, the call is not: the audio engine keeps running, so the audio session and the
+    /// microphone stay ours. Audio from before the gap is discarded in both directions.
+    func dropLink() {
+        closeLink()
+        audioEngine.flushPlaybackForBargeIn()
+        deadMicWatchdogTask?.cancel()
+        deadMicWatchdogTask = nil
+        echoGuardTailTask?.cancel()
+        echoGuardTailTask = nil
+        isEchoGuardActive = false
+        isAutoRecoveringMic = false
+        micFramesCaptured = 0
+        micFramesSent = 0
+        lastSendError = nil
+        reconnectFailure = nil
+        // The new session starts unmuted; the user's choice outranks that.
+        isAwaitingFirstReady = true
+        pendingMute = isMuted
+        isReconnecting = true
+        status = .connecting
+        detail = "Network changed. Reconnecting..."
+        syncNowPlaying()
+    }
+
+    func finishReconnect() {
+        isReconnecting = false
+        reconnectFailure = nil
+        attemptTask = nil
+        detail = "Reconnected"
+        guard let pump else { return }
+        pumpRelay.current = pump
+        startPingLoop(pump)
+    }
+
     // MARK: - Pump
 
     private func makePump(ws: DeskWebSocketTaskProtocol) -> VoiceAudioPump {
@@ -828,7 +952,9 @@ public final class VoiceSessionController {
                 guard self.pump === sessionPump, self.isOpen, self.sessionGeneration == myGen else { return }
                 switch event {
                 case .server(let serverEvent):
-                    self.applyServerEvent(serverEvent)
+                    if self.acceptsWhileReconnecting(serverEvent) {
+                        self.applyServerEvent(serverEvent)
+                    }
                 case .socketClosed(let code):
                     self.handleSocketClosed(code: code)
                 case .sync:
@@ -1087,20 +1213,15 @@ public final class VoiceSessionController {
         }
     }
 
-    private func startPingLoop(ws: DeskWebSocketTaskProtocol, generation myGen: UInt64) {
+    private func startPingLoop(_ linkPump: VoiceAudioPump) {
         pingTask?.cancel()
-        pingTask = Task { [weak self] in
+        pingTask = Task { [weak self, weak linkPump] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(18))
                 guard !Task.isCancelled else { break }
-                guard let self, self.isOpen, self.sessionGeneration == myGen else { break }
+                guard let self, self.isOpen, let linkPump, self.pump === linkPump else { break }
                 // With no uplink audio, `keepalive` (unlike `ping`) keeps the server's idle reset from hanging up.
-                let command: VoiceCommand = self.isDirectLocalAudio ? .keepalive : .ping
-                if let data = try? command.encodeJSON(),
-                   let str = String(data: data, encoding: .utf8)
-                {
-                    try? await ws.sendText(str)
-                }
+                self.sendCommand(self.isDirectLocalAudio ? .keepalive : .ping(id: self.handoff.nextPingId()))
             }
         }
     }
@@ -1114,6 +1235,14 @@ public final class VoiceSessionController {
         defer { isApplyingServerEvent = false }
         switch event {
         case .ready(let sessionId, let mode, let serverMuted, let speakReplies, let spaceKey, let label, let paneId, let engine, _, let capabilities):
+            if let spaceKey, privateSpaceKeys.contains(spaceKey) {
+                endCall(message: VoiceControllerError.localSpaceBlocked.localizedDescription)
+                return
+            }
+            let handoffEffects = isDirectLocalAudio
+                ? []
+                : handoff.sessionReady(sessionId: sessionId, now: monotonicClock())
+            let isResumed = handoffEffects.contains(.resumed)
             if !sessionId.isEmpty {
                 self.activeSessionId = sessionId
             }
@@ -1124,7 +1253,9 @@ public final class VoiceSessionController {
             self.serverSupportsVoiceDTX = capabilities.contains(DeskProtocolConstants.voiceDTXCapability)
             self.mode = mode
             self.isMuted = muted
-            self.speakReplies = speakReplies
+            if !isResumed {
+                self.speakReplies = speakReplies
+            }
             self.targetSpaceKey = spaceKey
             self.targetLabel = label
             self.targetPaneId = paneId
@@ -1132,23 +1263,34 @@ public final class VoiceSessionController {
             self.status = muted ? .muted : .listening
             self.detail = engine.engine == .nativeCli ? "Live CLI Voice connected" : "Connected"
             self.audioEngine.setMuted(muted)
-            if muted != serverMuted {
+            if isResumed || muted != serverMuted {
                 sendCommand(.setMute(muted))
             }
             self.isEchoGuardActive = shouldApplyEchoGuard(nowUptime: monotonicClock())
-            if engine.engine == .nativeCli {
+            if engine.engine.hasEchoGuard {
                 sendCommand(.setEchoGuard(echoGuardEnabled))
             }
+            if isResumed {
+                sendCommand(.setSpeakReplies(self.speakReplies))
+                if let wanted = targetChosenWhileAway, wanted.spaceKey != spaceKey {
+                    sendCommand(.setTarget(spaceKey: wanted.spaceKey, paneId: wanted.primaryPaneId))
+                }
+            }
+            targetChosenWhileAway = nil
+            perform(handoffEffects)
             if !muted {
                 armDeadMicWatchdogIfNeeded(generation: sessionGeneration)
             }
             syncNowPlaying()
 
-        case .state(let nextState, let detail):
+        case .state(let nextState, let detail, _):
             let nowUptime = monotonicClock()
             self.status = nextState
             if let detail { self.detail = detail }
             if nextState == .idleReset || nextState == .off || nextState == .error {
+                // A paused call has nothing to keep going. The `ready` after Resume starts it again.
+                handoff.reset()
+                perform([.stopTimer, .releaseUplink])
                 deadMicWatchdogTask?.cancel()
                 deadMicWatchdogTask = nil
                 echoGuardTailTask?.cancel()
@@ -1247,8 +1389,8 @@ public final class VoiceSessionController {
         case .echoGuard(let enabled):
             self.echoGuardEnabled = enabled
 
-        case .pong:
-            break
+        case .pong(let id):
+            perform(handoff.pong(id: id))
 
         case .error(let code, let message):
             let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1273,13 +1415,16 @@ public final class VoiceSessionController {
 
     private func handleSocketClosed(code: Int) {
         guard isOpen else { return }
-        hangUp()
-        errorMessage = code == DeskCloseCode.sessionExpired
+        guard handoff.phase == .off else {
+            perform(handoff.socketClosed(code: code, now: monotonicClock()))
+            return
+        }
+        endCall(message: code == DeskCloseCode.sessionExpired
             ? "Live Voice session expired. Start Live Voice again to reconnect."
-            : "Live Voice disconnected: The connection ended. Start Live Voice again to continue."
+            : Self.disconnectedMessage)
     }
 
-    private func sendCommand(_ command: VoiceCommand) {
+    func sendCommand(_ command: VoiceCommand) {
         guard let ws = wsTask,
               let data = try? command.encodeJSON(),
               let str = String(data: data, encoding: .utf8)
