@@ -128,7 +128,7 @@ struct SpaceCalendarTests {
         #expect(store.toast == nil)
     }
 
-    @Test("A lock hides private entries at once, also when only their Space is private")
+    @Test("A lock empties the calendar at once, and the view loads what may still be seen")
     func privateEntries() async throws {
         let (model, store, _) = try await Self.open([
             Self.entry("alpha", Self.date(7), Self.date(9)),
@@ -139,8 +139,19 @@ struct SpaceCalendarTests {
         store.handleSnapshotEvent(.snapshot(SpaceInboxTests.fleet(SpaceInboxTests.inbox(), alphaLocal: true, locks: true, generatedAt: 1_100)))
         await model.load()
         #expect(model.entries.count == 3)
+        let key = model.reloadKey
         await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
-        #expect(model.entries.map(\.id) == ["beta"])
+        #expect(model.entries.isEmpty && model.reloadKey != key)
+        await model.load()
+        #expect(!model.loadFailed && !model.entries.isEmpty, "a locked device still has a calendar")
+
+        // An answer from before a lock is dropped.
+        async let late: Void = model.load()
+        await Task.yield()
+        #expect(model.isLoading)
+        model.dropPrivateContent()
+        await late
+        #expect(model.entries.isEmpty && !model.isLoading)
         await store.snapshotStream.stop()
     }
 

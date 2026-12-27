@@ -29,14 +29,15 @@ final class MacNeedsYouPanel: NSPanel {
         isOpaque = false
         hasShadow = true
         animationBehavior = .none
+        // A drag by hand does not go through `setFrameOrigin`.
+        NotificationCenter.default.addObserver(self, selector: #selector(didMove), name: NSWindow.didMoveNotification, object: self)
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    override func setFrameOrigin(_ point: NSPoint) {
-        super.setFrameOrigin(point)
-        if !isPlacing { corner = NSPoint(x: point.x + frame.width, y: point.y) }
+    @objc private func didMove() {
+        if !isPlacing { corner = NSPoint(x: frame.maxX, y: frame.minY) }
     }
 
     /// Shows `content` at its own height, without bringing Desk to the front.
@@ -46,9 +47,18 @@ final class MacNeedsYouPanel: NSPanel {
         let size = NSSize(width: Self.width, height: host.fittingSize.height)
         // Lower right, away from the notification banners.
         let screen = NSScreen.main?.visibleFrame ?? .zero
-        let corner = corner ?? NSPoint(x: screen.maxX - Self.margin, y: screen.minY + Self.margin)
+        let standard = NSRect(
+            origin: NSPoint(x: screen.maxX - Self.margin - size.width, y: screen.minY + Self.margin),
+            size: size
+        )
+        let moved = corner.map { NSRect(origin: NSPoint(x: $0.x - size.width, y: $0.y), size: size) }
+        // The display it was moved to can be gone.
+        let screens = NSScreen.screens
+        let place = moved.flatMap { frame in
+            screens.isEmpty || screens.contains { $0.visibleFrame.intersects(frame) } ? frame : nil
+        }
         isPlacing = true
-        setFrame(NSRect(origin: NSPoint(x: corner.x - size.width, y: corner.y), size: size), display: true)
+        setFrame(place ?? standard, display: true)
         isPlacing = false
         orderFrontRegardless()
     }

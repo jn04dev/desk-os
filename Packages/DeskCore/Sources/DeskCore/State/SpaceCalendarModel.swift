@@ -33,12 +33,16 @@ public final class SpaceCalendarModel: PrivateContentHolder {
         store.registerPrivateContentHolder(self)
     }
 
-    /// A lock takes private entries away at once. Later loads bring only what the server lets a locked
-    /// device see.
+    /// A lock empties the calendar at once, and an answer that is still on its way is dropped. The next load
+    /// brings what the server lets a locked device see.
     func dropPrivateContent() {
-        let privateIds = Set(store.snapshot.spaces.filter(\.isPrivateLocal).map(\.workspaceId))
-        entries.removeAll { $0.local || privateIds.contains($0.workspaceId) }
+        entries = []
+        loadCount += 1
+        isLoading = false
     }
+
+    /// The view loads again when this changes: a Space was settled, or a lock emptied the calendar.
+    public var reloadKey: [Double] { [store.chrome.calendarRevision, Double(store.privateContentRevision)] }
 
     public func layout(maxLanes: Int) -> CalendarMonthLayout {
         .make(month: month, entries: entries, maxLanes: maxLanes, today: now(), calendar: calendar)
@@ -87,7 +91,7 @@ public final class SpaceCalendarModel: PrivateContentHolder {
         selection = .day(calendar.startOfDay(for: today))
     }
 
-    /// Loads the month on screen. Call it again when `chrome.calendarRevision` changes.
+    /// Loads the month on screen. Call it again when `reloadKey` changes.
     public func load() async {
         loadCount += 1
         let ticket = loadCount
@@ -127,8 +131,7 @@ public final class SpaceCalendarModel: PrivateContentHolder {
 
 extension DeskStore {
     func loadCalendar(_ range: DateInterval) async -> CalendarResponse? {
-        // The list can hold private entries, so an answer from before a lock is dropped.
-        await ask(isPrivate: true, failure: nil) { pairing in
+        await ask(isPrivate: false, failure: nil) { pairing in
             try await self.api.fetchCalendar(range, expectedPairingGeneration: pairing)
         }
     }

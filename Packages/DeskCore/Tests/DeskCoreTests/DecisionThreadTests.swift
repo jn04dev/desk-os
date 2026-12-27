@@ -103,6 +103,12 @@ struct DecisionThreadTests {
         store.recordLook(at: Self.thread(ci: "secret"))
         #expect(store.lastLook(atDecision: "d1")?.facts["ci"] == "secret")
         #expect(try await SpaceInboxTests.store(Self.fleet(nil), defaults: defaults).lastLook(atDecision: "d1") == nil)
+        // Public again: the public look counts, not the older private one.
+        store.handleSnapshotEvent(.snapshot(Self.fleet(Self.thread(), locks: true, generatedAt: 1_200)))
+        store.recordLook(at: Self.thread())
+        #expect(store.lastLook(atDecision: "d1") == DecisionLook(Self.thread()))
+        store.handleSnapshotEvent(.snapshot(Self.fleet(Self.thread(ci: "secret"), spaceLocal: true, locks: true, generatedAt: 1_300)))
+        store.recordLook(at: Self.thread(ci: "secret"))
         await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
         #expect(store.lastLook(atDecision: "d1") == nil)
         await store.snapshotStream.stop()
@@ -139,6 +145,25 @@ struct DecisionThreadTests {
         #expect(await F.waitUntil { saves.texts == ["Hello"] })
         await composer.saveNow()
         #expect(saves.texts == ["Hello"], "nothing new to save")
+    }
+
+    @Test("Saves run one after the other and are not cancelled by the typing pause, and a failed clear blocks nothing")
+    func saveOrder() async {
+        var log: [String] = []
+        var works = true
+        let composer = DecisionComposer(saveDelay: .milliseconds(10)) { text in
+            log.append("start \(text)")
+            for _ in 0..<5 { await Task.yield() }
+            log.append(Task.isCancelled ? "cancelled \(text)" : "end \(text)")
+            return works ? log.count : nil
+        }
+        composer.edit("Hi")
+        #expect(await F.waitUntil { log.first == "start Hi" })
+        works = false
+        #expect(await composer.send { _ in true })
+        #expect(log == ["start Hi", "end Hi", "start ", "end "])
+        composer.receive(DecisionDraft(text: "From the phone", revision: 99, clientId: "phone"))
+        #expect(composer.text == "From the phone")
     }
 
     @Test("Shows the draft of another device, but never over letters that are not saved")
@@ -288,6 +313,26 @@ struct DecisionThreadTests {
         store.handleSnapshotEvent(.snapshot(fleet(1_200, blocked: true, local: true)))
         #expect(store.needsYouOverlay.items.count == 2)
         for item in store.needsYouOverlay.items {
+            #expect(item.title == "Private Space" && item.detail == CrossSpaceBlockerEvaluator.privateNotificationBody)
+        }
+    }
+
+    @Test("The panel hides the first line of a decision in a private Space, and has one line for two prompts")
+    func overlayNewItems() async throws {
+        func fleet(_ at: Double, prompts: [String], decisions: [DecisionCard]) -> DeskSnapshot {
+            F.snapshot(
+                [F.space("alpha", number: 1, feed: [], blockedCount: prompts.count), F.space("beta", number: 2, feed: [], local: true)],
+                decisions: decisions,
+                permissions: prompts.map { F.permission($0, spaceKey: "alpha") },
+                generatedAt: at
+            )
+        }
+        let store = try await SpaceInboxTests.store(fleet(1_000, prompts: [], decisions: []))
+        store.setDeskInFront(false)
+        let named = F.decision("d1", spaceKey: "beta"), asked = F.decision("d2", spaceKey: "old-name", paneId: "w-beta:p2")
+        store.handleSnapshotEvent(.snapshot(fleet(1_100, prompts: ["p1", "p2"], decisions: [named, asked])))
+        #expect(store.needsYouOverlay.items.map(\.id).sorted() == ["d1", "d2", "space:alpha"])
+        for item in store.needsYouOverlay.items where item.kind == .decision {
             #expect(item.title == "Private Space" && item.detail == CrossSpaceBlockerEvaluator.privateNotificationBody)
         }
     }

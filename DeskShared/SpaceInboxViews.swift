@@ -118,6 +118,8 @@ struct SpaceInboxSectionsView<Row: View>: View {
 /// Switches between the inbox and the flat list of all Spaces.
 struct FlatListToggle: View {
     let store: DeskStore
+    /// Width and height of the area that takes the tap.
+    let size: CGFloat
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -129,6 +131,7 @@ struct FlatListToggle: View {
         } label: {
             Image(systemName: isFlat ? "tray" : "list.bullet")
                 .foregroundStyle(palette.inkSecondary)
+                .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
         .help(isFlat ? "Show the inbox" : "Show all Spaces in one flat list")

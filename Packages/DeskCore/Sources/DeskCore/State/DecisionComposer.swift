@@ -26,6 +26,7 @@ public final class DecisionComposer: PrivateContentHolder {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var hasUnsavedText = false
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
+    @ObservationIgnored private var runningSave: Task<Void, Never>?
 
     public init(
         saveDelay: Duration = .milliseconds(600),
@@ -79,11 +80,22 @@ public final class DecisionComposer: PrivateContentHolder {
     public func saveNow() async {
         pendingSave?.cancel()
         pendingSave = nil
+        // One after the other, so that an older text never arrives last.
+        while let runningSave { await runningSave.value }
         guard hasUnsavedText, !isSending else { return }
+        // A task of its own: the one that waited for the pause in typing is cancelled by the next letter.
+        let task = Task { await saveText() }
+        runningSave = task
+        await task.value
+    }
+
+    private func saveText() async {
         let sent = text
-        guard let saved = await save(sent) else { return }
-        revision = max(revision, saved)
-        if text == sent { hasUnsavedText = false }
+        let saved = await save(sent)
+        runningSave = nil
+        if let saved { revision = max(revision, saved) }
+        // An empty field takes the next draft of another device also when it could not be saved.
+        if text == sent, saved != nil || sent.isEmpty { hasUnsavedText = false }
     }
 
     /// Sends the text and empties the field. When sending fails the text stays.

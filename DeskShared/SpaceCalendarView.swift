@@ -45,8 +45,7 @@ struct SpaceCalendarView: View {
         }
         .padding(16)
         .background(palette.canvas)
-        // Loads when it opens, and again when a Space was settled meanwhile.
-        .task(id: store.chrome.calendarRevision) { await model.load() }
+        .task(id: model.reloadKey) { await model.load() }
     }
 
     // MARK: Header

@@ -43,44 +43,41 @@ public struct NeedsYouOverlay: Equatable, Sendable {
     mutating func ingest(_ batch: DeskAlertBatch, snapshot: DeskSnapshot, tracker: DeskAlertTracker) {
         guard !isDeskInFront else { return }
         let privateSpaceKeys = Set(snapshot.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        let publicDecisionIds = snapshot.publicDecisionIds
+        func shown(_ item: Item) -> Item {
+            let isPrivate = privateSpaceKeys.contains(item.spaceKey)
+                || (item.kind == .decision && !publicDecisionIds.contains(item.id))
+            return isPrivate ? Self.generalised(item) : item
+        }
         items = items.compactMap { item in
             let isStillOpen = switch item.kind {
             case .decision: tracker.activeDecisionIds.contains(item.id)
             case .blocked: tracker.activeBlockerKeys.contains { $0 == item.id || $0.hasPrefix("perm:\(item.spaceKey):") }
             }
-            guard isStillOpen else { return nil }
-            return privateSpaceKeys.contains(item.spaceKey) ? Self.generalised(item) : item
+            return isStillOpen ? shown(item) : nil
         }
         let found = batch.newBlockers.map { blocked in
             Item(
                 id: "space:\(blocked.space.spaceKey)",
                 kind: .blocked,
                 spaceKey: blocked.space.spaceKey,
-                title: blocked.space.isPrivateLocal ? Self.privateTitle : blocked.space.label,
+                title: blocked.space.label,
                 detail: CrossSpaceBlockerEvaluator.notificationBody(for: blocked.space, prompt: blocked.prompt)
             )
         } + batch.newDecisions.map { card in
-            Item(
-                id: card.id,
-                kind: .decision,
-                spaceKey: card.spaceKey,
-                title: card.local ? Self.privateTitle : card.space,
-                detail: card.local ? CrossSpaceBlockerEvaluator.privateNotificationBody : card.question
-            )
+            Item(id: card.id, kind: .decision, spaceKey: card.spaceKey, title: card.space, detail: card.question)
         }
-        // A Space that asks the next thing replaces its older line.
-        let foundIds = Set(found.map(\.id))
-        items = found + items.filter { !foundIds.contains($0.id) }
+        // A Space has one line, also when it asks two things at once or the next one later.
+        var ids: Set<String> = []
+        items = (found.map(shown) + items).filter { ids.insert($0.id).inserted }
     }
-
-    private static let privateTitle = "Private Space"
 
     private static func generalised(_ item: Item) -> Item {
         Item(
             id: item.id,
             kind: item.kind,
             spaceKey: item.spaceKey,
-            title: privateTitle,
+            title: "Private Space",
             detail: CrossSpaceBlockerEvaluator.privateNotificationBody
         )
     }

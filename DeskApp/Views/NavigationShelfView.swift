@@ -162,12 +162,12 @@ struct NavigationShelfView: View {
             case .spaces:
                 HStack(spacing: 6) {
                     if store.hasSpaceInbox {
-                        FlatListToggle(store: store)
+                        FlatListToggle(store: store, size: 32)
                             .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 32, height: 32)
                             .background(palette.surfaceElevated, in: Circle())
                             .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
                             .buttonStyle(ScalePressButtonStyle())
+                            .onChange(of: store.railPreferences.isFlat) { isReorderingSpaces = false }
                     }
                     if store.chrome.sortedSpaces.count > 1, store.railPreferences.isFlat || !store.hasSpaceInbox {
                         Button {

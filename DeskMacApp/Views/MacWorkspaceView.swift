@@ -1221,7 +1221,7 @@ private struct MacSidebarView: View {
                             .foregroundStyle(palette.inkTertiary)
                         Spacer()
                         if store.hasSpaceInbox {
-                            FlatListToggle(store: store)
+                            FlatListToggle(store: store, size: 20)
                                 .font(.system(size: 11, weight: .semibold))
                                 .buttonStyle(.plain)
                         }
@@ -1356,6 +1356,16 @@ private struct MacSidebarView: View {
             }
         )
         .equatable()
+    }
+}
+
+/// Lets a row be dragged, with nil not at all: the inbox has no order of its own to change.
+private struct SpaceDrag<Preview: View>: ViewModifier {
+    let workspaceId: String?
+    @ViewBuilder let preview: () -> Preview
+
+    func body(content: Content) -> some View {
+        if let workspaceId { content.draggable(workspaceId, preview: preview) } else { content }
     }
 }
 
@@ -1557,7 +1567,7 @@ private struct MacSidebarSpaceRow: View, Equatable {
             }
         }
         .onHover { isHovered = $0 }
-        .draggable(space.workspaceId) {
+        .modifier(SpaceDrag(workspaceId: canReorder ? space.workspaceId : nil) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(palette.color(for: space.status))
@@ -1570,7 +1580,7 @@ private struct MacSidebarSpaceRow: View, Equatable {
             .padding(.vertical, 6)
             .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.accent.opacity(0.6), lineWidth: 1))
-        }
+        })
         .dropDestination(for: String.self) { items, _ in
             setDropTarget(space.workspaceId, false)
             guard canReorder, let sourceWorkspaceId = items.first, sourceWorkspaceId != space.workspaceId else {

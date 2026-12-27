@@ -209,6 +209,7 @@ struct DecisionLookStore {
             guard saved.looks.removeValue(forKey: decisionId) != nil else { return }
             saved.order.removeAll { $0 == decisionId }
         } else {
+            privateLooks.removeValue(forKey: decisionId)
             guard saved.looks[decisionId] != look else { return }
             saved.order.removeAll { $0 == decisionId }
             saved.order.append(decisionId)
