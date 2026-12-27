@@ -190,7 +190,7 @@ private struct DeskMacCommands: Commands {
                 router.toggleVoice(store: store)
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!store.isPaired || (!store.voice.isOpen && store.chrome.currentSpace?.isPrivateLocal == true))
+            .disabled(!store.isPaired) // in a private Space it says why there is no Live Voice
 
             Button(store.voice.isMuted ? "Unmute Live Voice" : "Mute Live Voice") {
                 store.voice.toggleMute()

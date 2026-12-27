@@ -312,6 +312,11 @@ struct FeedTabView: View {
                         isExplicitUserAction: true
                     )
                 }
+                // A tap on the progress pill in the header (`SpaceProgressPill`).
+                .onChange(of: store.progress.jumpToLatestRequests) { _, _ in
+                    scrollController.jumpToLatest()
+                    scheduleScrollToBottom(proxy: proxy, animated: true, isExplicitUserAction: true)
+                }
             }
             .background {
                 if isActive {
@@ -880,10 +885,8 @@ private struct FeedComposerSection: View {
     @State private var hiddenInputs = HiddenContentCache<FeedComposerInputs>()
     @State private var isSending = false
     @State private var voiceEligibilityWarning: VoiceEligibility?
-    @State private var composerSelection: TextSelection?
-    @State private var composerSelectionSpaceKey: String?
-    @State private var composerSelectionExpectedText: String?
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
+    @State private var composerCaretToEndToken = 0
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("FeedComposerSection")
@@ -967,7 +970,6 @@ private struct FeedComposerSection: View {
         }
         .onChange(of: inputs.spaceKey) { _, _ in
             voiceEligibilityWarning = nil
-            clearComposerSelection()
         }
         .onChange(of: runtimeCache.referenceCodeTrigger.sequence) { _, _ in
             let code = runtimeCache.referenceCodeTrigger.code
@@ -976,9 +978,7 @@ private struct FeedComposerSection: View {
             let current = store.composerDraft(for: targetSpaceKey)
             let updated = FeedComposerDraftInsertion.appendReferenceCode(code, to: current)
             store.setComposerDraft(updated, for: targetSpaceKey)
-            composerSelectionSpaceKey = targetSpaceKey
-            composerSelectionExpectedText = updated
-            composerSelection = TextSelection(insertionPoint: updated.endIndex)
+            composerCaretToEndToken &+= 1
             composerFocused = true
             DeskHaptics.light()
         }
@@ -992,27 +992,7 @@ private struct FeedComposerSection: View {
         }
     }
 
-    private func clearComposerSelection() {
-        composerSelection = nil
-        composerSelectionSpaceKey = nil
-        composerSelectionExpectedText = nil
-    }
-
-    private static func selectionFits(_ selection: TextSelection, in text: String) -> Bool {
-        switch selection.indices {
-        case .selection(let range):
-            return range.lowerBound >= text.startIndex && range.upperBound <= text.endIndex
-        case .multiSelection(let rangeSet):
-            return rangeSet.ranges.allSatisfy {
-                $0.lowerBound >= text.startIndex && $0.upperBound <= text.endIndex
-            }
-        @unknown default:
-            return false
-        }
-    }
-
     private func composerBar(_ inputs: FeedComposerInputs) -> some View {
-        let isPrivateLocal = inputs.isPrivateLocal
         let isBusyTarget = inputs.isBusyTarget
         let spaceLabel = inputs.spaceLabel
         let spaceKey = inputs.spaceKey
@@ -1022,7 +1002,7 @@ private struct FeedComposerSection: View {
             isSending: isSending,
             isBusyTarget: isBusyTarget,
             isVoiceOpen: isVoiceOpen,
-            isTargetPrivateLocal: isPrivateLocal,
+            isTargetPrivateLocal: inputs.isVoiceSealed,
             voiceEligibility: inputs.voiceEligibility
         )
         let placeholder = FeedComposerPolicy.placeholder(
@@ -1035,47 +1015,22 @@ private struct FeedComposerSection: View {
         )
         let maxLines = FeedComposerPolicy.maxVisibleLines(isVoiceOpen: isVoiceOpen)
 
-        let currentDraft = store.composerDraft(for: spaceKey)
-        let selectionBinding = Binding<TextSelection?>(
-            get: {
-                guard composerSelectionSpaceKey == spaceKey,
-                      composerSelectionExpectedText == currentDraft,
-                      let selection = composerSelection,
-                      Self.selectionFits(selection, in: currentDraft)
-                else {
-                    return nil
-                }
-                return selection
-            },
-            set: { newValue in
-                composerSelectionSpaceKey = spaceKey
-                composerSelectionExpectedText = store.composerDraft(for: spaceKey)
-                composerSelection = newValue
-            }
-        )
-
         return HStack(alignment: .bottom, spacing: 8) {
-            TextField(
-                placeholder,
+            IOSComposerTextView(
                 text: Binding(
                     get: { store.composerDraft(for: spaceKey) },
-                    set: { newText in
-                        if composerSelectionExpectedText != newText {
-                            composerSelectionExpectedText = newText
-                            composerSelectionSpaceKey = spaceKey
-                        }
-                        store.setComposerDraft(newText, for: spaceKey)
-                    }
+                    set: { store.setComposerDraft($0, for: spaceKey) }
                 ),
-                selection: selectionBinding,
-                axis: .vertical
+                isFocused: $composerFocused,
+                spaceKey: spaceKey,
+                caretToEndToken: composerCaretToEndToken,
+                placeholder: placeholder,
+                maxLines: maxLines,
+                textColor: UIColor(palette.inkPrimary),
+                placeholderColor: UIColor(palette.inkTertiary),
+                isDark: palette.isDark,
+                onCommandReturn: { Task { await submitFromKeyboard(isBusyTarget: isBusyTarget) } }
             )
-            .focused($composerFocused)
-            .lineLimit(1...maxLines)
-            .font(.system(size: 14.5))
-            .foregroundStyle(palette.inkPrimary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
             .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -1140,13 +1095,14 @@ private struct FeedComposerSection: View {
                     case .send:
                         Task { await sendDraft() }
                     case .startVoice:
-                        guard !isPrivateLocal, !store.voice.isOpen else { return }
+                        guard !inputs.isVoiceSealed, !store.voice.isOpen else { return }
                         dismissKeyboard()
                         DeskHaptics.medium()
                         Task { await store.voice.start(space: store.currentFeedSlice?.space ?? store.currentSpace) }
-                    case .voiceBlockedUnsupported:
+                    case .voiceBlockedLocal, .voiceBlockedUnsupported:
+                        DeskHaptics.light()
                         voiceEligibilityWarning = inputs.voiceEligibility
-                    case .sending, .queueOrSteer, .voiceBlockedLocal, .sendDisabledWhileVoiceActive:
+                    case .sending, .queueOrSteer, .sendDisabledWhileVoiceActive:
                         break
                     }
                 } label: {
@@ -1228,10 +1184,19 @@ private struct FeedComposerSection: View {
         }
     }
 
+    /// `Cmd+Return` on a hardware keyboard: what the trailing button would do with the draft.
+    private func submitFromKeyboard(isBusyTarget: Bool) async {
+        switch FeedComposerPolicy.submitRoute(isBusyTarget: isBusyTarget, steerRequested: false) {
+        case .sendPrompt:
+            await sendDraft()
+        case .queuePrompt, .steerPrompt:
+            await submitBusyDraft(mode: .queue)
+        }
+    }
+
     private func submitBusyDraft(mode: QueuedPromptMode) async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
-        clearComposerSelection()
         guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         DeskHaptics.light()
@@ -1261,7 +1226,6 @@ private struct FeedComposerSection: View {
     private func sendDraft() async {
         guard isActive, !isSending else { return }
         guard let targetSpace = store.currentFeedSlice?.space else { return }
-        clearComposerSelection()
         guard let draft = store.takeComposerDraftForSend(spaceKey: targetSpace.spaceKey) else { return }
 
         // Draft already cleared optimistically as the bubble enters the feed; restore cleanly on failure.
@@ -1299,8 +1263,9 @@ private struct VoiceEligibilityWarningCard: View {
 
     private var isStale: Bool { staleSpaceLabel != nil }
     private var showsRefreshButton: Bool { staleSpaceLabel != nil && canRollOver && onRollOver != nil }
-    private var accentColor: Color { isStale ? palette.waiting : palette.blocked }
-    private var iconName: String { isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill" }
+    private var isPrivate: Bool { eligibility == .privateLocal }
+    private var accentColor: Color { isPrivate ? palette.accent : (isStale ? palette.waiting : palette.blocked) }
+    private var iconName: String { isPrivate ? "lock.fill" : (isStale ? "arrow.clockwise.circle.fill" : "mic.slash.fill") }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {

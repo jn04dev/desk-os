@@ -60,6 +60,9 @@ public final class DeskStore {
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
     public weak var notifier: DeskAlertNotifier?
+    /// Set on a companion host's store (`CompanionFailover`): being forgotten there drops only that pairing,
+    /// not the app's local data.
+    @ObservationIgnored var deviceRevocationHandler: (@MainActor () async -> Void)?
 
     // Auth & connection
     public private(set) var isPaired: Bool = false {
@@ -129,6 +132,8 @@ public final class DeskStore {
     /// Chrome-facing stored facts (per-Space summaries, sidebar order, queue counts, waiting list,
     /// rollup, blockers), assigned only when they change. Not observed itself (`let`).
     public let chrome: DeskChromeState
+    /// Drives the progress pill in the iPhone header.
+    public let progress: SpaceProgressTracker
     /// Untracked mirror of `snapshot` for action-time lookups and lazy slice refreshes, so reading it
     /// never subscribes a view body to `snapshot`.
     @ObservationIgnored private var untrackedSnapshot: DeskSnapshot = .empty
@@ -199,6 +204,7 @@ public final class DeskStore {
                 }
                 if !isApplyingSnapshot {
                     chrome.refreshSelection(chromeInputs(privateSpaceKeys: nil))
+                    progress.observe(spaces: untrackedSnapshot.spaces, viewedKey: resolved)
                 }
             }
         }
@@ -336,6 +342,8 @@ public final class DeskStore {
         static let autoFollowVoice = "desk.ios.autoFollowVoice"
         static let speakReplies = "desk.ios.speakReplies"
         static let echoGuardEnabled = "desk.ios.echoGuardEnabled"
+        static let geminiVoiceName = "desk.ios.geminiVoiceName"
+        static let geminiSpeakingRate = "desk.ios.geminiSpeakingRate"
     }
 
     public init(
@@ -355,6 +363,7 @@ public final class DeskStore {
         hiddenSnapshotApplyInterval: TimeInterval = DeskStore.defaultHiddenSnapshotApplyInterval
     ) {
         self.chrome = DeskChromeState()
+        self.progress = SpaceProgressTracker(now: nowProvider)
         self.hiddenSnapshotApplyInterval = .milliseconds(Int64((max(0, hiddenSnapshotApplyInterval) * 1000).rounded()))
         self.auth = auth
         self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
@@ -398,6 +407,12 @@ public final class DeskStore {
         }
         if defaults.object(forKey: DefaultsKeys.echoGuardEnabled) != nil {
             self.voice.setEchoGuardEnabled(defaults.bool(forKey: DefaultsKeys.echoGuardEnabled))
+        }
+        self.voice.preferredVoiceName = defaults.string(forKey: DefaultsKeys.geminiVoiceName)
+        self.voice.preferredSpeakingRate = defaults.string(forKey: DefaultsKeys.geminiSpeakingRate)
+        self.voice.workHandler = { [weak self] event in
+            guard let self else { return }
+            self.progress.handle(event, spaces: self.untrackedSnapshot.spaces)
         }
     }
 
@@ -1104,6 +1119,13 @@ public final class DeskStore {
         await snapshotStream.wake()
     }
 
+    /// The network under the app changed (Wi-Fi to cellular, for example), went away or came back.
+    public func networkPathDidChange(isUsable: Bool) {
+        voice.networkPathDidChange(isUsable: isUsable)
+        guard isUsable else { return }
+        Task { await wakeLiveSync() }
+    }
+
     /// Issues an HTTP `GET /api/snapshot` refresh ONLY when `/api/ws` is not currently connected.
     /// When the snapshot WebSocket is live, `desk-server` already broadcasts mutation updates over
     /// `/api/ws`, avoiding redundant full-snapshot HTTP round-trips.
@@ -1748,6 +1770,28 @@ public final class DeskStore {
     public func setEchoGuardEnabled(_ enabled: Bool) {
         voice.setEchoGuardEnabled(enabled)
         defaults.set(enabled, forKey: DefaultsKeys.echoGuardEnabled)
+    }
+
+    /// The picked Gemini Live voice, or `nil` when none is picked or the server no longer offers it.
+    public var geminiVoiceName: String? {
+        voice.preferredVoiceName.flatMap { snapshot.voice.voices?.contains($0) == true ? $0 : nil }
+    }
+
+    /// The Gemini Live voice for calls from this device. `nil` leaves the choice to the server.
+    public func setGeminiVoiceName(_ name: String?) {
+        voice.preferredVoiceName = name
+        defaults.set(name, forKey: DefaultsKeys.geminiVoiceName)
+    }
+
+    /// The picked Gemini Live speaking rate, or `nil` when none is picked or the server no longer offers it.
+    public var geminiSpeakingRate: String? {
+        voice.preferredSpeakingRate.flatMap { snapshot.voice.speakingRates?.contains($0) == true ? $0 : nil }
+    }
+
+    /// How fast Gemini Live talks in calls from this device. `nil` leaves the choice to the server.
+    public func setGeminiSpeakingRate(_ rate: String?) {
+        voice.preferredSpeakingRate = rate
+        defaults.set(rate, forKey: DefaultsKeys.geminiSpeakingRate)
     }
 
     public func setShowSpacePreviewAndBranch(_ enabled: Bool) {
@@ -2506,6 +2550,7 @@ public final class DeskStore {
             isSnapshotStreamConnected = false
             wakeAllStartupSnapshotWaiters()
             Task {
+                if let deviceRevocationHandler { return await deviceRevocationHandler() }
                 await unpair()
                 showToast("This iPhone was revoked from Desk v2. Pair again to reconnect.", isError: true)
             }
@@ -2777,6 +2822,8 @@ public final class DeskStore {
         reconcileOptimisticSends(against: snap, now: nowProvider())
         reconcileAnsweredPrompts(against: snap)
         voice.enforceLocalPrivacyGuard(snapshot: snap)
+        voice.offeredVoiceNames = snap.voice.voices ?? []
+        voice.offeredSpeakingRates = snap.voice.speakingRates ?? []
 
         // Complete deferred selection of a newly created Space once it lands via WebSocket.
         if let pendingKey = pendingSelectSpaceKey,
@@ -2902,6 +2949,7 @@ public final class DeskStore {
     /// Recomputes chrome facts for `changedSpaceKeys` (`nil`: all Spaces) and the fleet facts.
     private func refreshChrome(changedSpaceKeys: Set<String>?, privateSpaceKeys: Set<String>? = nil) {
         chrome.refresh(chromeInputs(privateSpaceKeys: privateSpaceKeys), changedSpaceKeys: changedSpaceKeys)
+        progress.observe(spaces: untrackedSnapshot.spaces, viewedKey: effectiveSelectedSpaceKey)
     }
 
     private static func copySpace(_ space: Space, feed: [FeedItem]) -> Space {

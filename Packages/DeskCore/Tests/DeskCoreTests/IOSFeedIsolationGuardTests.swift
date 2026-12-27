@@ -25,12 +25,14 @@ struct IOSFeedIsolationGuardTests {
     @Test("FeedTabView reads neither the draft, the composer's focus, the voice state nor the queued prompts")
     func composerStateStaysInItsOwnViews() throws {
         let feed = try MacSourceGuard.structSource(named: "FeedTabView", in: Self.feedFile)
-        for read in ["composerDraft", "@FocusState", "store.voice", "queuedPrompts", "store.snapshot"] {
+        for read in ["composerDraft", "composerFocused", "@FocusState", "store.voice", "queuedPrompts", "store.snapshot"] {
             #expect(!feed.contains(read), "FeedTabView must not read \(read)")
         }
         let composer = try MacSourceGuard.structSource(named: "FeedComposerSection", in: Self.feedFile)
         #expect(composer.contains("FeedComposerInputs(store: store)"))
-        #expect(composer.contains("@FocusState"))
+        // JND-172: the composer is a `UITextView`, which `@FocusState` cannot drive, so its focus is `@State`.
+        #expect(composer.contains("@State private var composerFocused"))
+        #expect(composer.contains("isFocused: $composerFocused"))
     }
 
     @Test("Behind Terminal or Files, every part of the Feed keeps what it last showed")

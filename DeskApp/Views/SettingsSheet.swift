@@ -7,6 +7,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(CompanionFailover.self) private var failover: CompanionFailover?
     @State private var confirmUnpair = false
     @State private var activeMicModeName: String = IOSAudioDuplexEngine.currentMicrophoneModeName()
     @State private var enrollmentRecorder = IOSVoiceEnrollmentRecorder()
@@ -66,6 +67,23 @@ struct SettingsSheet: View {
 
                 Section("Live Voice") {
                     LabeledContent("Engine", value: store.snapshot.voice.label)
+                    if let voices = store.snapshot.voice.voices, !voices.isEmpty {
+                        Picker(selection: Binding(get: { store.geminiVoiceName }, set: { store.setGeminiVoiceName($0) })) {
+                            Text("Default (\(store.snapshot.voice.voiceName ?? "server"))").tag(String?.none)
+                            ForEach(voices, id: \.self) { Text($0).tag(Optional($0)) }
+                        } label: {
+                            Text("Voice")
+                            Text("Applies from the next Live Voice call.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.inkSecondary)
+                        }
+                    }
+                    if let rates = store.snapshot.voice.speakingRates, !rates.isEmpty {
+                        Picker("Speaking Rate", selection: Binding(get: { store.geminiSpeakingRate }, set: { store.setGeminiSpeakingRate($0) })) {
+                            Text("Default (\(store.snapshot.voice.speakingRate?.capitalized ?? "server"))").tag(String?.none)
+                            ForEach(rates, id: \.self) { Text($0.capitalized).tag(Optional($0)) }
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Label(
@@ -191,6 +209,10 @@ struct SettingsSheet: View {
                     }
                 }
 
+                if let failover {
+                    CompanionHostSettingsSection(failover: failover)
+                }
+
                 Section("Sideloading & Build") {
                     LabeledContent("App Version", value: appVersionLabel)
                     Text("Use Xcode Run (USB/Wi-Fi) or scripts/build-ipa.sh with SideStore/AltStore for automatic 7-day refresh.")
@@ -233,7 +255,11 @@ struct SettingsSheet: View {
             ) {
                 Button("Unpair & Clear Keychain", role: .destructive) {
                     Task {
-                        await store.unpair()
+                        if let failover {
+                            await failover.unpairAll()
+                        } else {
+                            await store.unpair()
+                        }
                         dismiss()
                     }
                 }

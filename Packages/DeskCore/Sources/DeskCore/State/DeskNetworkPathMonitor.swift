@@ -2,8 +2,8 @@
 import Foundation
 import Network
 
-/// Tells the store when a usable network (re)appears, on macOS and iOS, so that live updates resume with
-/// it instead of after the current retry wait.
+/// Tells the store when the network changes, on macOS and iOS, so that live updates resume with it instead
+/// of after the current retry wait, and a Live Voice call moves to it.
 @MainActor
 public final class DeskNetworkPathMonitor {
     private let monitor = NWPathMonitor()
@@ -36,8 +36,7 @@ public final class DeskNetworkPathMonitor {
             hasReportedInitialPath = true
             return
         }
-        guard isUsable, let store else { return }
-        Task { await store.wakeLiveSync() }
+        store?.networkPathDidChange(isUsable: isUsable)
     }
 }
 #endif

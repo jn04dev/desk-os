@@ -107,6 +107,10 @@ public enum VoiceEngineKind: String, Codable, Sendable, Hashable {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = VoiceEngineKind(rawValue: raw) ?? .unconfigured
     }
+
+    /// The reply comes out of this device's speaker while its microphone is open, and the server guards the
+    /// call against hearing it too.
+    public var hasEchoGuard: Bool { self == .nativeCli || self == .geminiLive }
 }
 
 public enum VoiceAudioOutKind: String, Codable, Sendable, Hashable {
@@ -539,9 +543,17 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
         status == .blocked || blockedCount > 0 || (status == .waiting && blockedSince != nil)
     }
 
-    /// Matches server-side `isSpacePrivateForRemote`: true if Space, any pane, or any feed entry is local.
+    /// True if the Space holds anything private, also when that is only an old private message or a queued
+    /// prompt. Decides what is hidden and what may be stored on this device.
     public var isPrivateLocal: Bool {
-        local || panes.contains(where: \.local) || feed.contains(where: \.local) || activeQueuedPrompts.contains(where: \.local)
+        isVoiceSealed || feed.contains(where: \.local) || activeQueuedPrompts.contains(where: \.local)
+    }
+
+    /// True if the Space or one of its panes is private, which keeps Live Voice out. Same rule as
+    /// `isSpacePrivateForRemote` on the server. Old private messages do not count: the server leaves those
+    /// out of a call one by one, so they must not lock the microphone of a public Space.
+    public var isVoiceSealed: Bool {
+        local || panes.contains(where: \.local)
     }
 
     public var primaryPane: Pane? {
@@ -596,7 +608,7 @@ public struct Space: Codable, Sendable, Identifiable, Hashable {
     }
 
     public var supportsNativeCliVoice: Bool {
-        guard !isPrivateLocal else { return false }
+        guard !isVoiceSealed else { return false }
         return panes.contains {
             $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local && $0.staleAgyBinary != true
         }
@@ -846,6 +858,13 @@ public struct VoiceEngineStatus: Codable, Sendable, Hashable {
     public let isCloud: Bool
     public let audioOut: VoiceAudioOutKind
     public let hint: String
+    /// The voice the server uses unless a call asks for another of `voices`. Gemini Live only.
+    public let voiceName: String?
+    /// The voices a call may ask for; `nil` when the engine offers no choice.
+    public let voices: [String]?
+    /// How fast the voice talks unless a call asks for another of `speakingRates`. Gemini Live only.
+    public let speakingRate: String?
+    public let speakingRates: [String]?
 
     public static let standby = VoiceEngineStatus(
         engine: .unconfigured,
@@ -862,7 +881,11 @@ public struct VoiceEngineStatus: Codable, Sendable, Hashable {
         ready: Bool,
         isCloud: Bool,
         audioOut: VoiceAudioOutKind,
-        hint: String
+        hint: String,
+        voiceName: String? = nil,
+        voices: [String]? = nil,
+        speakingRate: String? = nil,
+        speakingRates: [String]? = nil
     ) {
         self.engine = engine
         self.label = label
@@ -870,6 +893,10 @@ public struct VoiceEngineStatus: Codable, Sendable, Hashable {
         self.isCloud = isCloud
         self.audioOut = audioOut
         self.hint = hint
+        self.voiceName = voiceName
+        self.voices = voices
+        self.speakingRate = speakingRate
+        self.speakingRates = speakingRates
     }
 }
 

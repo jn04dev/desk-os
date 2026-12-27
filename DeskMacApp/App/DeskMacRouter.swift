@@ -114,8 +114,9 @@ final class DeskMacRouter {
             store.voice.hangUp()
         } else {
             guard let space = store.currentSpace else { return }
-            if space.isPrivateLocal {
-                store.showToast("Live Voice is disabled on private local Spaces.", isError: true)
+            if space.isVoiceSealed {
+                let reason = VoiceEligibility.privateLocal
+                store.showToast("\(reason.headline): \(reason.explanation)", isError: true)
                 return
             }
             Task { await store.voice.start(space: space) }

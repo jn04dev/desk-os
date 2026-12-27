@@ -423,7 +423,7 @@ struct VoiceDockView: View {
     }
 
     private var floatingBusyTakeoverCard: some View {
-        let isPrivate = store.chrome.currentSpace?.isPrivateLocal == true
+        let isPrivate = store.chrome.currentSpace?.isVoiceSealed == true
         return HStack(spacing: 10) {
             Image(systemName: "waveform.badge.exclamationmark")
                 .font(.system(size: 18, weight: .semibold))
@@ -435,19 +435,19 @@ struct VoiceDockView: View {
                     .foregroundStyle(palette.inkPrimary)
                 Text(
                     isPrivate
-                        ? "Switch to a non-local Space to take over."
+                        ? "This Space is private: audio stays on the Mac. Switch to a public Space to take over."
                         : "Take over Live Voice on this iPhone?"
                 )
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.inkSecondary)
-                .lineLimit(2)
+                .lineLimit(3)
             }
 
             Spacer(minLength: 4)
 
             if !isPrivate {
                 Button("Take Over") {
-                    guard store.currentSpace?.isPrivateLocal != true else { return }
+                    guard store.currentSpace?.isVoiceSealed != true else { return }
                     DeskHaptics.medium()
                     Task { await voice.start(space: store.currentSpace, takeover: true) }
                 }
@@ -504,7 +504,7 @@ struct VoiceDockView: View {
     }
 
     private var liveStatusLabel: String {
-        if voice.isAutoRecoveringMic {
+        if voice.isReconnecting || voice.isAutoRecoveringMic {
             return "Reconnecting..."
         }
         if voice.isEchoGuardActive && voice.status != .speaking {

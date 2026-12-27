@@ -333,10 +333,10 @@ struct MainWorkspaceView: View {
 
         return ZStack {
             // Centered Space Title + Live Status Dot (optically centered regardless of side controls)
-            Button {
-                openShelf(to: .spaces)
-            } label: {
-                VStack(spacing: 1.5) {
+            VStack(spacing: 0) {
+                Button {
+                    openShelf(to: .spaces)
+                } label: {
                     HStack(spacing: 7) {
                         ZStack {
                             MotionDecorationView(
@@ -357,7 +357,7 @@ struct MainWorkspaceView: View {
                             .foregroundStyle(palette.inkPrimary)
                             .lineLimit(1)
 
-                        if currentSpace?.isPrivateLocal == true {
+                        if currentSpace?.isVoiceSealed == true {
                             Image(systemName: "lock.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(palette.inkTertiary)
@@ -368,21 +368,16 @@ struct MainWorkspaceView: View {
                                 .foregroundStyle(palette.voiceActive)
                         }
                     }
-
-                    if isWorking {
-                        Text("Working...")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.working)
-                            .lineLimit(1)
-                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Current Space \(currentSpace?.label ?? "ATHENA")\(isWorking ? ", actively working" : ""), open navigation shelf")
+
+                SpaceProgressPill(store: store)
             }
-            .buttonStyle(.plain)
             .padding(.horizontal, max(waitingCount > 0 ? 114 : 56, rightReserve))
-            .accessibilityLabel("Current Space \(currentSpace?.label ?? "ATHENA")\(isWorking ? ", actively working" : ""), open navigation shelf")
 
             HStack(spacing: 6) {
                 // Top-Left Shelf Trigger Button with Unobtrusive Badge

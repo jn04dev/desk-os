@@ -90,6 +90,23 @@ struct MacSettingsSheet: View {
 
                 Section("Voice") {
                     LabeledContent("Engine", value: store.snapshot.voice.label)
+                    if let voices = store.snapshot.voice.voices, !voices.isEmpty {
+                        Picker(selection: Binding(get: { store.geminiVoiceName }, set: { store.setGeminiVoiceName($0) })) {
+                            Text("Default (\(store.snapshot.voice.voiceName ?? "server"))").tag(String?.none)
+                            ForEach(voices, id: \.self) { Text($0).tag(Optional($0)) }
+                        } label: {
+                            Text("Voice")
+                            Text("Applies from the next Live Voice call.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.inkSecondary)
+                        }
+                    }
+                    if let rates = store.snapshot.voice.speakingRates, !rates.isEmpty {
+                        Picker("Speaking Rate", selection: Binding(get: { store.geminiSpeakingRate }, set: { store.setGeminiSpeakingRate($0) })) {
+                            Text("Default (\(store.snapshot.voice.speakingRate?.capitalized ?? "server"))").tag(String?.none)
+                            ForEach(rates, id: \.self) { Text($0.capitalized).tag(Optional($0)) }
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Label(
@@ -196,6 +213,8 @@ struct MacSettingsSheet: View {
                         }
                     }
                 }
+
+                MacKrispGuardSection()
 
                 Section("Updates") {
                     LabeledContent("Installed Version", value: updater.currentDisplayVersion)

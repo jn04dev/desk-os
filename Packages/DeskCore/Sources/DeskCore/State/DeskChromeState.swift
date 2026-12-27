@@ -105,6 +105,8 @@ public final class SpaceChromeSummary: Identifiable {
     public private(set) var isAthena: Bool = false
     public private(set) var isProtectedSystemSpace: Bool = false
     public private(set) var isPrivateLocal: Bool = false
+    /// `Space.isVoiceSealed`: the Space itself is private.
+    public private(set) var isVoiceSealed: Bool = false
     public private(set) var isActivelyWorking: Bool = false
     public private(set) var isBlocked: Bool = false
     public private(set) var openDecisionCount: Int = 0
@@ -174,6 +176,8 @@ public final class SpaceChromeSummary: Identifiable {
         let nextProtected = space.isProtectedSystemSpace
         if isProtectedSystemSpace != nextProtected { isProtectedSystemSpace = nextProtected }
         if isPrivateLocal != nextIsPrivate { isPrivateLocal = nextIsPrivate }
+        let nextSealed = space.isVoiceSealed
+        if isVoiceSealed != nextSealed { isVoiceSealed = nextSealed }
         let nextWorking = space.isActivelyWorking
         if isActivelyWorking != nextWorking { isActivelyWorking = nextWorking }
         let nextBlocked = space.isBlocked
