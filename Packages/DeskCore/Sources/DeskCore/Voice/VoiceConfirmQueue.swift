@@ -11,10 +11,13 @@ struct VoiceConfirmQueue {
     struct Entry {
         let confirm: VoicePendingConfirm
         let arrived: TimeInterval
+        let call: Int
     }
 
     private var entries: [Entry] = []
     private var shownCardLeftAt: TimeInterval?
+    /// Counts calls, so a card from an earlier one is never put back.
+    private var call = 0
 
     var cards: [VoicePendingConfirm] { entries.map(\.confirm) }
     var first: VoicePendingConfirm? { entries.first?.confirm }
@@ -27,7 +30,14 @@ struct VoiceConfirmQueue {
                 || (confirm.decisionId != nil && confirm.kind == .decision && $0.confirm.kind == .decision
                     && $0.confirm.decisionId == confirm.decisionId)
         }
-        entries.append(Entry(confirm: confirm, arrived: now))
+        entries.append(Entry(confirm: confirm, arrived: now, call: call))
+    }
+
+    /// The call is over: no card from it is shown again.
+    mutating func clear() {
+        entries = []
+        shownCardLeftAt = nil
+        call += 1
     }
 
     /// The shown card, removed, if this answer is for it. `confirmId` is the card the user was looking at.
@@ -39,11 +49,15 @@ struct VoiceConfirmQueue {
         return entry
     }
 
-    /// An answer that did not reach the server: the card is shown again.
-    mutating func putBack(_ entry: Entry, now: TimeInterval) {
-        guard !entries.contains(where: { $0.confirm.confirmId == entry.confirm.confirmId }) else { return }
+    /// An answer that did not reach the server: the card is shown again. False when it has grown too old to
+    /// be answered.
+    mutating func putBack(_ entry: Entry, now: TimeInterval) -> Bool {
+        guard entry.call == call else { return true }
+        guard now - entry.arrived < Self.lifetime else { return false }
+        guard !entries.contains(where: { $0.confirm.confirmId == entry.confirm.confirmId }) else { return true }
         entries.insert(entry, at: 0)
         shownCardLeftAt = now
+        return true
     }
 
     /// True when a card was dropped.

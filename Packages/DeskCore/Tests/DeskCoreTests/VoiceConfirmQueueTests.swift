@@ -144,6 +144,27 @@ struct VoiceConfirmQueueTests {
         #expect(call.controller.pendingConfirms.map(\.confirmId) == ["b"])
     }
 
+    @Test("A card put back after its call ended, or after it expired, is not shown again")
+    func staleCardsAreNotPutBack() throws {
+        let confirm = VoicePendingConfirm(
+            confirmId: "a", kind: .send, space: "S", paneId: nil, decisionId: nil, question: nil,
+            text: "t", yes: false, boundary: "voice_dispatch", expiresAt: 0
+        )
+        var queue = VoiceConfirmQueue()
+        queue.add(confirm, now: 0)
+        let firstTap = queue.take(confirmId: "a", approved: true, now: 1)
+        let earlier = try #require(firstTap)
+        queue.clear()
+        _ = queue.putBack(earlier, now: 2)
+        #expect(queue.cards.isEmpty)
+
+        queue.add(confirm, now: 10)
+        let secondTap = queue.take(confirmId: "a", approved: true, now: 11)
+        let late = try #require(secondTap)
+        _ = queue.putBack(late, now: 70)
+        #expect(queue.cards.isEmpty)
+    }
+
     @Test("Hanging up drops every card")
     func hangUpClears() async throws {
         let call = try await Call()

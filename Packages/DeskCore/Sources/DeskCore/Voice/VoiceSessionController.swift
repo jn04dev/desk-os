@@ -760,7 +760,9 @@ public final class VoiceSessionController {
         if isReconnecting || handoff.phase == .probing {
             // The answer must not vanish into a dead connection: send it on its own, and ask again if that fails.
             let sent = try? await api.confirmVoiceAction(confirmId: confirm.confirmId, approved: approved)
-            if sent == nil, isOpen { confirmQueue.putBack(entry, now: monotonicClock()) }
+            if sent == nil, isOpen, !confirmQueue.putBack(entry, now: monotonicClock()) {
+                appendTranscriptLine(role: .desk, text: "Your answer may not have arrived. Check the Space before asking again.")
+            }
         } else if isOpen {
             if confirm.kind == .decision {
                 sendCommand(.confirmDecision(confirmId: confirm.confirmId, approved: approved))
@@ -857,7 +859,7 @@ public final class VoiceSessionController {
         lastSendError = nil
         micSilenceWarning = nil
         audioDiagnostics = AudioDuplexDiagnostics()
-        confirmQueue = VoiceConfirmQueue()
+        confirmQueue.clear()
         if waveformBars != VoiceLevelMeter.idleBars {
             waveformBars = VoiceLevelMeter.idleBars
         }
