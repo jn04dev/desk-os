@@ -757,6 +757,8 @@ public extension DeskSnapshot {
             && voice == other.voice
             && reviewQueue == other.reviewQueue
             && approvals == other.approvals
+            && inbox == other.inbox
+            && decisionThreads == other.decisionThreads
             && security == other.security
             && telemetry.isSemanticallyEqualIgnoringVolatileTicks(to: other.telemetry)
     }

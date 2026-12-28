@@ -296,7 +296,35 @@ extension DeskSnapshot {
         Set(spaces.lazy.filter { !$0.isPrivateLocal }.map(\.workspaceId))
     }
 
-    func replacingApprovals(_ next: ApprovalsSummary) -> DeskSnapshot {
+    /// Whether a decision card is hidden while private content is locked: by its own mark, by the Space it
+    /// names, or by the Space of the agent that asked. The card of a closed Space stays visible (Jake,
+    /// 2026-12-27). Same rule as `isDecisionCardPrivateForRemote` on the server.
+    func isPrivateCard(_ card: DecisionCard, privateSpaceKeys: Set<String>) -> Bool {
+        card.local || spaces(of: card).contains { privateSpaceKeys.contains($0.spaceKey) }
+    }
+
+    /// Decisions whose thread may be shown while private content is locked. Stricter than the card: one that
+    /// no live Space has counts as private, as nobody can tell any more.
+    var publicDecisionIds: Set<String> {
+        let privateSpaceKeys = Set(spaces.lazy.filter(\.isPrivateLocal).map(\.spaceKey))
+        return Set(decisions.lazy.filter { card in
+            !isPrivateCard(card, privateSpaceKeys: privateSpaceKeys) && !spaces(of: card).isEmpty
+        }.map(\.id))
+    }
+
+    /// The live Spaces of a decision: the one it names, and the one of the agent that asked.
+    private func spaces(of card: DecisionCard) -> [Space] {
+        spaces.filter { space in
+            space.spaceKey == card.spaceKey || space.panes.contains { $0.paneId == card.paneId }
+        }
+    }
+
+    /// The snapshot with other queues. Whatever is not given stays.
+    func replacing(
+        approvals nextApprovals: ApprovalsSummary? = nil,
+        inbox nextInbox: SpaceInboxSummary? = nil,
+        decisionThreads nextThreads: DecisionThreads? = nil
+    ) -> DeskSnapshot {
         DeskSnapshot(
             schemaVersion: schemaVersion,
             generatedAt: generatedAt,
@@ -311,7 +339,9 @@ extension DeskSnapshot {
             voice: voice,
             telemetry: telemetry,
             reviewQueue: reviewQueue,
-            approvals: next,
+            approvals: nextApprovals ?? approvals,
+            inbox: nextInbox ?? inbox,
+            decisionThreads: nextThreads ?? decisionThreads,
             security: security
         )
     }
@@ -325,10 +355,12 @@ struct ApproveDeferredRequest: Encodable, Sendable {
     let reviewedAt: Double?
 }
 
-public struct ApprovalMutationResponse: Decodable, Sendable, Equatable {
+public struct ApprovalMutationResponse: ServerAnswer, Equatable {
     public let ok: Bool
     public let item: DeferredApproval?
     public let reason: String?
     public let locked: Bool?
     public let error: String?
+
+    var explainsRefusal: Bool { error != nil || item != nil }
 }

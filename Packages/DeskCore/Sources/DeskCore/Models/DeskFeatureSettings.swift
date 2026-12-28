@@ -13,6 +13,8 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
     public var showSessionMetadataStrip: Bool
     public var decisionKeyHintsExpanded: Bool
     public var liveVoiceVolume: Double
+    /// Mac only: the floating Needs You panel over other apps.
+    public var showNeedsYouOverlay: Bool
 
     public init(
         showSpacePreviewAndBranch: Bool = true,
@@ -20,7 +22,8 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         showAgentOptionButtons: Bool = true,
         showSessionMetadataStrip: Bool = true,
         decisionKeyHintsExpanded: Bool = false,
-        liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
+        liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume,
+        showNeedsYouOverlay: Bool = true
     ) {
         self.showSpacePreviewAndBranch = showSpacePreviewAndBranch
         self.showTurnReceipts = showTurnReceipts
@@ -28,6 +31,7 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         self.showSessionMetadataStrip = showSessionMetadataStrip
         self.decisionKeyHintsExpanded = decisionKeyHintsExpanded
         self.liveVoiceVolume = Self.clampedLiveVoiceVolume(liveVoiceVolume)
+        self.showNeedsYouOverlay = showNeedsYouOverlay
     }
 
     public init(from decoder: Decoder) throws {
@@ -39,6 +43,7 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         self.decisionKeyHintsExpanded = try container.decodeIfPresent(Bool.self, forKey: .decisionKeyHintsExpanded) ?? false
         let rawVolume = try container.decodeIfPresent(Double.self, forKey: .liveVoiceVolume) ?? Self.defaultLiveVoiceVolume
         self.liveVoiceVolume = Self.clampedLiveVoiceVolume(rawVolume)
+        self.showNeedsYouOverlay = try container.decodeIfPresent(Bool.self, forKey: .showNeedsYouOverlay) ?? true
     }
 
     public static func clampedLiveVoiceVolume(_ value: Double) -> Double {
@@ -53,6 +58,7 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         public static let showSessionMetadataStrip = "desk.settings.showSessionMetadataStrip"
         public static let decisionKeyHintsExpanded = "desk.settings.decisionKeyHintsExpanded"
         public static let liveVoiceVolume = "desk.settings.liveVoiceVolume"
+        public static let showNeedsYouOverlay = "desk.settings.showNeedsYouOverlay"
     }
 
     public static func load(from defaults: UserDefaults) -> DeskFeatureSettings {
@@ -84,7 +90,8 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
             showAgentOptionButtons: optionButtons,
             showSessionMetadataStrip: metadataStrip,
             decisionKeyHintsExpanded: keyHints,
-            liveVoiceVolume: voiceVolume
+            liveVoiceVolume: voiceVolume,
+            showNeedsYouOverlay: defaults.object(forKey: DefaultsKeys.showNeedsYouOverlay) as? Bool ?? true
         )
     }
 
@@ -95,5 +102,6 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         defaults.set(showSessionMetadataStrip, forKey: DefaultsKeys.showSessionMetadataStrip)
         defaults.set(decisionKeyHintsExpanded, forKey: DefaultsKeys.decisionKeyHintsExpanded)
         defaults.set(Self.clampedLiveVoiceVolume(liveVoiceVolume), forKey: DefaultsKeys.liveVoiceVolume)
+        defaults.set(showNeedsYouOverlay, forKey: DefaultsKeys.showNeedsYouOverlay)
     }
 }

@@ -219,7 +219,7 @@ public struct MasterFilePin: Codable, Sendable, Identifiable, Hashable {
 }
 
 /// Decodes a list and leaves out the entries it cannot read.
-private struct LenientList<Element: Decodable>: Decodable {
+struct LenientList<Element: Decodable>: Decodable {
     private struct Entry: Decodable {
         let value: Element?
         init(from decoder: Decoder) throws {

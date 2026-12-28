@@ -58,6 +58,8 @@ public struct ShelfFleetContent: Sendable {
             telemetry: store.telemetrySnapshot,
             reviewQueue: base.reviewQueue,
             approvals: base.approvals,
+            inbox: base.inbox,
+            decisionThreads: base.decisionThreads,
             security: base.security
         )
         telemetry = store.telemetrySnapshot
