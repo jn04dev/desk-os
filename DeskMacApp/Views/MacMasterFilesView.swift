@@ -479,7 +479,10 @@ private struct MacMasterFileRow: View {
                 Button("Reveal in Finder", action: onReveal)
             }
             // A remote server lists files only after an unlock, so their paths count as private.
-            Button("Copy Path") { DeskMacClipboard.copy(item.path, isLocal: !isOnThisMac) }
+            Button("Copy Path") {
+                DeskMacClipboard.copy(item.path, isLocal: !isOnThisMac)
+                MacCopiedPill.shared.show()
+            }
             Divider()
             Button(pinTitle, action: onTogglePin)
         }

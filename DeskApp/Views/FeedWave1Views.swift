@@ -603,7 +603,7 @@ struct BookmarksSheet: View {
                 Button {
                     DeskIOSClipboard.copy(bookmark.text, isLocal: bookmark.local)
                     DeskHaptics.light()
-                    store.showToast(bookmark.local ? "Copied locally (2m)" : "Copied output")
+                    IOSCopiedPill.shared.show()
                 } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                         .font(.system(size: 11.5, weight: .semibold))
