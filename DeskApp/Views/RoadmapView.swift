@@ -987,13 +987,15 @@ struct RoadmapDetailSheet: View {
                 .font(.system(size: 10, weight: .bold))
                 .tracking(0.8)
                 .foregroundStyle(palette.inkTertiary)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.inkSecondary)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
+            IOSTableAwareText(text: text, isLocal: false) {
+                Text(text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.inkSecondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
         }
     }
 

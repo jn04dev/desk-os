@@ -709,6 +709,40 @@ public final class DeskStore {
         return target
     }
 
+    // MARK: - Privacy of card content
+
+    /// Whether a card's content is private: its own flag says so, or its Space holds anything private or is
+    /// not known here (any more). This decides how a copy is handled. It does not subscribe the caller to
+    /// `snapshot`.
+    public func isPrivate(_ prompt: PermissionPrompt) -> Bool {
+        prompt.local || isPrivateSpace(prompt.spaceKey)
+    }
+
+    public func isPrivate(_ card: DecisionCard) -> Bool {
+        card.local || isPrivateSpace(card.spaceKey)
+    }
+
+    public func isPrivate(_ item: ReviewQueueItem) -> Bool {
+        if item.local { return true }
+        // A task need not belong to a Space. Stricter than `resolveReviewQueueSpace`, which only picks where
+        // a tap leads: an id is never replaced by the label, and every Space the name fits must be public.
+        let names = [item.spaceId, item.spaceLabel].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let name = names.first(where: { !$0.isEmpty }) else { return false }
+        let spaces = untrackedSnapshot.spaces.filter {
+            $0.spaceKey == name || $0.workspaceId == name || $0.label.caseInsensitiveCompare(name) == .orderedSame
+        }
+        return spaces.isEmpty || spaces.contains(where: \.isPrivateLocal)
+    }
+
+    /// `content` is the artifact as loaded, which carries a flag of its own.
+    public func isPrivate(_ artifact: ArtifactPreview, content: ArtifactContentResponse) -> Bool {
+        artifact.local || content.local == true || isPrivateSpace(artifact.spaceKey)
+    }
+
+    private func isPrivateSpace(_ spaceKey: String) -> Bool {
+        untrackedSnapshot.spaces.first { $0.spaceKey == spaceKey }?.isPrivateLocal ?? true
+    }
+
     // MARK: - Feed Bookmarks
 
     private var currentPrivateSpaceKeys: Set<String> {

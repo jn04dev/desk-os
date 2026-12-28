@@ -327,7 +327,7 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.blocked)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 5) {
-                Text(prompt.promptText)
+                Text(MarkdownFeedSegment.previewText(of: prompt.promptText))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(3)
@@ -389,12 +389,12 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.accent)
                 .padding(.top, 1.5)
             VStack(alignment: .leading, spacing: 5) {
-                Text(card.question)
+                Text(MarkdownFeedSegment.previewText(of: card.question))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(3)
                 if !card.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, card.text != card.question {
-                    Text(card.text)
+                    Text(MarkdownFeedSegment.previewText(of: card.text))
                         .font(.system(size: 10.5))
                         .foregroundStyle(palette.inkSecondary)
                         .lineLimit(3)
@@ -986,25 +986,32 @@ private struct MacAgendaDetailSheet: View {
     private var detailBody: some View {
         switch row {
         case .permission(let prompt):
-            Text(prompt.promptText)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(palette.inkPrimary)
+            MacTableAwareText(text: prompt.promptText, isLocal: store.isPrivate(prompt)) {
+                Text(prompt.promptText)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.inkPrimary)
+            }
             metadata("Space", prompt.spaceLabel)
             metadata("Agent", prompt.agent.rawValue.uppercased())
             metadata("Detected", timestamp(prompt.detectedAt))
         case .decision(let card):
-            Text(card.text.isEmpty ? card.question : card.text)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.inkPrimary)
-            metadata("Question", card.question)
+            let text = card.text.isEmpty ? card.question : card.text
+            MacTableAwareText(text: text, isLocal: store.isPrivate(card)) {
+                Text(text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.inkPrimary)
+            }
+            metadata("Question", MarkdownFeedSegment.previewText(of: card.question))
             metadata("Space", card.space)
             metadata("Priority", "Decision")
             metadata("Source", card.groupLabel)
             metadata("Timestamp", card.since ?? "Unknown")
         case .review(let item):
-            Text(item.subtitle ?? item.title)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.inkPrimary)
+            MacTableAwareText(text: item.subtitle ?? item.title, isLocal: store.isPrivate(item)) {
+                Text(item.subtitle ?? item.title)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.inkPrimary)
+            }
             metadata("Priority", item.priority.rawValue.capitalized)
             metadata("Source", item.source ?? item.kind.rawValue)
             metadata("Timestamp", timestamp(item.updatedAt))
