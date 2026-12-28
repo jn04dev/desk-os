@@ -393,6 +393,9 @@ struct CardPrivacyTests {
         #expect(isPrivateArtifact("alpha", contentLocal: true))
         #expect(!isPrivateArtifact("alpha", contentLocal: false))
         #expect(!store.isPrivate(ReviewQueueItem(id: "r", title: "A task of no Space")))
+        #expect(!store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceLabel: "Alpha")))
+        #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceLabel: "Vault")))
+        #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceId: "gone", spaceLabel: "Alpha")))
         #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", local: true)))
     }
 }

@@ -91,6 +91,8 @@ struct IOSMarkdownTableActionBar: View {
             guard let anchor = shareAnchor.view, let presenter = anchor.topViewController else {
                 throw MarkdownTableImageError.failed
             }
+            // A second tap while the sheet comes up opens no second one.
+            guard !(presenter is UIActivityViewController) else { return }
             let file = try DeskArtifactExporter.exportTableImage(IOSMarkdownTableImage.png(of: table, screenScale: displayScale))
             let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
             // An iPad shows the sheet as a popover and needs to know where from.

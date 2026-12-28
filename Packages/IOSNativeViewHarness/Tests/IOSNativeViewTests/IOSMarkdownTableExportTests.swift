@@ -10,11 +10,12 @@ import XCTest
 final class IOSMarkdownTableExportTests: XCTestCase {
     private static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     private static let small = "| Item | Count |\n|---|---:|\n| **Spaces** | 12 |\n| `Tickets` | 7 |"
-    private static let wide = {
-        let columns = (1...12).map { "Column \($0)" }
-        let row = columns.map { "\($0) holds a sentence that needs some room" }
-        return "| " + columns.joined(separator: " | ") + " |\n|" + String(repeating: "---|", count: 12)
-            + "\n| " + row.joined(separator: " | ") + " |"
+    private static let wide: String = {
+        let columns: [String] = (1...12).map { "Column \($0)" }
+        let header = columns.joined(separator: " | ")
+        let row = columns.map { "\($0) holds a sentence that needs some room" }.joined(separator: " | ")
+        let delimiter = String(repeating: "---|", count: 12)
+        return "| \(header) |\n|\(delimiter)\n| \(row) |"
     }()
 
     // MARK: - The picture
@@ -52,9 +53,9 @@ final class IOSMarkdownTableExportTests: XCTestCase {
         }
         let few = try Self.picture(try table(rows: 10), screenScale: 2)
         let many = try Self.picture(try table(rows: 300), screenScale: 2)
-        let margins = 4 * MarkdownTableCard.margin
-        let rowHeight = (CGFloat(few.height) - margins) / 11
-        XCTAssertEqual(CGFloat(many.height), margins + 301 * rowHeight, accuracy: 2)
+        let margins: Double = 4 * MarkdownTableCard.margin
+        let rowHeight: Double = (Double(few.height) - margins) / 11
+        XCTAssertEqual(Double(many.height), margins + 301 * rowHeight, accuracy: 2)
         XCTAssertGreaterThan(try Pixels(many).dark(fromY: many.height * 9 / 10), 200, "the last rows are drawn")
     }
 

@@ -682,9 +682,14 @@ public final class DeskStore {
 
     public func isPrivate(_ item: ReviewQueueItem) -> Bool {
         if item.local { return true }
-        if let space = Self.resolveReviewQueueSpace(for: item, in: untrackedSnapshot.spaces) { return space.isPrivateLocal }
-        // A task need not belong to a Space, but one that names a Space must name a known one.
-        return [item.spaceId, item.spaceLabel].contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+        // A task need not belong to a Space. Stricter than `resolveReviewQueueSpace`, which only picks where
+        // a tap leads: an id is never replaced by the label, and every Space the name fits must be public.
+        let names = [item.spaceId, item.spaceLabel].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let name = names.first(where: { !$0.isEmpty }) else { return false }
+        let spaces = untrackedSnapshot.spaces.filter {
+            $0.spaceKey == name || $0.workspaceId == name || $0.label.caseInsensitiveCompare(name) == .orderedSame
+        }
+        return spaces.isEmpty || spaces.contains(where: \.isPrivateLocal)
     }
 
     /// `content` is the artifact as loaded, which carries a flag of its own.

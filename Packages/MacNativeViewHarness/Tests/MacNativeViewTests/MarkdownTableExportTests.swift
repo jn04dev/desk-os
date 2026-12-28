@@ -10,11 +10,12 @@ import XCTest
 final class MarkdownTableExportTests: XCTestCase {
     private static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     private static let small = "| Item | Count |\n|---|---:|\n| **Spaces** | 12 |\n| `Tickets` | 7 |"
-    private static let wide = {
-        let columns = (1...12).map { "Column \($0)" }
-        let row = columns.map { "\($0) holds a sentence that needs some room" }
-        return "| " + columns.joined(separator: " | ") + " |\n|" + String(repeating: "---|", count: 12)
-            + "\n| " + row.joined(separator: " | ") + " |"
+    private static let wide: String = {
+        let columns: [String] = (1...12).map { "Column \($0)" }
+        let header = columns.joined(separator: " | ")
+        let row = columns.map { "\($0) holds a sentence that needs some room" }.joined(separator: " | ")
+        let delimiter = String(repeating: "---|", count: 12)
+        return "| \(header) |\n|\(delimiter)\n| \(row) |"
     }()
 
     // MARK: - The picture
@@ -40,8 +41,9 @@ final class MarkdownTableExportTests: XCTestCase {
         let scroll = try XCTUnwrap(hosted.textViews.first?.enclosingScrollView)
         XCTAssertLessThan(scroll.frame.width, 500)
 
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: MacMarkdownTableImage.png(of: try Self.parse(Self.wide))))
-        XCTAssertGreaterThan(bitmap.size.width, scroll.documentView?.frame.width ?? .infinity)
+        let document = try XCTUnwrap(scroll.documentView)
+        let bitmap = try Self.picture(try Self.parse(Self.wide))
+        XCTAssertGreaterThan(bitmap.size.width, document.frame.width)
         // The last column is really drawn, not only given room.
         XCTAssertGreaterThan(Self.darkPixels(in: bitmap, fromX: bitmap.pixelsWide * 11 / 12), 200)
     }
@@ -50,10 +52,11 @@ final class MarkdownTableExportTests: XCTestCase {
         func table(rows: Int) throws -> MarkdownTable {
             try Self.parse("| a | b |\n|---|---|\n" + (1...rows).map { "| row \($0) | ok |" }.joined(separator: "\n"))
         }
-        let few = try XCTUnwrap(NSBitmapImageRep(data: MacMarkdownTableImage.png(of: try table(rows: 10))))
-        let many = try XCTUnwrap(NSBitmapImageRep(data: MacMarkdownTableImage.png(of: try table(rows: 300))))
-        let rowHeight = (few.size.height - 2 * MarkdownTableCard.margin) / 11
-        XCTAssertEqual(many.size.height, 2 * MarkdownTableCard.margin + 301 * rowHeight, accuracy: 1)
+        let few = try Self.picture(try table(rows: 10))
+        let many = try Self.picture(try table(rows: 300))
+        let margins: Double = 2 * MarkdownTableCard.margin
+        let rowHeight: Double = (Double(few.size.height) - margins) / 11
+        XCTAssertEqual(Double(many.size.height), margins + 301 * rowHeight, accuracy: 1)
         XCTAssertGreaterThan(Self.darkPixels(in: many, fromY: many.pixelsHigh * 9 / 10), 200, "the last rows are drawn")
     }
 
@@ -94,8 +97,8 @@ final class MarkdownTableExportTests: XCTestCase {
             return cell.frame.height
         }
         XCTAssertGreaterThan(try height(three), try height(one) * 2.5)
-        let short = try XCTUnwrap(NSBitmapImageRep(data: MacMarkdownTableImage.png(of: try Self.parse(one))))
-        let tall = try XCTUnwrap(NSBitmapImageRep(data: MacMarkdownTableImage.png(of: try Self.parse(three))))
+        let short = try Self.picture(try Self.parse(one))
+        let tall = try Self.picture(try Self.parse(three))
         XCTAssertGreaterThan(tall.size.height, short.size.height + 25)
     }
 
@@ -237,6 +240,11 @@ final class MarkdownTableExportTests: XCTestCase {
             throw MarkdownTableImageError.failed
         }
         return table
+    }
+
+    private static func picture(_ table: MarkdownTable) throws -> NSBitmapImageRep {
+        let png = try MacMarkdownTableImage.png(of: table)
+        return try XCTUnwrap(NSBitmapImageRep(data: png))
     }
 
     private static func pointerArea(in view: NSView) -> MacPointerArea.AreaView? {
