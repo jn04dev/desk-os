@@ -116,6 +116,13 @@
 		98DDE7FFE8DD8860D3E25317 /* DeskGlanceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA72FF8C297C9E2D00BB4671 /* DeskGlanceWidget.swift */; };
 		26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		391E005A61187855A4D4A48F /* DeskAlertWithdrawal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */; };
+		D1C6A16C53F7F60E8EF8A29F /* FileMapChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */; };
+		0F2037683E578CD1C37EFF07 /* FileMapDialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5635D513F9CC3AF84DBCDE78 /* FileMapDialogs.swift */; };
+		E1AAEAF1488FD8742F316A76 /* FileMapIndexPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FB5EF5D1F0761FAA7B56E74 /* FileMapIndexPanel.swift */; };
+		5AC83C46FE529147E925DC75 /* FileMapProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A7305DFFFBA325F7BFFB21 /* FileMapProjectView.swift */; };
+		E730B645379FB34CC50BE346 /* FileMapStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BDF861589CC747F7B89CDB /* FileMapStage.swift */; };
+		A031C4144B2981865400260A /* FileMapStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */; };
+		B9FE0B9FFDF501303460FB9C /* FileMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */; };
 		D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
@@ -123,6 +130,13 @@
 		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
 		2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		38F0A1F9051D6E8AC8DBBE37 /* DeskAlertWithdrawal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */; };
+		2A034BC6A62E9E00F460EFA4 /* FileMapChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */; };
+		C273971CCA3DE3D3F07AE689 /* FileMapDialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5635D513F9CC3AF84DBCDE78 /* FileMapDialogs.swift */; };
+		142F3C4E46C6C990A644BD63 /* FileMapIndexPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FB5EF5D1F0761FAA7B56E74 /* FileMapIndexPanel.swift */; };
+		2452D612FECB69B570460BF9 /* FileMapProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A7305DFFFBA325F7BFFB21 /* FileMapProjectView.swift */; };
+		C098081F5B41848041EF49F1 /* FileMapStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BDF861589CC747F7B89CDB /* FileMapStage.swift */; };
+		E0E0A368D23274617AF2EA8B /* FileMapStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */; };
+		C533AFFEE099F372CE8E8714 /* FileMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */; };
 		358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
@@ -269,6 +283,13 @@
 		CA72FF8C297C9E2D00BB4671 /* DeskGlanceWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskGlanceWidget.swift"; path = "DeskWidget/DeskGlanceWidget.swift"; sourceTree = "<group>"; };
 		9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionThreadView.swift"; path = "DeskShared/DecisionThreadView.swift"; sourceTree = "<group>"; };
 		7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskAlertWithdrawal.swift"; path = "DeskShared/DeskAlertWithdrawal.swift"; sourceTree = "<group>"; };
+		9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapChrome.swift"; path = "DeskShared/FileMap/FileMapChrome.swift"; sourceTree = "<group>"; };
+		5635D513F9CC3AF84DBCDE78 /* FileMapDialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapDialogs.swift"; path = "DeskShared/FileMap/FileMapDialogs.swift"; sourceTree = "<group>"; };
+		6FB5EF5D1F0761FAA7B56E74 /* FileMapIndexPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapIndexPanel.swift"; path = "DeskShared/FileMap/FileMapIndexPanel.swift"; sourceTree = "<group>"; };
+		B5A7305DFFFBA325F7BFFB21 /* FileMapProjectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapProjectView.swift"; path = "DeskShared/FileMap/FileMapProjectView.swift"; sourceTree = "<group>"; };
+		B7BDF861589CC747F7B89CDB /* FileMapStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapStage.swift"; path = "DeskShared/FileMap/FileMapStage.swift"; sourceTree = "<group>"; };
+		3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapStyle.swift"; path = "DeskShared/FileMap/FileMapStyle.swift"; sourceTree = "<group>"; };
+		256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapView.swift"; path = "DeskShared/FileMap/FileMapView.swift"; sourceTree = "<group>"; };
 		8EC502A0D326473CC8248D76 /* PointAtViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PointAtViews.swift"; path = "DeskShared/PointAtViews.swift"; sourceTree = "<group>"; };
 		162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QuietStandbyToggle.swift"; path = "DeskShared/QuietStandbyToggle.swift"; sourceTree = "<group>"; };
 		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
@@ -357,6 +378,7 @@
 				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
 				2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */,
 				FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */,
+				33669AD93C3286CC9A79C292 /* FileMap */,
 			);
 			name = DeskShared;
 			sourceTree = "<group>";
@@ -559,6 +581,20 @@
 			name = "Views";
 			sourceTree = "<group>";
 		};
+		33669AD93C3286CC9A79C292 /* FileMap */ = {
+			isa = PBXGroup;
+			children = (
+				9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */,
+				5635D513F9CC3AF84DBCDE78 /* FileMapDialogs.swift */,
+				6FB5EF5D1F0761FAA7B56E74 /* FileMapIndexPanel.swift */,
+				B5A7305DFFFBA325F7BFFB21 /* FileMapProjectView.swift */,
+				B7BDF861589CC747F7B89CDB /* FileMapStage.swift */,
+				3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */,
+				256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */,
+			);
+			name = "FileMap";
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -728,6 +764,13 @@
 				A4FFD4C530EBA7D3C10670AA /* VoiceDockView.swift in Sources */,
 				26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */,
 				391E005A61187855A4D4A48F /* DeskAlertWithdrawal.swift in Sources */,
+				D1C6A16C53F7F60E8EF8A29F /* FileMapChrome.swift in Sources */,
+				0F2037683E578CD1C37EFF07 /* FileMapDialogs.swift in Sources */,
+				E1AAEAF1488FD8742F316A76 /* FileMapIndexPanel.swift in Sources */,
+				5AC83C46FE529147E925DC75 /* FileMapProjectView.swift in Sources */,
+				E730B645379FB34CC50BE346 /* FileMapStage.swift in Sources */,
+				A031C4144B2981865400260A /* FileMapStyle.swift in Sources */,
+				B9FE0B9FFDF501303460FB9C /* FileMapView.swift in Sources */,
 				D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */,
 				E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */,
 				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
@@ -797,6 +840,13 @@
 				DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */,
 				2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */,
 				38F0A1F9051D6E8AC8DBBE37 /* DeskAlertWithdrawal.swift in Sources */,
+				2A034BC6A62E9E00F460EFA4 /* FileMapChrome.swift in Sources */,
+				C273971CCA3DE3D3F07AE689 /* FileMapDialogs.swift in Sources */,
+				142F3C4E46C6C990A644BD63 /* FileMapIndexPanel.swift in Sources */,
+				2452D612FECB69B570460BF9 /* FileMapProjectView.swift in Sources */,
+				C098081F5B41848041EF49F1 /* FileMapStage.swift in Sources */,
+				E0E0A368D23274617AF2EA8B /* FileMapStyle.swift in Sources */,
+				C533AFFEE099F372CE8E8714 /* FileMapView.swift in Sources */,
 				358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */,
 				6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */,
 				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,

@@ -400,7 +400,7 @@ public final class DeskStore {
         self.api = DeskAPIClient(auth: auth, transport: transport, clientMetadata: clientMetadata)
         self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
         self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
-        self.masterFiles = MasterFileIndexStore(api: self.api)
+        self.masterFiles = MasterFileIndexStore(api: self.api, defaults: defaults)
         self.agentMemory = AgentMemoryStore(api: self.api)
         self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
         self.defaults = defaults
@@ -1032,7 +1032,7 @@ public final class DeskStore {
         inFlightFeedHydrations.removeAll()
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
-        masterFiles.reset()
+        masterFiles.erase()
         agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil

@@ -956,7 +956,8 @@ private struct ShelfContainer<Workspace: View, Drawer: View>: View {
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("ShelfContainer")
-        let drawerWidth = min(320, max(276, width * 0.84))
+        // The File Map needs room; the other pages are lists.
+        let drawerWidth = shelf.section == .files ? max(276, min(width - 40, 1100)) : min(320, max(276, width * 0.84))
         let closedOffset = -(drawerWidth + 2)
         let activeDragX: CGFloat = shelf.isOpen ? shelfCloseDragX : edgeOpenDragX
         let isDragging = edgeOpenDragX != 0 || shelfCloseDragX != 0
@@ -976,7 +977,7 @@ private struct ShelfContainer<Workspace: View, Drawer: View>: View {
                 .onTapGesture {
                     onClose()
                 }
-                .gesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
+                .gesture(shelfCloseDragGesture(drawerWidth: drawerWidth, isOnDrawer: false))
                 .animation(isDragging ? nil : animation, value: openProgress)
                 .zIndex(10)
 
@@ -997,7 +998,7 @@ private struct ShelfContainer<Workspace: View, Drawer: View>: View {
                 .animation(isDragging ? nil : animation, value: openProgress)
                 .allowsHitTesting(shelf.isOpen || isDragging)
                 .accessibilityHidden(!shelf.isOpen)
-                .simultaneousGesture(shelfCloseDragGesture(drawerWidth: drawerWidth))
+                .simultaneousGesture(shelfCloseDragGesture(drawerWidth: drawerWidth, isOnDrawer: true))
                 .zIndex(20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1047,10 +1048,15 @@ private struct ShelfContainer<Workspace: View, Drawer: View>: View {
             }
     }
 
-    private func shelfCloseDragGesture(drawerWidth: CGFloat) -> some Gesture {
+    /// A finger on the File Map moves the map. There the shelf closes by its header, or from beside it.
+    private func closesShelf(_ value: DragGesture.Value, isOnDrawer: Bool) -> Bool {
+        shelf.isOpen && !(isOnDrawer && shelf.section == .files && value.startLocation.y > 96)
+    }
+
+    private func shelfCloseDragGesture(drawerWidth: CGFloat, isOnDrawer: Bool) -> some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .updating($shelfCloseDragX) { value, state, _ in
-                guard shelf.isOpen else {
+                guard closesShelf(value, isOnDrawer: isOnDrawer) else {
                     state = 0
                     return
                 }
@@ -1063,7 +1069,7 @@ private struct ShelfContainer<Workspace: View, Drawer: View>: View {
                 state = max(-drawerWidth, dx)
             }
             .onEnded { value in
-                guard shelf.isOpen else { return }
+                guard closesShelf(value, isOnDrawer: isOnDrawer) else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
                 guard dx < 0, abs(dx) > abs(dy) * 1.25 else { return }

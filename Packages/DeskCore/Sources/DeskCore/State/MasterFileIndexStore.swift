@@ -72,6 +72,9 @@ public final class MasterFileIndexStore {
         let response: MasterFileIndexResponse
     }
 
+    /// The same files as a map (JND-188). It gets every answer and forgets everything together with this store.
+    public let map: FileMapStore
+
     @ObservationIgnored private let api: DeskAPIClient
     @ObservationIgnored private let searchDebounce: Duration
     /// The last answer without any filter, and the last answer of all.
@@ -84,9 +87,13 @@ public final class MasterFileIndexStore {
     @ObservationIgnored private var fetchGeneration: UInt64 = 0
     /// A rescan the user asked for that no answer has covered yet: a search typed meanwhile must not lose it.
     @ObservationIgnored private var owesRescan = false
+    /// The whole index was asked for once, because a file moved on the map was not on the first page.
+    @ObservationIgnored private var hasFetchedForMap = false
 
-    public init(api: DeskAPIClient, searchDebounce: Duration = .milliseconds(150)) {
+    /// `defaults` keeps the map's arrangement on this device; nil keeps it in memory.
+    public init(api: DeskAPIClient, searchDebounce: Duration = .milliseconds(150), defaults: UserDefaults? = nil) {
         self.api = api
+        map = FileMapStore(defaults: defaults)
         self.searchDebounce = searchDebounce
     }
 
@@ -95,7 +102,14 @@ public final class MasterFileIndexStore {
     public func selectKind(_ kind: MasterFileKindFilter) {
         guard kind != kindFilter else { return }
         kindFilter = kind
+        if map.filter.kind != kind { map.setFilter(FileMapFilter.allCases.first { $0.kind == kind } ?? .all) }
         filterChanged(delay: nil)
+    }
+
+    /// The filter row of the map. Kinds are asked of the server too, the others only look at the files here.
+    public func selectMapFilter(_ filter: FileMapFilter) {
+        map.setFilter(filter)
+        selectKind(filter.kind)
     }
 
     /// Narrows the list to one project; choosing it again shows all of them.
@@ -105,6 +119,7 @@ public final class MasterFileIndexStore {
     }
 
     public func clearFilters() {
+        map.setFilter(.all)
         guard !filter.isEmpty || !searchText.isEmpty else { return }
         selectedProject = nil
         kindFilter = .all
@@ -173,6 +188,8 @@ public final class MasterFileIndexStore {
                 if filter.isEmpty { unfiltered = response }
                 latest = Answer(filter: filter, response: response)
                 status = .ready
+                rebuild()
+                fetchForMap()
             case .unsupportedServer:
                 dropFiles()
                 status = .unsupportedServer
@@ -180,7 +197,6 @@ public final class MasterFileIndexStore {
                 dropFiles()
                 status = .locked
             }
-            rebuild()
         } catch {
             guard generation == fetchGeneration else { return }
             isLoading = false
@@ -193,6 +209,21 @@ public final class MasterFileIndexStore {
         }
     }
 
+    /// A file the user moved must not drop off the map because it got too old for the first page. Asked once:
+    /// a moved file that no longer exists stays missing.
+    private func fetchForMap() {
+        guard !hasFetchedForMap, filter.isEmpty, hasMore, map.missingFileCount > 0 else { return }
+        hasFetchedForMap = true
+        limit = Self.maxLimit
+        fetch(after: nil)
+    }
+
+    /// Forgets everything here and the map arrangement saved on this device. For unpairing.
+    func erase() {
+        reset()
+        map.erase()
+    }
+
     /// Forgets everything, filters included. Called when private access or the pairing ends.
     public func reset() {
         fetchTask?.cancel()
@@ -201,6 +232,7 @@ public final class MasterFileIndexStore {
         limit = Self.pageSize
         answeredLimit = Self.pageSize
         owesRescan = false
+        hasFetchedForMap = false
         selectedProject = nil
         kindFilter = .all
         searchText = ""
@@ -212,13 +244,14 @@ public final class MasterFileIndexStore {
         refreshError = nil
         savingPinTargets = []
         status = .loading
-        rebuild()
         resetRevision &+= 1
     }
 
     private func dropFiles() {
         unfiltered = nil
         latest = nil
+        rebuild()
+        map.scrub()
     }
 
     // MARK: - Pins
@@ -267,14 +300,15 @@ public final class MasterFileIndexStore {
 
     private func rebuild() {
         let filter = self.filter
+        // The last answer can hold files the first page does not.
+        var seen: Set<String> = []
+        let here = ((latest?.response.items ?? []) + (unfiltered?.items ?? [])).filter { seen.insert($0.path).inserted }
         let items: [MasterFileItem]
         if let latest, latest.filter == filter {
             items = latest.response.items
             totalCount = max(latest.response.totalCount, items.count)
         } else {
-            // Not answered yet: search what is here. The last answer can hold files the first page does not.
-            var seen: Set<String> = []
-            let here = ((latest?.response.items ?? []) + (unfiltered?.items ?? [])).filter { seen.insert($0.path).inserted }
+            // Not answered yet: search what is here.
             items = MasterFileIndexFormatter.filter(here, by: filter, roots: latest?.response.rootsScanned ?? [])
             totalCount = items.count
         }
@@ -284,5 +318,16 @@ public final class MasterFileIndexStore {
         projects = MasterFileIndexFormatter.orderedProjects(response?.projects ?? [])
         devDriveMounted = response?.devDriveMounted ?? false
         isIncomplete = response.map { $0.omittedCount > 0 || !$0.partialRoots.isEmpty } ?? false
+        // Without files (locked, or none yet) the map gets nothing: it would show the projects made on it, and
+        // what is searched for.
+        guard let response else { return }
+        map.apply(MasterFileMapSource(
+            items: here,
+            projects: projects,
+            pins: response.pins,
+            roots: response.rootsScanned,
+            filter: filter,
+            matches: Set(items.map(\.path))
+        ))
     }
 }

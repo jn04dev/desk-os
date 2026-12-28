@@ -145,7 +145,8 @@ final class HostedWindow<Root: View> {
     let window: HarnessWindow
     let host: NSHostingView<Root>
 
-    init(_ root: Root, size: NSSize) {
+    /// `settleTimeout`: 0 for a view that has no text view to wait for.
+    init(_ root: Root, size: NSSize, settleTimeout: TimeInterval = 5) {
         MacHarness.bootstrap()
         host = NSHostingView(rootView: root)
         window = HarnessWindow(
@@ -158,7 +159,7 @@ final class HostedWindow<Root: View> {
         window.contentView = host
         window.orderFrontRegardless()
         window.makeKey()
-        MacHarness.settle(host)
+        MacHarness.settle(host, timeout: settleTimeout)
     }
 
     var textViews: [NSTextView] { MacHarness.textViews(in: host) }
