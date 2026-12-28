@@ -150,7 +150,7 @@ public struct FileMapBoard: Sendable, Equatable {
             } while done.contains { clash(node, at: node.cell, with: $0) }
             done.append(node)
         }
-        let cells = Dictionary(uniqueKeysWithValues: done.map { ($0.id, $0.cell) })
+        let cells = Dictionary(done.map { ($0.id, $0.cell) }) { first, _ in first }
         for index in nodes.indices { nodes[index].cell = cells[nodes[index].id]! }
     }
 

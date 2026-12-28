@@ -51,11 +51,15 @@ struct MacMasterFilesView: View {
             if files.isLoading || files.status == .loading {
                 ProgressView("Loading files...")
             } else {
-                ContentUnavailableView(
-                    "No Files Yet",
-                    systemImage: "folder",
-                    description: Text("Reports, pages, renders and sheets from every project appear here.")
-                )
+                VStack(spacing: 14) {
+                    ContentUnavailableView(
+                        "No Files Yet",
+                        systemImage: "folder",
+                        description: Text("Reports, pages, renders and sheets from every project appear here.")
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                    Button("Refresh") { files.load(rescan: true) }
+                }
             }
         } else {
             FileMapView(files: files, actions: actions)
@@ -64,7 +68,8 @@ struct MacMasterFilesView: View {
 
     // MARK: - What the map asks for
 
-    /// The index describes this Mac. For a remote server the same path here could be another file.
+    /// The index describes this Mac. For a remote server the same path here could be another file. What leaves the
+    /// app asks again when it is used, because the map keeps these while the server changes.
     private var actions: FileMapActions {
         let isOnThisMac = store.isLocalLoopbackSession
         return FileMapActions(
@@ -74,13 +79,13 @@ struct MacMasterFilesView: View {
             isSavingPin: { files.savingPinTargets.contains($0) },
             // A remote server lists files only after an unlock, so their paths count as private.
             copyPath: {
-                DeskMacClipboard.copy($0.path, isLocal: !isOnThisMac)
+                DeskMacClipboard.copy($0.path, isLocal: !store.isLocalLoopbackSession)
                 MacCopiedPill.shared.show()
             },
             reveal: isOnThisMac ? { reveal($0) } : nil,
             // The file itself, for Safari, Finder or any other app.
             dragProvider: isOnThisMac ? { item in
-                guard FileManager.default.fileExists(atPath: item.path) else { return NSItemProvider() }
+                guard store.isLocalLoopbackSession, FileManager.default.fileExists(atPath: item.path) else { return NSItemProvider() }
                 return NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL)
             } : nil
         )

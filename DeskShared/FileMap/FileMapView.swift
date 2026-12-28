@@ -33,8 +33,8 @@ struct FileMapView: View {
         .focused($focus, equals: .map)
         .onKeyPress(phases: [.down, .repeat], action: press)
         .background { undoKeys }
-        .task { focus = .map }
-        .onChange(of: map.dialog == nil) { if map.dialog == nil { focus = .map } }
+        .task { if surfaceVisibility.isOnScreen { focus = .map } }
+        .onChange(of: map.dialog == nil) { if map.dialog == nil, surfaceVisibility.isOnScreen { focus = .map } }
         #endif
         .overlay(alignment: .bottom) { FileMapBottomBar(files: files, actions: actions, ink: ink) }
         .overlay { FileMapIndexDrawer(files: files, actions: actions, ink: ink) }

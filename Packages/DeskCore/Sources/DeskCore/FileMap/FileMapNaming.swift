@@ -57,7 +57,7 @@ public struct FileMapLocation: Sendable, Equatable {
         let isProject = { (folder: String) in folder.caseInsensitiveCompare(project) == .orderedSame }
         let root = roots
             .map { $0.split(separator: "/", omittingEmptySubsequences: true).map(String.init) }
-            .filter { parts.starts(with: $0) }
+            .filter { !$0.isEmpty && parts.starts(with: $0) }
             .max { $0.count < $1.count }
         if let root {
             parts.removeFirst(root.count)

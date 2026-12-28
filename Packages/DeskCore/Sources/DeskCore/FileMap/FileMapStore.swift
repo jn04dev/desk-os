@@ -329,7 +329,7 @@ public final class FileMapStore {
     /// The first `count` of them. The selected file always has a place on the map.
     public func shownFiles(_ project: FileMapProject, bay: Int, count: Int) -> [FileMapFile] {
         let files = files(project, bay: bay)
-        var shown = Array(files.prefix(count))
+        var shown = Array(files.prefix(max(0, count)))
         if let selectedPath, !shown.isEmpty, !shown.contains(where: { $0.id == selectedPath }),
            let selected = files.first(where: { $0.id == selectedPath })
         {

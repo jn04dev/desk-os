@@ -71,8 +71,8 @@ struct FileMapCatalog: Equatable {
             return FileMapFile(item: item, location: location, autoName: name, key: keys.file(item.path), home: home, spot: home)
         }
         let loaded = Dictionary(grouping: files, by: \.home.project)
-        var listed = projects
-        let names = Set(projects.map(\.name))
+        var names: Set<String> = []
+        var listed = projects.filter { names.insert($0.name).inserted }
         // An older server may leave out a project whose files it lists.
         for (name, id) in ids.sorted(by: { $0.key < $1.key }) where !names.contains(name) {
             listed.append(MasterFileProject(name: name, count: loaded[id]?.count ?? 0))

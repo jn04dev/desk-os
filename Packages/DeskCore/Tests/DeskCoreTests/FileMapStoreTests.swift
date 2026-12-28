@@ -197,6 +197,15 @@ struct FileMapStoreTests {
         #expect(map.hits == [Self.path("reports/x.md", "grove"), Self.path("SPC - Villas.md", "grove")])
     }
 
+    @Test("A project the server names twice is on the map once")
+    func namedTwice() throws {
+        let map = Self.store(Self.source(projects: ["desk", "grove", "flora", "desk"]))
+        #expect(map.scene.projects.count == 3 && map.board.nodes.count == 3)
+        map.setSnap(false)
+        map.nudge(map.board.nodes[2].id, .down)
+        #expect(map.edits.placement.format == .own && map.board.nodes.count == 3)
+    }
+
     @Test("When a file or project leaves with a new answer, its window closes and its draft makes no new project")
     func vanished() throws {
         let map = Self.store(), flora = try #require(map.scene.projects.first { $0.name == "flora" })
