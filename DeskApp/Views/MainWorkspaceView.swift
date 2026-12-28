@@ -255,14 +255,14 @@ struct MainWorkspaceView: View {
             Text("Starts a fresh lead session with handover state and closes the old tab.")
         }
         .confirmationDialog(
-            "Close Space \(closeConfirmSpace?.label ?? "")?",
+            "Retire Space \(closeConfirmSpace?.label ?? "")?",
             isPresented: Binding(
                 get: { closeConfirmSpace != nil },
                 set: { if !$0 { closeConfirmSpace = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("Close Space", role: .destructive) {
+            Button("Retire Space", role: .destructive) {
                 guard let target = closeConfirmSpace else { return }
                 closeConfirmSpace = nil
                 Task {
@@ -274,7 +274,7 @@ struct MainWorkspaceView: View {
             }
             Button("Cancel", role: .cancel) { closeConfirmSpace = nil }
         } message: {
-            Text("This closes the Herdr workspace on your Mac. ATHENA and DESK are protected.")
+            Text("Ends its agents and closes the workspace on your Mac. To only take it out of the inbox, settle it instead. ATHENA and DESK are protected.")
         }
         .alert(
             "Active Working Pane",
@@ -517,7 +517,7 @@ struct MainWorkspaceView: View {
                                 DeskHaptics.light()
                                 closeConfirmSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
-                                Label("Close Space", systemImage: "xmark.circle")
+                                Label("Retire Space", systemImage: "archivebox")
                             }
                         }
                     } label: {

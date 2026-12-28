@@ -126,6 +126,19 @@ public final class SpaceChromeSummary: Identifiable {
     /// `DeskStore.attentionKind(for:)` for this Space.
     public private(set) var attention: SpaceAttentionKind?
 
+    /// How the person settled this Space, or nil while it is in the inbox (JND-145).
+    public private(set) var settledOutcome: SpaceOutcome?
+    public private(set) var isPinned: Bool = false
+    /// The group this Space belongs to (JND-182).
+    public private(set) var groupId: String?
+    /// The name of that group while the Space stands in another section, for example because it is blocked.
+    public private(set) var awayFromGroup: String?
+    /// A person chose the group, or chose none. Then no agent changes it.
+    public private(set) var isPlacedByPerson: Bool = false
+
+    /// The parsed `lastFinishedAt` and `blockedSince`, for the order of the inbox.
+    @ObservationIgnored private(set) var finishedAt: Date?
+    @ObservationIgnored private(set) var blockedSince: Date?
     /// When this Space started waiting (blocked or done-unread); orders `DeskChromeState.waitingSpaces`.
     @ObservationIgnored private(set) var waitingSince: Date?
 
@@ -202,6 +215,9 @@ public final class SpaceChromeSummary: Identifiable {
         )
         if primaryPaneMetadata != nextMetadata { primaryPaneMetadata = nextMetadata }
 
+        finishedAt = SpaceAttentionEvaluator.parseTimestamp(space.lastFinishedAt)
+        blockedSince = SpaceAttentionEvaluator.parseTimestamp(space.blockedSince)
+
         // Same rules as `SpaceAttentionEvaluator.attentionKind(for:)` and `.waitingSpaces(...)`.
         let nextAttention: SpaceAttentionKind?
         if nextBlocked {
@@ -223,6 +239,17 @@ public final class SpaceChromeSummary: Identifiable {
         }
         if attention != nextAttention { attention = nextAttention }
         return orderChanged
+    }
+
+    func updateInbox(isPinned nextPinned: Bool, settledOutcome nextOutcome: SpaceOutcome?) {
+        if isPinned != nextPinned { isPinned = nextPinned }
+        if settledOutcome != nextOutcome { settledOutcome = nextOutcome }
+    }
+
+    func updateGroup(id nextId: String?, isPlacedByPerson nextIsPlaced: Bool, awayFrom nextName: String?) {
+        if groupId != nextId { groupId = nextId }
+        if isPlacedByPerson != nextIsPlaced { isPlacedByPerson = nextIsPlaced }
+        if awayFromGroup != nextName { awayFromGroup = nextName }
     }
 
     private static func panesSemanticallyEqual(_ lhs: [Pane], _ rhs: [Pane]) -> Bool {
@@ -252,6 +279,13 @@ public final class DeskChromeState {
     /// Deferred approvals safe to show now (JND-167). Kept apart from `agenda`, so a command that starts or
     /// finishes re-runs the Approvals stack only, never the rail around it.
     public private(set) var approvals: ApprovalsSummary = .empty
+    /// The sections of the inbox rail (JND-145). Nil when the server has no Space inbox: then there is only
+    /// the flat list. Reassigned only when a Space moves.
+    public private(set) var inboxSections: SpaceInboxSections?
+    /// Grows with every calendar change.
+    public private(set) var calendarRevision: Double = 0
+    /// Threads of the open decisions safe to show now. Nil when the server has none.
+    public private(set) var decisionThreads: DecisionThreads?
     /// Live-derived work projection (active Spaces in motion and Spaces completed today).
     /// Reassigned only when active/completed Space states, cleaned summaries, branches, offloads or
     /// privacy access change; feed deltas that do not change a Space's derived summary leave it
@@ -418,6 +452,62 @@ public final class DeskChromeState {
             : allApprovals.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
         if approvals != nextApprovals { approvals = nextApprovals }
 
+        // 4c. Decision threads.
+        let nextThreads = inputs.canAccessLocalSpaces
+            ? snapshot.decisionThreads
+            : snapshot.decisionThreads?.redacted(publicDecisionIds: snapshot.publicDecisionIds)
+        if decisionThreads != nextThreads { decisionThreads = nextThreads }
+
+        // 4d. Inbox sections, before the waiting list, which leaves settled Spaces out.
+        let inbox = inputs.canAccessLocalSpaces
+            ? snapshot.inbox
+            : snapshot.inbox?.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+        let pinnedIds = Set(inbox?.pinnedWorkspaceIds ?? [])
+        let outcomes = Dictionary(inbox?.settled.map { ($0.workspaceId, $0.outcome) } ?? [], uniquingKeysWith: { first, _ in first })
+        for summary in sorted {
+            summary.updateInbox(isPinned: pinnedIds.contains(summary.workspaceId), settledOutcome: outcomes[summary.workspaceId])
+        }
+        let groups = inputs.canAccessLocalSpaces
+            ? snapshot.spaceGroups
+            : snapshot.spaceGroups?.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+        let groupIds = Set(groups?.groups.map(\.id) ?? [])
+        let places = Dictionary(groups?.assignments.map { ($0.workspaceId, $0) } ?? [], uniquingKeysWith: { first, _ in first })
+        func groupId(of summary: SpaceChromeSummary) -> String? {
+            places[summary.workspaceId]?.groupId.flatMap { groupIds.contains($0) ? $0 : nil }
+        }
+        let nextSections = inbox.map { inbox in
+            SpaceInboxSections.make(
+                sorted.map { summary in
+                    SpaceInboxSections.Candidate(
+                        spaceKey: summary.spaceKey,
+                        workspaceId: summary.workspaceId,
+                        isBlocked: summary.isBlocked,
+                        isWorking: summary.isActivelyWorking,
+                        isUnread: summary.attention == .doneUnread,
+                        groupId: groupId(of: summary),
+                        openDecisionCount: summary.openDecisionCount,
+                        blockedSince: summary.blockedSince,
+                        finishedAt: summary.finishedAt
+                    )
+                },
+                inbox: inbox,
+                groups: groups?.groups
+            )
+        }
+        let inGroup = Set(nextSections?.groups?.flatMap(\.spaceKeys) ?? [])
+        let groupNames = Dictionary(groups?.groups.map { ($0.id, $0.name) } ?? [], uniquingKeysWith: { first, _ in first })
+        for summary in sorted {
+            let id = groupId(of: summary)
+            summary.updateGroup(
+                id: id,
+                isPlacedByPerson: places[summary.workspaceId]?.assignedBy == .user,
+                awayFrom: inGroup.contains(summary.spaceKey) ? nil : id.flatMap { groupNames[$0] }
+            )
+        }
+        if inboxSections != nextSections { inboxSections = nextSections }
+        let nextRevision = inbox?.calendarRevision ?? 0
+        if calendarRevision != nextRevision { calendarRevision = nextRevision }
+
         // 5. Waiting list and fleet rollup (from the summaries; no timestamp parsing here).
         let (nextWaiting, nextRollup) = Self.waitingAndRollup(sorted: sorted)
         if waitingSpaces != nextWaiting { waitingSpaces = nextWaiting }
@@ -551,7 +641,7 @@ public final class DeskChromeState {
         var blocked: [Entry] = []
         var done: [Entry] = []
         var working = 0
-        for summary in sorted {
+        for summary in sorted where summary.settledOutcome == nil {
             switch summary.attention {
             case .blocked:
                 blocked.append((summary, summary.waitingSince ?? .distantPast))

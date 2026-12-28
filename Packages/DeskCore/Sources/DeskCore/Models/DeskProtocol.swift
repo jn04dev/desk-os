@@ -1829,6 +1829,9 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
     public let telemetry: DeltaField<FleetTelemetry>
     public let reviewQueue: DeltaField<ReviewQueueSummary?>
     public let approvals: DeltaField<ApprovalsSummary?>
+    public let inbox: DeltaField<SpaceInboxSummary?>
+    public let spaceGroups: DeltaField<SpaceGroupsSummary?>
+    public let decisionThreads: DeltaField<DecisionThreads?>
     public let security: DeltaField<SnapshotSecurityPolicy?>
 
     public init(
@@ -1850,6 +1853,9 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         telemetry: DeltaField<FleetTelemetry> = .unchanged,
         reviewQueue: DeltaField<ReviewQueueSummary?> = .unchanged,
         approvals: DeltaField<ApprovalsSummary?> = .unchanged,
+        inbox: DeltaField<SpaceInboxSummary?> = .unchanged,
+        spaceGroups: DeltaField<SpaceGroupsSummary?> = .unchanged,
+        decisionThreads: DeltaField<DecisionThreads?> = .unchanged,
         security: DeltaField<SnapshotSecurityPolicy?> = .unchanged
     ) {
         self.baseSeq = baseSeq
@@ -1870,13 +1876,17 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.telemetry = telemetry
         self.reviewQueue = reviewQueue
         self.approvals = approvals
+        self.inbox = inbox
+        self.spaceGroups = spaceGroups
+        self.decisionThreads = decisionThreads
         self.security = security
     }
 
     private enum CodingKeys: String, CodingKey {
         case type, baseSeq, seq, generatedAt, schemaVersion, port, portKind
         case herdrOnline, herdrError, spaceOrder, removedSpaceKeys, updatedSpaces
-        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals, security
+        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
+        case inbox, spaceGroups, decisionThreads, security
     }
 
     public init(from decoder: Decoder) throws {
@@ -1899,6 +1909,9 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.telemetry = try c.decodeDeltaValue(FleetTelemetry.self, forKey: .telemetry)
         self.reviewQueue = try c.decodeDeltaNullable(ReviewQueueSummary.self, forKey: .reviewQueue)
         self.approvals = try c.decodeDeltaNullable(ApprovalsSummary.self, forKey: .approvals)
+        self.inbox = try c.decodeDeltaNullable(SpaceInboxSummary.self, forKey: .inbox)
+        self.spaceGroups = try c.decodeDeltaNullable(SpaceGroupsSummary.self, forKey: .spaceGroups)
+        self.decisionThreads = try c.decodeDeltaNullable(DecisionThreads.self, forKey: .decisionThreads)
         self.security = try c.decodeDeltaNullable(SnapshotSecurityPolicy.self, forKey: .security)
     }
 
@@ -1923,6 +1936,9 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         try c.encodeDeltaValue(telemetry, forKey: .telemetry)
         try c.encodeDeltaNullable(reviewQueue, forKey: .reviewQueue)
         try c.encodeDeltaNullable(approvals, forKey: .approvals)
+        try c.encodeDeltaNullable(inbox, forKey: .inbox)
+        try c.encodeDeltaNullable(spaceGroups, forKey: .spaceGroups)
+        try c.encodeDeltaNullable(decisionThreads, forKey: .decisionThreads)
         try c.encodeDeltaNullable(security, forKey: .security)
     }
 }
@@ -2051,6 +2067,9 @@ public extension DeskSnapshot {
             telemetry: delta.telemetry.applied(to: telemetry),
             reviewQueue: delta.reviewQueue.applied(to: reviewQueue),
             approvals: delta.approvals.applied(to: approvals),
+            inbox: delta.inbox.applied(to: inbox),
+            spaceGroups: delta.spaceGroups.applied(to: spaceGroups),
+            decisionThreads: delta.decisionThreads.applied(to: decisionThreads),
             security: delta.security.applied(to: security)
         )
     }
@@ -2112,6 +2131,9 @@ public extension DeskSnapshot {
             telemetry: telemetry,
             reviewQueue: reviewQueue,
             approvals: approvals,
+            inbox: inbox,
+            spaceGroups: spaceGroups,
+            decisionThreads: decisionThreads,
             security: security
         )
     }

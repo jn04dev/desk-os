@@ -36,7 +36,8 @@ struct DeskChromeStateTests {
         local: Bool = false,
         updatedAt: Double = 1_000,
         feedTotalCount: Int? = nil,
-        feedTruncated: Bool? = nil
+        feedTruncated: Bool? = nil,
+        checklist: [ChecklistItem] = []
     ) -> Space {
         Space(
             spaceKey: key,
@@ -47,7 +48,7 @@ struct DeskChromeStateTests {
             focused: false,
             status: status,
             summary: "Summary \(key)",
-            checklist: [],
+            checklist: checklist,
             checklistSource: .live,
             ctxPct: 42,
             activeOffload: nil,
@@ -127,13 +128,13 @@ struct DeskChromeStateTests {
         )
     }
 
-    static func decision(_ id: String, spaceKey: String, status: DecisionStatus = .open) -> DecisionCard {
+    static func decision(_ id: String, spaceKey: String, paneId: String? = nil, status: DecisionStatus = .open) -> DecisionCard {
         DecisionCard(
             id: id,
             space: spaceKey.uppercased(),
             spaceKey: spaceKey,
             boundary: "deploy",
-            paneId: "w-\(spaceKey):p1",
+            paneId: paneId ?? "w-\(spaceKey):p1",
             question: "Ship?",
             text: "Ship?",
             ifYes: "Ships",

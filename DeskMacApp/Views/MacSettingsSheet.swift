@@ -198,6 +198,15 @@ struct MacSettingsSheet: View {
                 }
 
                 Section("Notifications") {
+                    Toggle(isOn: Binding(
+                        get: { store.showNeedsYouOverlay },
+                        set: { store.setShowNeedsYouOverlay($0) }
+                    )) {
+                        Text("Floating Needs You Panel")
+                        Text("Shows blocked Spaces and open decisions over other apps. It never takes the keyboard from the app you type in.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
                     if notificationManager.authorizationStatus == .authorized {
                         Label("Decision & Blocked Space alerts enabled", systemImage: "bell.badge.fill")
                             .foregroundStyle(palette.working)
@@ -213,6 +222,8 @@ struct MacSettingsSheet: View {
                         }
                     }
                 }
+
+                MacAgentMemorySection(store: store)
 
                 MacKrispGuardSection()
 

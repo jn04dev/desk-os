@@ -82,7 +82,7 @@ This uploads `Desk-<version>-macOS-universal.zip`, `.dmg`, and the signed `desk-
 
 ### Regenerating the Xcode Project
 
-After adding or removing Swift files under `DeskApp/` or `DeskMacApp/`:
+After adding or removing Swift files under `DeskApp/`, `DeskMacApp/` or `DeskShared/` (views that both apps compile):
 
 ```bash
 python3 scripts/generate_xcodeproj.py

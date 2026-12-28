@@ -32,6 +32,7 @@ struct DeskMacApp: App {
     /// JND-120: Low Power Mode stops repeating decorations.
     private let powerStateMonitor = DeskPowerStateMonitor()
     private let networkPathMonitor = DeskNetworkPathMonitor()
+    private let needsYouPanel = MacNeedsYouPanelController()
 
     init() {
         let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
@@ -46,7 +47,7 @@ struct DeskMacApp: App {
         let deskRouter = DeskMacRouter()
         deskStore.voice.remoteControlBridge = nowPlayingController
         deskStore.notifier = notificationManager
-        notificationManager.onOpenSpace = { [weak deskStore, weak deskRouter] spaceKey in
+        let openSpace: (String) -> Void = { [weak deskStore, weak deskRouter] spaceKey in
             guard let deskStore else { return }
             deskRouter?.selectSpace(byKey: spaceKey, store: deskStore, tab: .feed)
             NSApp.activate()
@@ -54,6 +55,8 @@ struct DeskMacApp: App {
                 window.makeKeyAndOrderFront(nil)
             }
         }
+        notificationManager.onOpenSpace = openSpace
+        needsYouPanel.onOpenSpace = openSpace
         _store = State(initialValue: deskStore)
         _router = State(initialValue: deskRouter)
         _updater = State(initialValue: MacUpdateManager(store: deskStore))
@@ -74,6 +77,7 @@ struct DeskMacApp: App {
                 presentationMonitor.start(store: store)
                 powerStateMonitor.start(store: store)
                 networkPathMonitor.start(store: store)
+                needsYouPanel.start(store: store)
             }
         }
         .windowStyle(.hiddenTitleBar)

@@ -1191,6 +1191,45 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: MasterFilePinResponse.self)
     }
 
+    // MARK: - Agent Memory (JND-149)
+
+    public func fetchAgentMemoryStats() async throws -> AgentMemoryFetch<AgentMemoryStats> {
+        try await fetchAgentMemory(path: "/api/memory/stats")
+    }
+
+    public func fetchAgentMemorySettings() async throws -> AgentMemoryFetch<AgentMemorySettingsResponse> {
+        try await fetchAgentMemory(path: "/api/memory/settings")
+    }
+
+    public func searchAgentMemory(query: String) async throws -> AgentMemoryFetch<AgentMemorySearchResponse> {
+        try await fetchAgentMemory(path: "/api/memory/search", queryItems: [URLQueryItem(name: "q", value: query)])
+    }
+
+    public func updateAgentMemorySettings(_ patch: AgentMemoryPatch) async throws -> AgentMemorySettingsResponse {
+        let built = try await buildRequest(method: "PATCH", path: "/api/memory/settings", body: try encoder.encode(patch))
+        return try await execute(built, decode: AgentMemorySettingsResponse.self)
+    }
+
+    /// As for the file index, an older Desk Server and a locked device are answers, not errors.
+    private func fetchAgentMemory<T: Decodable & Sendable>(
+        path: String,
+        queryItems: [URLQueryItem] = []
+    ) async throws -> AgentMemoryFetch<T> {
+        let built = try await buildRequest(method: "GET", path: path, queryItems: queryItems)
+        let (data, http) = try await executeRaw(built)
+        if http.statusCode == 404 || http.statusCode == 405 { return .unsupportedServer }
+        if http.statusCode == 403 || http.statusCode == 423, Self.isLockedPayload(data) { return .locked }
+        guard (200...299).contains(http.statusCode) else {
+            throw apiError(status: http.statusCode, data: data)
+        }
+        if Self.looksLikeHTMLPayload(data) { return .unsupportedServer }
+        do {
+            return .loaded(try decoder.decode(T.self, from: data))
+        } catch {
+            throw DeskAPIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
     private static func isLockedPayload(_ data: Data) -> Bool {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         return json?["locked"] as? Bool == true
@@ -1295,7 +1334,8 @@ public final class DeskAPIClient: Sendable {
         reviewedStaleAt: Double? = nil,
         expectedPairingGeneration: UInt64? = nil
     ) async throws -> ApprovalMutationResponse {
-        try await executeApprovalMutation(
+        try await executeAnswer(
+            method: "POST",
             path: "/api/approvals/\(encodePathSegment(id))/approve",
             body: try encoder.encode(ApproveDeferredRequest(allowStale: reviewedStaleAt != nil, reviewedAt: reviewedStaleAt)),
             expectedPairingGeneration: expectedPairingGeneration
@@ -1303,34 +1343,166 @@ public final class DeskAPIClient: Sendable {
     }
 
     public func dismissDeferred(id: String, expectedPairingGeneration: UInt64? = nil) async throws -> ApprovalMutationResponse {
-        try await executeApprovalMutation(
+        try await executeAnswer(
+            method: "POST",
             path: "/api/approvals/\(encodePathSegment(id))/dismiss",
             body: Data("{}".utf8),
             expectedPairingGeneration: expectedPairingGeneration
         )
     }
 
-    /// An id means something only on the server that gave it, so an approval never goes out under a
-    /// pairing other than the one it was tapped under.
-    private func executeApprovalMutation(
-        path: String,
-        body: Data,
-        expectedPairingGeneration: UInt64?
-    ) async throws -> ApprovalMutationResponse {
-        let built = try await buildRequest(
+    // MARK: - Space inbox, calendar and decision threads (JND-145)
+
+    func settleSpace(key: String, outcome: SpaceOutcome, expectedPairingGeneration: UInt64) async throws -> SpaceInboxResponse {
+        try await executeAnswer(
             method: "POST",
+            path: "/api/spaces/\(encodePathSegment(key))/settle",
+            body: try encoder.encode(SettleSpaceRequest(outcome: outcome)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func wakeSpace(key: String, expectedPairingGeneration: UInt64) async throws -> SpaceInboxResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/spaces/\(encodePathSegment(key))/wake",
+            body: Data("{}".utf8),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func pinSpace(key: String, pinned: Bool, expectedPairingGeneration: UInt64) async throws -> SpaceInboxResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/spaces/\(encodePathSegment(key))/pin",
+            body: try encoder.encode(PinSpaceRequest(pinned: pinned)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    // MARK: Space groups (JND-182)
+
+    func createSpaceGroup(name: String, spaceKey: String?, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/space-groups",
+            body: try encoder.encode(CreateSpaceGroupRequest(name: name, spaceKey: spaceKey)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func renameSpaceGroup(id: String, name: String, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            body: try encoder.encode(RenameSpaceGroupRequest(name: name)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func moveSpaceGroup(id: String, beforeId: String?, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            body: try encoder.encode(MoveSpaceGroupRequest(beforeId: beforeId)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func deleteSpaceGroup(id: String, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "DELETE",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func assignSpaceGroup(
+        spaceKey: String,
+        _ choice: AssignSpaceGroupRequest,
+        expectedPairingGeneration: UInt64
+    ) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/spaces/\(encodePathSegment(spaceKey))/group",
+            body: try encoder.encode(choice),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    // MARK: Calendar and decision threads (JND-145)
+
+    func fetchCalendar(_ range: DateInterval, expectedPairingGeneration: UInt64) async throws -> CalendarResponse {
+        try await executeAnswer(
+            method: "GET",
+            path: "/api/calendar",
+            queryItems: [
+                URLQueryItem(name: "from", value: range.start.formatted(.iso8601)),
+                URLQueryItem(name: "to", value: range.end.formatted(.iso8601)),
+            ],
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func setCalendarOutcome(id: String, outcome: SpaceOutcome, expectedPairingGeneration: UInt64) async throws -> SpaceInboxResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/calendar/\(encodePathSegment(id))",
+            body: try encoder.encode(SettleSpaceRequest(outcome: outcome)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func removeCalendarEntry(id: String, expectedPairingGeneration: UInt64) async throws -> SpaceInboxResponse {
+        try await executeAnswer(
+            method: "DELETE",
+            path: "/api/calendar/\(encodePathSegment(id))",
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func steerDecision(id: String, text: String, requestId: String, expectedPairingGeneration: UInt64) async throws -> DecisionThreadResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/decisions/\(encodePathSegment(id))/steer",
+            body: try encoder.encode(DecisionSteerRequest(text: text, requestId: requestId)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func saveDecisionDraft(id: String, text: String, clientId: String, expectedPairingGeneration: UInt64) async throws -> DecisionThreadResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/decisions/\(encodePathSegment(id))/draft",
+            body: try encoder.encode(DecisionDraftRequest(text: text, clientId: clientId)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    /// An id means something only on the server that gave it, so an action never goes out under a
+    /// pairing other than the one it was tapped under.
+    private func executeAnswer<Answer: ServerAnswer>(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        body: Data? = nil,
+        expectedPairingGeneration: UInt64?
+    ) async throws -> Answer {
+        let built = try await buildRequest(
+            method: method,
             path: path,
+            queryItems: queryItems,
             body: body,
             expectedPairingGeneration: expectedPairingGeneration
         )
         let (data, http) = try await executeRaw(built)
-        let decoded = try? decoder.decode(ApprovalMutationResponse.self, from: data)
+        let decoded = try? decoder.decode(Answer.self, from: data)
         if (200...299).contains(http.statusCode) {
             guard let decoded else { throw DeskAPIError.decodingFailed("Desk Server sent an unreadable answer.") }
             return decoded
         }
         // A refusal says why, and often carries the item as it is now.
-        if http.statusCode != 401, let decoded, !decoded.ok, decoded.error != nil || decoded.item != nil { return decoded }
+        if http.statusCode != 401, let decoded, !decoded.ok, decoded.explainsRefusal { return decoded }
         throw apiError(status: http.statusCode, data: data)
     }
 

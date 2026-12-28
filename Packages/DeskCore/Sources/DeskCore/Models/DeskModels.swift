@@ -1993,6 +1993,12 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
     public let reviewQueue: ReviewQueueSummary?
     /// Commands waiting for a later approval (JND-167). Nil from a server that has no such queue.
     public let approvals: ApprovalsSummary?
+    /// Pinned and settled Spaces (JND-145). Nil from a server that has no Space inbox.
+    public let inbox: SpaceInboxSummary?
+    /// Groups in the left rail (JND-182). Nil from a server that has none.
+    public let spaceGroups: SpaceGroupsSummary?
+    /// Facts, talk and draft of the open decisions (JND-145). Nil from a server that has none.
+    public let decisionThreads: DecisionThreads?
     public let security: SnapshotSecurityPolicy?
 
     public var resolvedSecurity: SnapshotSecurityPolicy {
@@ -2043,6 +2049,9 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         telemetry: FleetTelemetry,
         reviewQueue: ReviewQueueSummary? = nil,
         approvals: ApprovalsSummary? = nil,
+        inbox: SpaceInboxSummary? = nil,
+        spaceGroups: SpaceGroupsSummary? = nil,
+        decisionThreads: DecisionThreads? = nil,
         security: SnapshotSecurityPolicy? = nil
     ) {
         self.schemaVersion = schemaVersion
@@ -2059,12 +2068,16 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.telemetry = telemetry
         self.reviewQueue = reviewQueue
         self.approvals = approvals
+        self.inbox = inbox
+        self.spaceGroups = spaceGroups
+        self.decisionThreads = decisionThreads
         self.security = security
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, generatedAt, port, portKind, herdrOnline, herdrError
-        case spaces, decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals, security
+        case spaces, decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
+        case inbox, spaceGroups, decisionThreads, security
     }
 
     public init(from decoder: Decoder) throws {
@@ -2084,6 +2097,9 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         // Fault-tolerant decode so older servers or malformed reviewQueue payloads never abort snapshot sync.
         self.reviewQueue = (try? c.decodeIfPresent(ReviewQueueSummary.self, forKey: .reviewQueue)) ?? nil
         self.approvals = (try? c.decodeIfPresent(ApprovalsSummary.self, forKey: .approvals)) ?? nil
+        self.inbox = (try? c.decodeIfPresent(SpaceInboxSummary.self, forKey: .inbox)) ?? nil
+        self.spaceGroups = (try? c.decodeIfPresent(SpaceGroupsSummary.self, forKey: .spaceGroups)) ?? nil
+        self.decisionThreads = (try? c.decodeIfPresent(DecisionThreads.self, forKey: .decisionThreads)) ?? nil
         // Fault-tolerant decode: missing or malformed security policy defaults cleanly to `.off`.
         self.security = (try? c.decodeIfPresent(SnapshotSecurityPolicy.self, forKey: .security)) ?? nil
     }

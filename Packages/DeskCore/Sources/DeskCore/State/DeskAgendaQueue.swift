@@ -63,8 +63,7 @@ public struct DeskAgendaQueue: Equatable, Sendable {
             return !(isLocal && !canAccessLocalSpaces)
         }
         let decisions = snapshot.openDecisions.filter { card in
-            let isLocal = card.local || privateSpaceKeys.contains(card.spaceKey)
-            return !(isLocal && !canAccessLocalSpaces)
+            canAccessLocalSpaces || !snapshot.isPrivateCard(card, privateSpaceKeys: privateSpaceKeys)
         }
         var reviewItems: [ReviewQueueItem] = []
         if let reviewQueue = snapshot.reviewQueue {
