@@ -365,7 +365,7 @@ struct FeedSelectableTextSourceGuardTests {
 
     @Test("The native-view harnesses compile the real app views (symlinks, never stale copies)")
     func harnessesCompileTheRealViews() throws {
-        let links = [
+        var links = [
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSelectableRichTextView.swift": Self.macPath,
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacFeedWidthHold.swift": "DeskMacApp/Views/MacFeedWidthHold.swift",
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacEdgeSlide.swift": "DeskMacApp/Views/MacEdgeSlide.swift",
@@ -376,7 +376,18 @@ struct FeedSelectableTextSourceGuardTests {
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSFinishedMarkdownView.swift": "DeskApp/Views/IOSFinishedMarkdownView.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/IOSMarkdownTableView.swift": "DeskApp/Views/IOSMarkdownTableView.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/DeskTheme.swift": "DeskApp/Theme/DeskTheme.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacMasterFilesView.swift": "DeskMacApp/Views/MacMasterFilesView.swift",
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/MasterFilesView.swift": "DeskApp/Views/MasterFilesView.swift",
         ]
+        // The File Map is one set of files for both apps (JND-188).
+        let map = "DeskShared/FileMap/"
+        let mapFiles = try FileManager.default.contentsOfDirectory(atPath: MacSourceGuard.repoRoot.appendingPathComponent(map).path)
+            .filter { $0.hasSuffix(".swift") }
+        #expect(!mapFiles.isEmpty)
+        for file in mapFiles {
+            links["Packages/MacNativeViewHarness/Sources/MacNativeViews/\(file)"] = map + file
+            links["Packages/IOSNativeViewHarness/Sources/IOSNativeViews/\(file)"] = map + file
+        }
         for (link, target) in links {
             let destination = try FileManager.default.destinationOfSymbolicLink(
                 atPath: MacSourceGuard.repoRoot.appendingPathComponent(link).path
