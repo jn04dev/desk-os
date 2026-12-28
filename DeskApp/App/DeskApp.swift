@@ -13,6 +13,7 @@ struct DeskIOSApp: App {
     /// JND-120: Low Power Mode stops repeating decorations.
     private let powerStateMonitor = DeskPowerStateMonitor()
     private let networkPathMonitor = DeskNetworkPathMonitor()
+    private let glanceWriter = WidgetGlanceWriter()
 
     init() {
         let legacyServiceId = "dev.jn04.desk.ios"
@@ -72,6 +73,7 @@ struct DeskIOSApp: App {
     private func attach(_ store: DeskStore) {
         store.voice.remoteControlBridge = nowPlayingController
         store.notifier = notificationManager
+        store.onGlance = { [glanceWriter] in glanceWriter.show($0) }
         powerStateMonitor.start(store: store)
         networkPathMonitor.start(store: store)
     }

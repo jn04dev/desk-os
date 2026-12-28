@@ -72,7 +72,10 @@ struct MacMasterFilesView: View {
             togglePin: { item in report { await files.toggleFilePin(item) } },
             toggleProjectPin: { project in report { await files.toggleProjectPin(project) } },
             // A remote server lists files only after an unlock, so their paths count as private.
-            copyPath: { DeskMacClipboard.copy($0.path, isLocal: !isOnThisMac) },
+            copyPath: {
+                DeskMacClipboard.copy($0.path, isLocal: !isOnThisMac)
+                MacCopiedPill.shared.show()
+            },
             reveal: isOnThisMac ? { reveal($0) } : nil,
             // The file itself, for Safari, Finder or any other app.
             dragProvider: isOnThisMac ? { item in

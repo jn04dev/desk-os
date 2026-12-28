@@ -190,13 +190,7 @@ struct MacRoadmapInspectorSheet: View {
         ])
 
         if let desc = cleanedText(project.description) {
-            sectionBlock("DESCRIPTION") {
-                Text(desc)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.inkSecondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            descriptionBlock(desc)
         }
 
         if !project.milestones.isEmpty {
@@ -230,6 +224,18 @@ struct MacRoadmapInspectorSheet: View {
         }
     }
 
+    private func descriptionBlock(_ text: String) -> some View {
+        sectionBlock("DESCRIPTION") {
+            MacTableAwareText(text: text, isLocal: false) {
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.inkSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     // MARK: - Milestone Inspector
 
     @ViewBuilder
@@ -243,13 +249,7 @@ struct MacRoadmapInspectorSheet: View {
         ])
 
         if let desc = cleanedText(milestone.description) {
-            sectionBlock("DESCRIPTION") {
-                Text(desc)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.inkSecondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            descriptionBlock(desc)
         }
 
         if !issues.isEmpty {
@@ -314,7 +314,7 @@ struct MacRoadmapInspectorSheet: View {
                 .foregroundStyle(palette.inkPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let desc = cleanedText(issue.description) {
+            if let desc = cleanedText(issue.description).map(MarkdownFeedSegment.previewText) {
                 Text(desc.count > 360 ? "\(desc.prefix(357))..." : desc)
                     .font(.system(size: 12))
                     .foregroundStyle(palette.inkSecondary)

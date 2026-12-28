@@ -324,7 +324,8 @@ extension DeskSnapshot {
         approvals nextApprovals: ApprovalsSummary? = nil,
         inbox nextInbox: SpaceInboxSummary? = nil,
         spaceGroups nextGroups: SpaceGroupsSummary? = nil,
-        decisionThreads nextThreads: DecisionThreads? = nil
+        decisionThreads nextThreads: DecisionThreads? = nil,
+        attendance nextAttendance: AttendanceSummary? = nil
     ) -> DeskSnapshot {
         DeskSnapshot(
             schemaVersion: schemaVersion,
@@ -344,7 +345,8 @@ extension DeskSnapshot {
             inbox: nextInbox ?? inbox,
             spaceGroups: nextGroups ?? spaceGroups,
             decisionThreads: nextThreads ?? decisionThreads,
-            security: security
+            security: security,
+            attendance: nextAttendance ?? attendance
         )
     }
 }

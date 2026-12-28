@@ -2000,6 +2000,8 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
     /// Facts, talk and draft of the open decisions (JND-145). Nil from a server that has none.
     public let decisionThreads: DecisionThreads?
     public let security: SnapshotSecurityPolicy?
+    /// Nil from a server that does not know whether somebody is at the Mac (JND-146).
+    public let attendance: AttendanceSummary?
 
     public var resolvedSecurity: SnapshotSecurityPolicy {
         security ?? .defaultPolicy
@@ -2052,7 +2054,8 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         inbox: SpaceInboxSummary? = nil,
         spaceGroups: SpaceGroupsSummary? = nil,
         decisionThreads: DecisionThreads? = nil,
-        security: SnapshotSecurityPolicy? = nil
+        security: SnapshotSecurityPolicy? = nil,
+        attendance: AttendanceSummary? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.generatedAt = generatedAt
@@ -2072,12 +2075,13 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.spaceGroups = spaceGroups
         self.decisionThreads = decisionThreads
         self.security = security
+        self.attendance = attendance
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, generatedAt, port, portKind, herdrOnline, herdrError
         case spaces, decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
-        case inbox, spaceGroups, decisionThreads, security
+        case inbox, spaceGroups, decisionThreads, security, attendance
     }
 
     public init(from decoder: Decoder) throws {
@@ -2102,5 +2106,6 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.decisionThreads = (try? c.decodeIfPresent(DecisionThreads.self, forKey: .decisionThreads)) ?? nil
         // Fault-tolerant decode: missing or malformed security policy defaults cleanly to `.off`.
         self.security = (try? c.decodeIfPresent(SnapshotSecurityPolicy.self, forKey: .security)) ?? nil
+        self.attendance = (try? c.decodeIfPresent(AttendanceSummary.self, forKey: .attendance)) ?? nil
     }
 }

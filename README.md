@@ -8,6 +8,10 @@ Native SwiftUI iOS and Universal macOS client (`v1.4.3`) for [`desk-server`](htt
 - **Universal macOS App (`DeskMacApp`, `arm64` + `x86_64`, macOS 15+):** Top operations bar (`Spaces`, `Queue`, `Roadmap`, `Fleet`), pure Spaces sidebar, docked 50/50 resizable file and HTML preview pane, interactive `SwiftTerm` ANSI terminal, native local pairing QR generation, Owner-Only Speaker Gate enrollment, and Ed25519-verified in-app updates.
 - **Native iOS App (`DeskApp`, iOS 18+):** Navigation shelf (`Spaces`, `Queue`, `Roadmap`, `Fleet`), Studio Dark (default) and Warm Light themes, full-duplex `AVAudioEngine` Live Voice with hardware echo cancellation (`VoiceProcessingIO`) for AirPods and barge-in, Lock Screen `MPNowPlayingInfoCenter` Mute and Hang Up controls, interactive `SwiftTerm` terminal, sandboxed `WKWebView` file and artifact preview, QR pairing, and Space lifecycle management.
 - **Live Voice and Owner-Only Speaker Gate:** Full-duplex 16 kHz upload / 24 kHz playback voice bridge with `Off`, `Shadow`, `Fast`, and `Strict` speaker verification modes plus multi-condition voice enrollment (`iPhone`, `AirPods`, `Car`, `Mac Close`, `Mac Far`).
+- **Alerts that follow you:** While you use Desk on a Mac, the iPhone holds its alerts back. It rings when you leave the Mac, or by itself when it no longer hears from the server. An alert goes away when its question is answered, on every device where Desk runs.
+- **Glance widget (iOS):** How many items need you, and the first of them. The text of private Spaces never reaches the widget.
+- **Quiet Standby:** During a Live Voice call Desk sends no microphone sound until somebody speaks close by. Off by default, next to the Speaker Gate in Settings.
+- **Point At:** Draw a box on an image in the preview, and add the file, the place and a note to your message.
 
 ## Pairing with `desk-server`
 
@@ -71,10 +75,11 @@ This uploads `Desk-<version>-macOS-universal.zip`, `.dmg`, and the signed `desk-
 ### Build iOS Sideload IPA (SideStore / AltStore)
 
 1. For direct Xcode USB or Wi-Fi runs, create `Config/Local.xcconfig`, open `Desk.xcodeproj`, and press **Cmd + R**.
-2. For an unsigned Release IPA:
+2. For a Release IPA without a developer signature (SideStore or AltStore signs it on the phone):
    ```bash
    ./scripts/build-ipa.sh
    ```
+   The widget reads its data from the App Group `group.<BUNDLE_ID_PREFIX>` and takes one more App ID of your Apple account.
 3. To publish to an AltStore source repository:
    ```bash
    ./scripts/publish-altstore.sh --repo <owner/repo> --author "Full Name <you@example.com>"
@@ -82,7 +87,7 @@ This uploads `Desk-<version>-macOS-universal.zip`, `.dmg`, and the signed `desk-
 
 ### Regenerating the Xcode Project
 
-After adding or removing Swift files under `DeskApp/`, `DeskMacApp/` or `DeskShared/` (views that both apps compile):
+After adding or removing Swift files under `DeskApp/`, `DeskWidget/`, `DeskMacApp/` or `DeskShared/` (views that both apps compile):
 
 ```bash
 python3 scripts/generate_xcodeproj.py

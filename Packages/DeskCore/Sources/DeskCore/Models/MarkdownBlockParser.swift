@@ -34,8 +34,8 @@ public enum MarkdownBlock: Equatable, Sendable {
 ///
 /// Supports ATX headings (`#`..`######`), unordered lists (`-`, `*`, `+`, `•` with nested indentation),
 /// ordered lists (`1.`, `2.`), blockquotes (`>`), thematic breaks (`---`, `***`, `___`), fenced code
-/// blocks (```` ``` ```` and `~~~`), GFM pipe tables (`MarkdownTableParser`), and multi-line paragraphs
-/// while preserving inline Markdown spans.
+/// blocks (```` ``` ```` and `~~~`), GFM pipe tables (`MarkdownTableParser`), tables drawn with box
+/// characters (`MarkdownBoxTableParser`), and multi-line paragraphs while preserving inline Markdown spans.
 public enum MarkdownBlockParser {
     private static let maxBlockquoteDepth = 4
     private static let maxListIndentLevel = 4
@@ -138,6 +138,8 @@ public enum MarkdownBlockParser {
     /// closing, a blank line can gain text, a heading can grow. A blockquote or a table looks one line
     /// past its end (the line that ended it), so that line must be complete too. A fence that is not
     /// closed yet never yields a point.
+    /// A table looks past a blank line for one more row, so nothing after it is safe until the lines it
+    /// looked at are complete (`SafeResumeTracker.record`).
     ///
     /// A table's header also looks at the line below it, but until that line makes it a table it is
     /// open paragraph text, which never yields a point.
@@ -161,6 +163,9 @@ public enum MarkdownBlockParser {
 
         let completeLineCount: Int
         private(set) var latest: Point?
+        /// The furthest line any block looked at. No later point is safe before that line is complete,
+        /// because the block may still turn out to go on.
+        private var furthestExaminedLine = 0
 
         init(completeLineCount: Int) {
             self.completeLineCount = completeLineCount
@@ -169,7 +174,8 @@ public enum MarkdownBlockParser {
         /// Records that the top-level scanner is about to read `nextLine` with no open paragraph or
         /// list, having examined lines up to and including `lastExaminedLine`.
         mutating func record(nextLine: Int, lastExaminedLine: Int, blockCount: Int) {
-            guard lastExaminedLine < completeLineCount else { return }
+            furthestExaminedLine = max(furthestExaminedLine, lastExaminedLine)
+            guard furthestExaminedLine < completeLineCount else { return }
             latest = Point(nextLine: nextLine, blockCount: blockCount)
         }
     }
@@ -375,18 +381,17 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 7. GFM pipe table, at any indentation: agents indent a table to belong to the list item
-            // above it. It still becomes a block of its own.
-            if let match = MarkdownTableParser.match(in: lines, at: index, startsOtherBlock: startsOtherBlock) {
+            // 7. GFM pipe table or box-drawn table, at any indentation: agents indent a table to belong to
+            // the list item above it. It still becomes a block of its own.
+            if let match = MarkdownTableParser.match(in: lines, at: index, startsOtherBlock: startsOtherBlock)
+                ?? MarkdownBoxTableParser.match(in: lines, at: index) {
                 flushParagraph()
                 flushList()
                 blocks.append(.table(match.table))
                 tableSpans?.append(TableSpan(lines: index..<match.endLine, content: .table(match.table)))
                 index = match.endLine
-                // Line `index` ended the table, so it was examined too.
-                if index < lines.count {
-                    tracker?.record(nextLine: index, lastExaminedLine: index, blockCount: blocks.count)
-                }
+                // Line `index` ended the table, so it was examined too; a table may look further.
+                tracker?.record(nextLine: index, lastExaminedLine: max(index, match.lastExaminedLine), blockCount: blocks.count)
                 continue
             }
 
