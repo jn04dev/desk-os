@@ -777,6 +777,11 @@ public final class FeedScrollController {
     public private(set) var isFollowingBottom: Bool = true
     public private(set) var hasUnreadBelow: Bool = false
     public private(set) var shouldShowJumpToLatestPill: Bool = false
+    /// Whether the scroll view itself must keep the bottom in place when its content changes size, in the frame
+    /// that shows the change. The scrolls scheduled here run a turn later, and a frame in between shows whatever
+    /// is at the old offset: older messages, when rows above grew (JND-187). False for a reader, for a sent message
+    /// that is to glide in, and while the user scrolls or rests a finger on the Feed.
+    public private(set) var holdsBottomOnSizeChange: Bool = true
     /// The latest reader restore. Only the Feed's scroll-position modifier reads it, so a restore
     /// re-runs that modifier and never the Feed body.
     public private(set) var readingRestore: FeedReadingRestore?
@@ -1095,6 +1100,7 @@ public final class FeedScrollController {
         let shouldAnimate = animated && isExplicitUserAction && !reduceMotion
         let settleDuration = shouldAnimate ? animatedSettleDuration : nonAnimatedSettleDuration
         currentScrollIsAnimated = shouldAnimate
+        syncObservedUIState()
 
         // Assert guard synchronously BEFORE yielding so any intervening layout-shift ticks stay guarded.
         state.beginProgrammaticScroll()
@@ -1135,6 +1141,7 @@ public final class FeedScrollController {
                 self.programmaticGuardDeadline = ContinuousClock.now + self.nonAnimatedSettleDuration
                 // The glide is over; a follow scroll from here on may replace this catch-up.
                 self.currentScrollIsAnimated = false
+                self.syncObservedUIState()
                 performScroll(false)
                 self.currentScrollRanUnanimated = true
                 try? await Task.sleep(for: self.nonAnimatedSettleDuration)
@@ -1169,6 +1176,14 @@ public final class FeedScrollController {
         if hasUnreadBelow != nextUnread {
             hasUnreadBelow = nextUnread
             changed = true
+        }
+        let nextHoldsBottom = nextFollowing
+            && !state.pendingScrollToBottom
+            && !currentScrollIsAnimated
+            && !state.isUserScrollActive
+            && state.scrollPhase != .tracking
+        if holdsBottomOnSizeChange != nextHoldsBottom {
+            holdsBottomOnSizeChange = nextHoldsBottom
         }
         if changed {
             onUIStateChange?(isFollowingBottom, shouldShowJumpToLatestPill)

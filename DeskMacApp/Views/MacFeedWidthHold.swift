@@ -62,30 +62,15 @@ struct MacFeedSlideColumn: ViewModifier {
     }
 }
 
-/// Keeps a Feed that follows the latest message at its bottom in every frame of a slide.
+/// Keeps a Feed that follows the latest message at its bottom in every frame, whatever changes its height: a sidebar
+/// slide that wraps every message anew, or old messages added above (JND-187).
 ///
-/// Each frame wraps the messages anew and changes the height of everything above. The Feed's own re-pin
-/// (`FeedScrollController`) runs a turn later, so without this the bottom trails by a line or more per frame. A
-/// reader who has scrolled up needs nothing here: their place is restored within the frame.
-struct MacFeedSlideFollow: ViewModifier {
+/// The Feed's own re-pin (`FeedScrollController`) runs a turn later, so without this a frame can show the Feed far
+/// above its bottom. A reader who has scrolled up needs nothing here: their place is restored within the frame.
+struct MacFeedBottomHold: ViewModifier {
     let scrollController: FeedScrollController
-    @Environment(\.deskLaneIsSliding) private var isLaneSliding
-    /// The slide is over in the same frame that brings the last change of width, which must still be anchored.
-    @State private var isSettling = false
 
     func body(content: Content) -> some View {
-        content
-            .defaultScrollAnchor(
-                (isLaneSliding || isSettling) && scrollController.isFollowingBottom ? .bottom : nil,
-                for: .sizeChanges
-            )
-            .task(id: isLaneSliding) {
-                if isLaneSliding {
-                    isSettling = true
-                } else if isSettling {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    if !Task.isCancelled { isSettling = false }
-                }
-            }
+        content.defaultScrollAnchor(scrollController.holdsBottomOnSizeChange ? .bottom : nil, for: .sizeChanges)
     }
 }

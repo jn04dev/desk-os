@@ -471,7 +471,7 @@ private struct MacFeedReadingRestoreModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .modifier(MacFeedSlideFollow(scrollController: scrollController))
+            .modifier(MacFeedBottomHold(scrollController: scrollController))
             .scrollPosition($position)
             .onChange(of: scrollController.readingRestore) { _, restore in
                 guard let restore else { return }

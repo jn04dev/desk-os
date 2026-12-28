@@ -92,7 +92,7 @@ private struct SlidingFeedList: View {
                 .modifier(MacFeedSlideColumn(columnWidth: geo.size.width, sidePadding: 24))
                 .padding(.vertical, 18)
             }
-            .modifier(MacFeedSlideFollow(scrollController: scrollController))
+            .modifier(MacFeedBottomHold(scrollController: scrollController))
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
         }
