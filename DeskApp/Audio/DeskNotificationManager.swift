@@ -95,7 +95,7 @@ public final class DeskNotificationManager: NSObject, DeskAlertNotifier, UNUserN
 
     /// An alert takes the place of an earlier one with the same name, shown or waiting.
     private func add(_ content: UNNotificationContent, name: String, after delay: TimeInterval?) {
-        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0), repeats: false) }
         let request = UNNotificationRequest(identifier: Self.identifierPrefix + name, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
     }

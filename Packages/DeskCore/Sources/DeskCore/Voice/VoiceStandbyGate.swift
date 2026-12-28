@@ -86,7 +86,7 @@ public struct VoiceStandbyGate: Sendable, Equatable {
                 recent.append(Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: Int16.self))))
             }
         }
-        let limit = Int(Double(sampleRate) * Self.pitchWindow)
+        let limit = Int(Double(max(1, sampleRate)) * Self.pitchWindow)
         if recent.count > limit { recent.removeFirst(recent.count - limit) }
     }
 

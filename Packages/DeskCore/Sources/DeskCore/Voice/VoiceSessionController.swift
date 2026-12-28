@@ -961,6 +961,7 @@ public final class VoiceSessionController {
         dtx.silenceHangoverInterval = dtxSilenceHangoverInterval
         dtx.preRollFrameCount = dtxPreRollFrameCount
         dtx.standbyGate = quietStandbyEnabled ? VoiceStandbyGate() : nil
+        isStandbyPaused = false
         let link = VoiceAudioPump.Link(
             status: status,
             engineKind: engineStatus.engine,

@@ -21,15 +21,15 @@ final class DeskAlertWithdrawal {
         center.getDeliveredNotifications { @Sendable [weak self] shown in
             let ids = shown.map(\.request.identifier)
             Task { @MainActor in
-                guard let self else { return }
-                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: self.stale(ids))
+                guard let stale = self?.stale(ids), !stale.isEmpty else { return }
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: stale)
             }
         }
         center.getPendingNotificationRequests { @Sendable [weak self] waiting in
             let ids = waiting.map(\.identifier)
             Task { @MainActor in
-                guard let self else { return }
-                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: self.stale(ids))
+                guard let stale = self?.stale(ids), !stale.isEmpty else { return }
+                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: stale)
             }
         }
     }

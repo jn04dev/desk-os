@@ -27,36 +27,51 @@ struct VoiceStandbyTests {
     struct Mic {
         var dtx: VoiceUplinkDTX
         var uptime: TimeInterval = 100
-        var phase = 0
-        var random = Dice()
+        /// One loop of each sound at full scale, by pitch and frame size. To compute every frame anew would keep a
+        /// small machine busy for so long that timing tests elsewhere fail.
+        private var loops: [String: [[Float]]] = [:]
+        private var frameIndex = 0
 
         init(standby: Bool = true) {
             dtx = VoiceUplinkDTX()
             dtx.standbyGate = standby ? VoiceStandbyGate() : nil
         }
 
-        /// `level` is in the units of `AudioFrameCodec.normalizedRMS`.
-        mutating func pcm(_ level: Float, pitch: Float?, samples: Int = 320) -> Data {
-            var wave = (0..<samples).map { index -> Float in
+        /// Ten frames that follow each other without a jump, also from the last to the first: every pitch used
+        /// here is a multiple of 5 Hz. The loudness is 1.
+        private static func loop(pitch: Float?, samples: Int) -> [[Float]] {
+            var random = Dice()
+            let wave = (0..<(samples * 10)).map { index -> Float in
                 guard let pitch else { return Float.random(in: -1...1, using: &random) }
-                let t = Float(phase + index) / 16_000
+                let t = Float(index) / 16_000
                 return sin(2 * .pi * pitch * t) + 0.5 * sin(4 * .pi * pitch * t) + 0.3 * sin(6 * .pi * pitch * t)
             }
-            phase += samples
-            let rms = (wave.reduce(0) { $0 + $1 * $1 } / Float(samples)).squareRoot()
-            let gain = level / 3.2 * 32_767 / max(rms, 0.000_1)
-            wave = wave.map { max(-32_767, min(32_767, $0 * gain)) }
-            return wave.map { Int16($0).littleEndian }.withUnsafeBytes { Data($0) }
+            return stride(from: 0, to: wave.count, by: samples).map { start in
+                let frame = wave[start..<(start + samples)]
+                let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(samples)).squareRoot()
+                return frame.map { $0 / max(rms, 0.000_1) }
+            }
+        }
+
+        /// `level` is in the units of `AudioFrameCodec.normalizedRMS`.
+        mutating func pcm(_ level: Float, pitch: Float?, samples: Int = 320) -> Data {
+            let key = "\(pitch ?? 0) \(samples)"
+            let loop = loops[key] ?? Self.loop(pitch: pitch, samples: samples)
+            loops[key] = loop
+            frameIndex += 1
+            let gain = level / 3.2 * 32_767
+            return loop[frameIndex % loop.count].map { Int16(max(-32_767, min(32_767, $0 * gain))).littleEndian }
+                .withUnsafeBytes { Data($0) }
         }
 
         /// Runs `seconds` of a sound and returns how many frames went out, and the pauses that were announced.
         @discardableResult
-        mutating func play(_ level: Float, pitch: Float? = nil, seconds: TimeInterval, echoGuard: Bool = false) -> (sent: Int, pauses: [VoiceDTXReason]) {
+        mutating func play(_ level: Float, pitch: Float? = nil, seconds: TimeInterval, frame length: TimeInterval = 0.02, echoGuard: Bool = false) -> (sent: Int, pauses: [VoiceDTXReason]) {
             var sent = 0
             var pauses: [VoiceDTXReason] = []
-            for _ in 0..<Int((seconds / 0.02).rounded()) {
-                uptime += 0.02
-                let frame = pcm(level, pitch: pitch)
+            for _ in 0..<Int((seconds / length).rounded()) {
+                uptime += length
+                let frame = pcm(level, pitch: pitch, samples: Int((length * 16_000).rounded()))
                 let decision = dtx.processFrame(
                     pcm16: frame, rms: AudioFrameCodec.normalizedRMS(pcm16: frame), sampleRate: 16_000,
                     nowUptime: uptime, echoGuardActive: echoGuard
@@ -116,8 +131,8 @@ struct VoiceStandbyTests {
     func neverDeaf() {
         for (noise, voice) in [(0.04, 0.9), (0.3, 0.9), (0.0, 1.0)] as [(Float, Float)] {
             var mic = Mic()
-            mic.play(voice, pitch: 140, seconds: 3)
-            mic.play(noise, seconds: 30)
+            mic.play(voice, pitch: 140, seconds: 3, frame: 0.1)
+            mic.play(noise, seconds: 30, frame: 0.1)
             #expect(mic.dtx.standbyGate!.threshold <= VoiceStandbyGate.surelySpeech)
             #expect(mic.play(0.06, pitch: 120, seconds: 0.2).sent > 0)
         }
