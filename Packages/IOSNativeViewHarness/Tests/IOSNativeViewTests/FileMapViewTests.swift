@@ -120,10 +120,10 @@ final class FileMapViewTests: XCTestCase {
         XCTAssertEqual(desk.store.activeFilePreviewRequest?.path, path)
     }
 
-    /// The card itself, activated the way VoiceOver does it. Skipped where the simulator gives a test no
-    /// accessibility elements at all; a page that has them but not this card fails.
+    /// The card itself, activated the way VoiceOver does it.
     func testATapOnAFileOpensDesksPreview() throws {
-        Accessibility.turnOn()
+        // Before the page is built: SwiftUI need not add its elements to a page that is already there.
+        XCTAssertTrue(Accessibility.turnOn(), "the simulator's accessibility switch is missing")
         let desk = try Desk(Self.sizes[1]), map = desk.map
         defer { desk.close() }
         let path = FileMapFixture.path(FileMapFixture.reports[0])
@@ -139,10 +139,9 @@ final class FileMapViewTests: XCTestCase {
             card = elements.first { Accessibility.identifier(of: $0) == name }
             return card != nil
         }
-        // Views are there in any case; SwiftUI's own elements are not views.
-        let offered = elements.filter { !($0 is UIView) }
-        if card == nil, offered.isEmpty { throw XCTSkip("the simulator offers no SwiftUI accessibility elements to this test") }
-        let found = try XCTUnwrap(card, "no \(name) among \(offered.map { Accessibility.identifier(of: $0) ?? $0.accessibilityLabel ?? "?" })")
+        // Views are there in any case; SwiftUI's own elements are not views. None at all means accessibility is off.
+        let offered = elements.filter { !($0 is UIView) }.map { Accessibility.identifier(of: $0) ?? $0.accessibilityLabel ?? "?" }
+        let found = try XCTUnwrap(card, "no \(name) among \(offered.count) elements in \(elements.count) objects: \(offered)")
         XCTAssertTrue(found.accessibilityActivate())
         desk.rest()
         XCTAssertEqual(desk.store.activeFilePreviewRequest?.path, path)
@@ -168,11 +167,13 @@ final class FileMapViewTests: XCTestCase {
 /// What VoiceOver would use. SwiftUI only builds its elements while something asks for them.
 @MainActor
 private enum Accessibility {
-    static func turnOn() {
+    /// False when the simulator has no such switch.
+    static func turnOn() -> Bool {
         let root = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? ""
         guard let library = dlopen(root + "/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else { return }
+              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else { return false }
         unsafeBitCast(symbol, to: (@convention(c) (UInt8) -> Void).self)(1)
+        return true
     }
 
     /// Asked by selector: SwiftUI's elements need not declare the protocol.
