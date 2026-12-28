@@ -16,7 +16,7 @@ enum FileMapLayoutChecks {
         XCTAssertEqual(frames["index"] != nil, isIndexOpen, "\(place): Index", file: file, line: line)
         for (name, frame) in frames {
             XCTAssertTrue(window.contains(frame), "\(place): \(name) leaves the window: \(frame)", file: file, line: line)
-            XCTAssertGreaterThan(frame.width, 30, "\(place): \(name) has no room", file: file, line: line)
+            XCTAssertTrue(frame.width > 30 && frame.height > 14, "\(place): \(name) has no room", file: file, line: line)
         }
         // Without room beside it the Index lies over all of the map and the bars at the bottom, not over a part.
         // A message lies over the map only.

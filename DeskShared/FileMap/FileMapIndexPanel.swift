@@ -262,7 +262,9 @@ private struct FileMapIndexRow: View {
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction(.default, open)
             .accessibilityIdentifier("filemap.row.\(file.item.name)")
-            FileMapPinButton(file: file, ink: ink, isFaint: !isHovered && !isSelected, isSaving: isSavingPin) {
+            FileMapPinButton(
+                file: file, ink: ink, isFaint: !isHovered && !isSelected, isSaving: isSavingPin, name: file.name(auto: map.usesAutoNames)
+            ) {
                 actions.togglePin(file.item)
             }
         }

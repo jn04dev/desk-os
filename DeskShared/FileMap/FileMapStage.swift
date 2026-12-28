@@ -201,7 +201,7 @@ private struct FileMapScrollCatcher: NSViewRepresentable {
 
         /// False leaves the event to what is under the pointer: the Index, or anything lying over the map.
         private func take(_ event: NSEvent) -> Bool {
-            guard let map, let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
+            guard let map, map.dialog == nil, let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
             let point = convert(event.locationInWindow, from: nil)
             guard bounds.contains(point) else { return false }
             if map.isIndexOpen, !map.optics.isWide || point.x < 12 + FileMapOptics.indexWidth { return false }

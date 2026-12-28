@@ -2,7 +2,7 @@ import DeskCore
 import SwiftUI
 
 /// The windows for editing and moving. One window whose content follows `map.dialog`, so going from Edit
-/// project to Delete project does not close and open it.
+/// project to Delete project does not close and open it. The store closes it when its file or project is gone.
 struct FileMapDialogWindow: View {
     let map: FileMapStore
     let ink: FileMapInk

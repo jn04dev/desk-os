@@ -12,6 +12,7 @@ struct FileMapView: View {
 
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var panel: FileMapPanel?
     @FocusState private var focus: FileMapFocus?
 
@@ -42,6 +43,15 @@ struct FileMapView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { map.setViewport($0) }
         .onChange(of: reduceMotion, initial: true) { map.reducesMotion = reduceMotion }
         .onDisappear { map.cancelDrag() }
+        // The iPhone's shelf keeps its page when it closes; the keyboard and a drag must not stay with it.
+        .onChange(of: surfaceVisibility.isOnScreen) { _, isOnScreen in
+            if !isOnScreen { map.cancelDrag() }
+            #if os(macOS)
+            if isOnScreen, focus == nil { focus = .map }
+            #else
+            if !isOnScreen { focus = nil }
+            #endif
+        }
         .sheet(isPresented: Binding(get: { map.dialog != nil }, set: { if !$0 { map.dialog = nil } })) {
             FileMapDialogWindow(map: map, ink: ink)
         }
@@ -60,17 +70,17 @@ struct FileMapView: View {
         ZStack {
             Button("") { map.undo() }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled(focus != .map || !map.canUndo)
+                .disabled(!surfaceVisibility.isOnScreen || focus != .map || !map.canUndo)
             Button("") { map.redo() }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(focus != .map || !map.canRedo)
+                .disabled(!surfaceVisibility.isOnScreen || focus != .map || !map.canRedo)
         }
         .opacity(0)
         .accessibilityHidden(true)
     }
 
     private func press(_ key: KeyPress) -> KeyPress.Result {
-        guard key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        guard surfaceVisibility.isOnScreen, key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         if map.drag != nil {
             if key.key == .escape { map.cancelDrag() }
             return .handled

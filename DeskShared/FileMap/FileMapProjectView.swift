@@ -87,10 +87,8 @@ struct FileMapProjectView: View {
         }
         .opacity(isDimmed ? 0.45 : 1)
         .overlay(alignment: .leading) { if detail != .counts { grip } }
-        .overlay(alignment: .topTrailing) { if map.isEditing, !metrics.isTiny { editButton } }
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
-        .offset(x: rect.minX, y: rect.minY)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenTitle)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -104,6 +102,9 @@ struct FileMapProjectView: View {
         .contextMenu { menu }
         #endif
         .accessibilityIdentifier("filemap.hub.\(project.name)")
+        // Its own button for VoiceOver, beside the title.
+        .overlay(alignment: .topTrailing) { if map.isEditing, !metrics.isTiny { editButton } }
+        .offset(x: rect.minX, y: rect.minY)
     }
 
     @ViewBuilder private var menu: some View {
@@ -613,7 +614,10 @@ struct FileMapCard: View {
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .modifier(FileMapFileBehavior(map: map, actions: actions, file: file, onOpen: onOpen))
-            FileMapPinButton(file: file, ink: ink, isFaint: !isHovered && !isSelected, isSaving: actions.isSavingPin(file.id)) { actions.togglePin(file.item) }
+            FileMapPinButton(
+                file: file, ink: ink, isFaint: !isHovered && !isSelected, isSaving: actions.isSavingPin(file.id),
+                name: file.name(auto: map.usesAutoNames)
+            ) { actions.togglePin(file.item) }
         }
         .background(ink.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
@@ -632,6 +636,8 @@ struct FileMapPinButton: View {
     let ink: FileMapInk
     let isFaint: Bool
     let isSaving: Bool
+    /// The name shown beside it.
+    let name: String
     let action: () -> Void
 
     var body: some View {
@@ -647,7 +653,7 @@ struct FileMapPinButton: View {
         .opacity(isPinned || !isFaint ? 1 : Self.faintOpacity)
         .disabled(isSaving)
         .padding(.trailing, 4)
-        .accessibilityLabel("\(isPinned ? "Unpin" : "Pin") \(file.autoName)")
+        .accessibilityLabel("\(isPinned ? "Unpin" : "Pin") \(name)")
     }
 
     #if os(macOS)

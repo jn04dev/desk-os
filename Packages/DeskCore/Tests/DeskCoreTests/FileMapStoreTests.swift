@@ -352,6 +352,12 @@ struct FileMapStoreTests {
         map.restoreOrder()
         #expect(map.isInOriginalOrder)
         let arranged = map.edits
+        map.nudge(map.board.nodes[0].id, .down)
+        #expect(map.edits.placement.format == .own)
+        let own = map.edits
+        map.restoreOrder()
+        #expect(map.edits == own)
+        map.undo()
         map.reset()
         #expect(map.edits == blank)
         map.undo()
@@ -624,6 +630,7 @@ struct FileMapIndexTests {
         store.searchText = "secret plans"
         #expect(store.map.scene == .empty && store.map.hits == nil)
         await store.waitForFetch()
+        if byServer { #expect(store.map.scene == .empty && store.map.hits == nil) }
     }
 
     @Test("Locking private Spaces empties the map; unpairing also deletes the saved arrangement")

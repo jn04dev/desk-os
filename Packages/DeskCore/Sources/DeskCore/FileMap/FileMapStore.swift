@@ -515,7 +515,9 @@ public final class FileMapStore {
         return FileMapScene(catalog: catalog, edits: original, known: saved.known).projects.map(\.id) == scene.projects.map(\.id)
     }
 
+    /// Not for an Own layout: there the places count, not the order.
     public func restoreOrder() {
+        guard edits.placement.format != .own else { return }
         change(FileMapCopy.orderToast.text, move: .still) { $0.placement.order = [] }
     }
 
