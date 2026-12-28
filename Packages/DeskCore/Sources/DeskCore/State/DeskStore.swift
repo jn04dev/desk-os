@@ -69,6 +69,8 @@ public final class DeskStore {
     public let voice: VoiceSessionController
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
+    /// Past agent sessions and their storage limits (JND-149).
+    public let agentMemory: AgentMemoryStore
     public weak var notifier: DeskAlertNotifier?
     /// Gets what the widget of the iPhone should show, and nil once this device is unpaired. When nothing needs
     /// the person, that is a glance with a count of 0.
@@ -271,7 +273,7 @@ public final class DeskStore {
     public var reviewQueueNeedsUnlock: Bool = false
     /// Deferred approvals with a request on its way. Their buttons are off until it is answered.
     public internal(set) var approvalsInFlight: Set<String> = []
-    /// Spaces whose settle, wake or pin is on its way, by `spaceKey`.
+    /// Spaces whose settle, wake, pin or move to a group is on its way, by `spaceKey`, and changes of a group.
     public internal(set) var inboxInFlight: Set<String> = []
     /// What this device saw last on each decision card.
     @ObservationIgnored private var decisionLooks: DecisionLookStore
@@ -399,6 +401,7 @@ public final class DeskStore {
         self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
         self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
         self.masterFiles = MasterFileIndexStore(api: self.api)
+        self.agentMemory = AgentMemoryStore(api: self.api)
         self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
         self.defaults = defaults
         self.nowProvider = nowProvider
@@ -861,6 +864,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -911,6 +915,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -994,6 +999,7 @@ public final class DeskStore {
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         isLoadingRoadmap = false
@@ -1233,6 +1239,7 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
             masterFiles.reset()
+            agentMemory.reset()
         }
         dropPrivateContentCopies()
         DeskArtifactExporter.cleanupAll()
@@ -1509,6 +1516,7 @@ public final class DeskStore {
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
             approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             inbox: snap.inbox?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
+            spaceGroups: snap.spaceGroups?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             decisionThreads: snap.decisionThreads?.redacted(publicDecisionIds: snap.publicDecisionIds),
             security: snap.security,
             attendance: snap.attendance
@@ -2441,6 +2449,7 @@ public final class DeskStore {
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security,
             attendance: snapshot.attendance
@@ -2486,6 +2495,7 @@ public final class DeskStore {
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security,
             attendance: snapshot.attendance
@@ -2842,6 +2852,7 @@ public final class DeskStore {
                 reviewQueue: wireSnap.reviewQueue,
                 approvals: wireSnap.approvals,
                 inbox: wireSnap.inbox,
+                spaceGroups: wireSnap.spaceGroups,
                 decisionThreads: wireSnap.decisionThreads,
                 security: wireSnap.security,
                 attendance: wireSnap.attendance
@@ -3737,6 +3748,7 @@ public final class DeskStore {
             reviewQueue: nextQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security,
             attendance: snapshot.attendance

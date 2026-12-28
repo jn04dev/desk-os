@@ -59,6 +59,7 @@ public struct ShelfFleetContent: Sendable {
             reviewQueue: base.reviewQueue,
             approvals: base.approvals,
             inbox: base.inbox,
+            spaceGroups: base.spaceGroups,
             decisionThreads: base.decisionThreads,
             security: base.security,
             attendance: base.attendance

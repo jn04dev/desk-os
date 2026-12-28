@@ -214,6 +214,12 @@ struct SettingsSheet: View {
                     CompanionHostSettingsSection(failover: failover)
                 }
 
+                Section("Agent Memory") {
+                    NavigationLink("Search History & Storage") {
+                        AgentMemoryView(store: store)
+                    }
+                }
+
                 Section("Sideloading & Build") {
                     LabeledContent("App Version", value: appVersionLabel)
                     Text("Use Xcode Run (USB/Wi-Fi) or scripts/build-ipa.sh with SideStore/AltStore for automatic 7-day refresh.")

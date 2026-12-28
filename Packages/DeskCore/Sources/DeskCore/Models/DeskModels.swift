@@ -1995,6 +1995,8 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
     public let approvals: ApprovalsSummary?
     /// Pinned and settled Spaces (JND-145). Nil from a server that has no Space inbox.
     public let inbox: SpaceInboxSummary?
+    /// Groups in the left rail (JND-182). Nil from a server that has none.
+    public let spaceGroups: SpaceGroupsSummary?
     /// Facts, talk and draft of the open decisions (JND-145). Nil from a server that has none.
     public let decisionThreads: DecisionThreads?
     public let security: SnapshotSecurityPolicy?
@@ -2050,6 +2052,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         reviewQueue: ReviewQueueSummary? = nil,
         approvals: ApprovalsSummary? = nil,
         inbox: SpaceInboxSummary? = nil,
+        spaceGroups: SpaceGroupsSummary? = nil,
         decisionThreads: DecisionThreads? = nil,
         security: SnapshotSecurityPolicy? = nil,
         attendance: AttendanceSummary? = nil
@@ -2069,6 +2072,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.reviewQueue = reviewQueue
         self.approvals = approvals
         self.inbox = inbox
+        self.spaceGroups = spaceGroups
         self.decisionThreads = decisionThreads
         self.security = security
         self.attendance = attendance
@@ -2077,7 +2081,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, generatedAt, port, portKind, herdrOnline, herdrError
         case spaces, decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
-        case inbox, decisionThreads, security, attendance
+        case inbox, spaceGroups, decisionThreads, security, attendance
     }
 
     public init(from decoder: Decoder) throws {
@@ -2098,6 +2102,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.reviewQueue = (try? c.decodeIfPresent(ReviewQueueSummary.self, forKey: .reviewQueue)) ?? nil
         self.approvals = (try? c.decodeIfPresent(ApprovalsSummary.self, forKey: .approvals)) ?? nil
         self.inbox = (try? c.decodeIfPresent(SpaceInboxSummary.self, forKey: .inbox)) ?? nil
+        self.spaceGroups = (try? c.decodeIfPresent(SpaceGroupsSummary.self, forKey: .spaceGroups)) ?? nil
         self.decisionThreads = (try? c.decodeIfPresent(DecisionThreads.self, forKey: .decisionThreads)) ?? nil
         // Fault-tolerant decode: missing or malformed security policy defaults cleanly to `.off`.
         self.security = (try? c.decodeIfPresent(SnapshotSecurityPolicy.self, forKey: .security)) ?? nil

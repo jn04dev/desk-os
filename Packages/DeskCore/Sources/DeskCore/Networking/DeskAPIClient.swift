@@ -1191,6 +1191,45 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: MasterFilePinResponse.self)
     }
 
+    // MARK: - Agent Memory (JND-149)
+
+    public func fetchAgentMemoryStats() async throws -> AgentMemoryFetch<AgentMemoryStats> {
+        try await fetchAgentMemory(path: "/api/memory/stats")
+    }
+
+    public func fetchAgentMemorySettings() async throws -> AgentMemoryFetch<AgentMemorySettingsResponse> {
+        try await fetchAgentMemory(path: "/api/memory/settings")
+    }
+
+    public func searchAgentMemory(query: String) async throws -> AgentMemoryFetch<AgentMemorySearchResponse> {
+        try await fetchAgentMemory(path: "/api/memory/search", queryItems: [URLQueryItem(name: "q", value: query)])
+    }
+
+    public func updateAgentMemorySettings(_ patch: AgentMemoryPatch) async throws -> AgentMemorySettingsResponse {
+        let built = try await buildRequest(method: "PATCH", path: "/api/memory/settings", body: try encoder.encode(patch))
+        return try await execute(built, decode: AgentMemorySettingsResponse.self)
+    }
+
+    /// As for the file index, an older Desk Server and a locked device are answers, not errors.
+    private func fetchAgentMemory<T: Decodable & Sendable>(
+        path: String,
+        queryItems: [URLQueryItem] = []
+    ) async throws -> AgentMemoryFetch<T> {
+        let built = try await buildRequest(method: "GET", path: path, queryItems: queryItems)
+        let (data, http) = try await executeRaw(built)
+        if http.statusCode == 404 || http.statusCode == 405 { return .unsupportedServer }
+        if http.statusCode == 403 || http.statusCode == 423, Self.isLockedPayload(data) { return .locked }
+        guard (200...299).contains(http.statusCode) else {
+            throw apiError(status: http.statusCode, data: data)
+        }
+        if Self.looksLikeHTMLPayload(data) { return .unsupportedServer }
+        do {
+            return .loaded(try decoder.decode(T.self, from: data))
+        } catch {
+            throw DeskAPIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
     private static func isLockedPayload(_ data: Data) -> Bool {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         return json?["locked"] as? Bool == true
@@ -1340,6 +1379,58 @@ public final class DeskAPIClient: Sendable {
             expectedPairingGeneration: expectedPairingGeneration
         )
     }
+
+    // MARK: Space groups (JND-182)
+
+    func createSpaceGroup(name: String, spaceKey: String?, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/space-groups",
+            body: try encoder.encode(CreateSpaceGroupRequest(name: name, spaceKey: spaceKey)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func renameSpaceGroup(id: String, name: String, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            body: try encoder.encode(RenameSpaceGroupRequest(name: name)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func moveSpaceGroup(id: String, beforeId: String?, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            body: try encoder.encode(MoveSpaceGroupRequest(beforeId: beforeId)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func deleteSpaceGroup(id: String, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "DELETE",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func assignSpaceGroup(
+        spaceKey: String,
+        _ choice: AssignSpaceGroupRequest,
+        expectedPairingGeneration: UInt64
+    ) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/spaces/\(encodePathSegment(spaceKey))/group",
+            body: try encoder.encode(choice),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    // MARK: Calendar and decision threads (JND-145)
 
     func fetchCalendar(_ range: DateInterval, expectedPairingGeneration: UInt64) async throws -> CalendarResponse {
         try await executeAnswer(

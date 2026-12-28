@@ -323,6 +323,7 @@ extension DeskSnapshot {
     func replacing(
         approvals nextApprovals: ApprovalsSummary? = nil,
         inbox nextInbox: SpaceInboxSummary? = nil,
+        spaceGroups nextGroups: SpaceGroupsSummary? = nil,
         decisionThreads nextThreads: DecisionThreads? = nil,
         attendance nextAttendance: AttendanceSummary? = nil
     ) -> DeskSnapshot {
@@ -342,6 +343,7 @@ extension DeskSnapshot {
             reviewQueue: reviewQueue,
             approvals: nextApprovals ?? approvals,
             inbox: nextInbox ?? inbox,
+            spaceGroups: nextGroups ?? spaceGroups,
             decisionThreads: nextThreads ?? decisionThreads,
             security: security,
             attendance: nextAttendance ?? attendance
