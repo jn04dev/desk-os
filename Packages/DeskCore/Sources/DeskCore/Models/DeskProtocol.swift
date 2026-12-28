@@ -1832,6 +1832,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
     public let inbox: DeltaField<SpaceInboxSummary?>
     public let decisionThreads: DeltaField<DecisionThreads?>
     public let security: DeltaField<SnapshotSecurityPolicy?>
+    public let attendance: DeltaField<AttendanceSummary?>
 
     public init(
         baseSeq: Int,
@@ -1854,7 +1855,8 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         approvals: DeltaField<ApprovalsSummary?> = .unchanged,
         inbox: DeltaField<SpaceInboxSummary?> = .unchanged,
         decisionThreads: DeltaField<DecisionThreads?> = .unchanged,
-        security: DeltaField<SnapshotSecurityPolicy?> = .unchanged
+        security: DeltaField<SnapshotSecurityPolicy?> = .unchanged,
+        attendance: DeltaField<AttendanceSummary?> = .unchanged
     ) {
         self.baseSeq = baseSeq
         self.seq = seq
@@ -1877,13 +1879,14 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.inbox = inbox
         self.decisionThreads = decisionThreads
         self.security = security
+        self.attendance = attendance
     }
 
     private enum CodingKeys: String, CodingKey {
         case type, baseSeq, seq, generatedAt, schemaVersion, port, portKind
         case herdrOnline, herdrError, spaceOrder, removedSpaceKeys, updatedSpaces
         case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
-        case inbox, decisionThreads, security
+        case inbox, decisionThreads, security, attendance
     }
 
     public init(from decoder: Decoder) throws {
@@ -1909,6 +1912,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.inbox = try c.decodeDeltaNullable(SpaceInboxSummary.self, forKey: .inbox)
         self.decisionThreads = try c.decodeDeltaNullable(DecisionThreads.self, forKey: .decisionThreads)
         self.security = try c.decodeDeltaNullable(SnapshotSecurityPolicy.self, forKey: .security)
+        self.attendance = try c.decodeDeltaNullable(AttendanceSummary.self, forKey: .attendance)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1935,6 +1939,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         try c.encodeDeltaNullable(inbox, forKey: .inbox)
         try c.encodeDeltaNullable(decisionThreads, forKey: .decisionThreads)
         try c.encodeDeltaNullable(security, forKey: .security)
+        try c.encodeDeltaNullable(attendance, forKey: .attendance)
     }
 }
 
@@ -2064,7 +2069,8 @@ public extension DeskSnapshot {
             approvals: delta.approvals.applied(to: approvals),
             inbox: delta.inbox.applied(to: inbox),
             decisionThreads: delta.decisionThreads.applied(to: decisionThreads),
-            security: delta.security.applied(to: security)
+            security: delta.security.applied(to: security),
+            attendance: delta.attendance.applied(to: attendance)
         )
     }
 
@@ -2127,7 +2133,8 @@ public extension DeskSnapshot {
             approvals: approvals,
             inbox: inbox,
             decisionThreads: decisionThreads,
-            security: security
+            security: security,
+            attendance: attendance
         )
     }
 }

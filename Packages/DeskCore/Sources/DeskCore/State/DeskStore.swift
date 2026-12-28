@@ -41,9 +41,19 @@ public struct DeskToast: Identifiable, Equatable, Sendable {
 public protocol DeskAlertNotifier: AnyObject {
     func notifyNewDecision(_ card: DecisionCard)
     func notifySpaceBlocked(_ space: Space, prompt: PermissionPrompt?)
+    /// The phone lets the Mac alert alone while somebody is there (JND-146).
+    var holdsAlertsWhileMacActive: Bool { get }
+    /// Exactly these alerts wait from now on, and the system shows them after `delay`.
+    func scheduleAlerts(_ alerts: DeskAlertBatch, after delay: TimeInterval)
+    /// Takes back every shown or waiting alert that has none of these names (`DeskAlertName`).
+    func withdrawAlerts(exceptOpen names: Set<String>)
 }
 
 public extension DeskAlertNotifier {
+    var holdsAlertsWhileMacActive: Bool { false }
+    func scheduleAlerts(_ alerts: DeskAlertBatch, after delay: TimeInterval) {}
+    func withdrawAlerts(exceptOpen names: Set<String>) {}
+
     func notifySpaceBlocked(_ space: Space) {
         notifySpaceBlocked(space, prompt: nil)
     }
@@ -60,6 +70,9 @@ public final class DeskStore {
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
     public weak var notifier: DeskAlertNotifier?
+    /// Gets what the widget of the iPhone should show, or nil once there is nothing to show any more.
+    @ObservationIgnored public var onGlance: ((DeskGlance?) -> Void)?
+    @ObservationIgnored private var lastGlance: DeskGlance?
     /// Set on a companion host's store (`CompanionFailover`): being forgotten there drops only that pairing,
     /// not the app's local data.
     @ObservationIgnored var deviceRevocationHandler: (@MainActor () async -> Void)?
@@ -337,6 +350,10 @@ public final class DeskStore {
     /// When the scheduled hidden-mode flush fires (nil when none is scheduled). Read by tests.
     @ObservationIgnored private(set) var hiddenFlushDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
+    @ObservationIgnored private var alertDelivery = DeskAlertDelivery()
+    @ObservationIgnored private var heldAlertTask: Task<Void, Never>?
+    var isRecheckingHeldAlerts: Bool { heldAlertTask != nil }
+    var serverKnowsAttendance: Bool { protocolSnapshot.attendance != nil }
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var answeredPromptExpiryTasks: [PromptKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastAnswerTap: (key: PromptKey, at: ContinuousClock.Instant)?
@@ -352,6 +369,7 @@ public final class DeskStore {
         static let autoFollowVoice = "desk.ios.autoFollowVoice"
         static let speakReplies = "desk.ios.speakReplies"
         static let echoGuardEnabled = "desk.ios.echoGuardEnabled"
+        static let quietStandby = "desk.ios.quietStandby"
         static let geminiVoiceName = "desk.ios.geminiVoiceName"
         static let geminiSpeakingRate = "desk.ios.geminiSpeakingRate"
     }
@@ -421,6 +439,7 @@ public final class DeskStore {
         if defaults.object(forKey: DefaultsKeys.echoGuardEnabled) != nil {
             self.voice.setEchoGuardEnabled(defaults.bool(forKey: DefaultsKeys.echoGuardEnabled))
         }
+        self.voice.setQuietStandby(defaults.bool(forKey: DefaultsKeys.quietStandby))
         self.voice.preferredVoiceName = defaults.string(forKey: DefaultsKeys.geminiVoiceName)
         self.voice.preferredSpeakingRate = defaults.string(forKey: DefaultsKeys.geminiSpeakingRate)
         self.voice.workHandler = { [weak self] event in
@@ -1000,6 +1019,11 @@ public final class DeskStore {
         pairedDevicesGeneration &+= 1
         alertTracker.reset()
         needsYouOverlay.dismissAll()
+        alertDelivery = DeskAlertDelivery()
+        recheckHeldAlerts()
+        notifier?.withdrawAlerts(exceptOpen: [])
+        lastGlance = nil
+        onGlance?(nil)
     }
 
     private func startSnapshotStream() async {
@@ -1485,7 +1509,8 @@ public final class DeskStore {
             approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             inbox: snap.inbox?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             decisionThreads: snap.decisionThreads?.redacted(publicDecisionIds: snap.publicDecisionIds),
-            security: snap.security
+            security: snap.security,
+            attendance: snap.attendance
         )
     }
 
@@ -1814,6 +1839,11 @@ public final class DeskStore {
     public func setSpeakReplies(_ enabled: Bool) {
         voice.setSpeakReplies(enabled)
         defaults.set(enabled, forKey: DefaultsKeys.speakReplies)
+    }
+
+    public func setQuietStandby(_ enabled: Bool) {
+        voice.setQuietStandby(enabled)
+        defaults.set(enabled, forKey: DefaultsKeys.quietStandby)
     }
 
     public func setEchoGuardEnabled(_ enabled: Bool) {
@@ -2411,7 +2441,8 @@ public final class DeskStore {
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             decisionThreads: snapshot.decisionThreads,
-            security: snapshot.security
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
         syncFeedSlices(from: snapshot)
 
@@ -2455,7 +2486,8 @@ public final class DeskStore {
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             decisionThreads: snapshot.decisionThreads,
-            security: snapshot.security
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
         syncFeedSlices(from: snapshot)
     }
@@ -2810,7 +2842,8 @@ public final class DeskStore {
                 approvals: wireSnap.approvals,
                 inbox: wireSnap.inbox,
                 decisionThreads: wireSnap.decisionThreads,
-                security: wireSnap.security
+                security: wireSnap.security,
+                attendance: wireSnap.attendance
             )
             : wireSnap
 
@@ -3076,12 +3109,39 @@ public final class DeskStore {
         var overlay = needsYouOverlay
         overlay.ingest(batch, snapshot: snap, tracker: alertTracker)
         if overlay != needsYouOverlay { needsYouOverlay = overlay }
-        guard !batch.isEmpty else { return }
-        for card in batch.newDecisions {
-            notifier?.notifyNewDecision(card)
+        if let onGlance, let glance = DeskGlance(snap, now: nowProvider()), glance.isWorthShowing(after: lastGlance) {
+            lastGlance = glance
+            onGlance(glance)
         }
-        for blocked in batch.newBlockers {
-            notifier?.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
+        guard let notifier else { return }
+        let step = alertDelivery.ingest(snap, holds: notifier.holdsAlertsWhileMacActive, now: nowProvider())
+        if let open = step.openNames { notifier.withdrawAlerts(exceptOpen: open) }
+        if let waiting = step.ringLater { notifier.scheduleAlerts(waiting, after: DeskAlertDelivery.failOpenDelay) }
+        for card in step.ring.newDecisions {
+            notifier.notifyNewDecision(card)
+        }
+        for blocked in step.ring.newBlockers {
+            notifier.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
+        }
+        recheckHeldAlerts()
+    }
+
+    /// A quiet fleet sends nothing, so a waiting alert asks the server itself whether the Mac is still in
+    /// use. Without an answer nothing puts the alert off, and iOS shows it.
+    private func recheckHeldAlerts() {
+        guard alertDelivery.isHolding(at: nowProvider()) else {
+            heldAlertTask?.cancel()
+            heldAlertTask = nil
+            return
+        }
+        guard heldAlertTask == nil else { return }
+        heldAlertTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(DeskAlertDelivery.recheckInterval))
+            guard !Task.isCancelled, let self else { return }
+            await self.refreshNow()
+            guard !Task.isCancelled else { return }
+            self.heldAlertTask = nil
+            self.recheckHeldAlerts()
         }
     }
 
@@ -3675,7 +3735,8 @@ public final class DeskStore {
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             decisionThreads: snapshot.decisionThreads,
-            security: snapshot.security
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
     }
 

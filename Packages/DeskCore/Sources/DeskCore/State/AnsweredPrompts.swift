@@ -78,7 +78,8 @@ struct AnsweredPrompts: Equatable, Sendable {
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             decisionThreads: snapshot.decisionThreads,
-            security: snapshot.security
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
     }
 }

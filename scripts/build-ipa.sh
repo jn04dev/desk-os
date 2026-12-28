@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds an unsigned Release `.ipa` ready for SideStore or AltStore wireless sideloading (7-day auto-refresh).
+# Builds a Release `.ipa` without a developer signature, ready for SideStore or AltStore wireless sideloading (7-day auto-refresh).
 # For direct Xcode USB/Wi-Fi install with a Free Apple ID, open Desk.xcodeproj and press Cmd+R instead.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +31,18 @@ fi
 rm -rf "${STAGE_DIR}" "${OUT_IPA}"
 mkdir -p "${STAGE_DIR}"
 cp -R "${APP_PATH}" "${STAGE_DIR}/Desk.app"
+
+# SideStore and AltStore read from the signature that the app and its widget share a folder, and set that up
+# when they sign both again. Without it the app works, but the widget stays empty.
+ENTITLEMENTS="${DERIVED_DIR}/DeskAppGroup.plist"
+GROUP="$(/usr/libexec/PlistBuddy -c 'Print :DeskAppGroup' "${STAGE_DIR}/Desk.app/Info.plist")"
+plutil -create xml1 "${ENTITLEMENTS}"
+/usr/libexec/PlistBuddy \
+  -c "Add :com.apple.security.application-groups array" \
+  -c "Add :com.apple.security.application-groups:0 string ${GROUP}" "${ENTITLEMENTS}"
+for bundle in "${STAGE_DIR}/Desk.app/PlugIns/DeskWidget.appex" "${STAGE_DIR}/Desk.app"; do
+  codesign --force --sign - --entitlements "${ENTITLEMENTS}" "${bundle}"
+done
 
 (
   cd "${DERIVED_DIR}"

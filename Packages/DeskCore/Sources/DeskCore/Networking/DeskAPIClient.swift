@@ -1388,6 +1388,15 @@ public final class DeskAPIClient: Sendable {
         )
     }
 
+    func reportPresence(_ report: PresenceRequest, expectedPairingGeneration: UInt64) async throws -> PresenceResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/presence",
+            body: try encoder.encode(report),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
     /// An id means something only on the server that gave it, so an action never goes out under a
     /// pairing other than the one it was tapped under.
     private func executeAnswer<Answer: ServerAnswer>(

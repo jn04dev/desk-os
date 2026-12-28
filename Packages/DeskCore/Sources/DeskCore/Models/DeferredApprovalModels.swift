@@ -323,7 +323,8 @@ extension DeskSnapshot {
     func replacing(
         approvals nextApprovals: ApprovalsSummary? = nil,
         inbox nextInbox: SpaceInboxSummary? = nil,
-        decisionThreads nextThreads: DecisionThreads? = nil
+        decisionThreads nextThreads: DecisionThreads? = nil,
+        attendance nextAttendance: AttendanceSummary? = nil
     ) -> DeskSnapshot {
         DeskSnapshot(
             schemaVersion: schemaVersion,
@@ -342,7 +343,8 @@ extension DeskSnapshot {
             approvals: nextApprovals ?? approvals,
             inbox: nextInbox ?? inbox,
             decisionThreads: nextThreads ?? decisionThreads,
-            security: security
+            security: security,
+            attendance: nextAttendance ?? attendance
         )
     }
 }

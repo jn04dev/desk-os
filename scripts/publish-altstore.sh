@@ -218,16 +218,18 @@ fi
 WORK_CLONE="${INSPECT_DIR}/altstore-repo"
 gh repo clone "${ALTSTORE_REPO}" "${WORK_CLONE}" -- --depth 1
 
-python3 - "${WORK_CLONE}/apps.json" "${BUNDLE_ID}" "${VERSION}" "${VERSION_DATE}" "${RELEASE_NOTES}" "${ALTSTORE_REPO}" "${TAG}" "${ASSET_IPA}" "${ASSET_ICON}" "${IPA_SIZE}" "${MIN_OS}" "${ALTSTORE_AUTHOR_NAME}" <<'PY'
+python3 - "${WORK_CLONE}/apps.json" "${BUNDLE_ID}" "${VERSION}" "${VERSION_DATE}" "${RELEASE_NOTES}" "${ALTSTORE_REPO}" "${TAG}" "${ASSET_IPA}" "${ASSET_ICON}" "${IPA_SIZE}" "${MIN_OS}" "${ALTSTORE_AUTHOR_NAME}" "${PLIST_PATH}" <<'PY'
 import json
+import plistlib
 import sys
 from pathlib import Path
 
 apps_path = Path(sys.argv[1])
-bundle_id, version, version_date, release_notes, repo, tag, asset_ipa, asset_icon, size_str, min_os, developer_name = sys.argv[2:]
+bundle_id, version, version_date, release_notes, repo, tag, asset_ipa, asset_icon, size_str, min_os, developer_name, plist_path = sys.argv[2:]
 size = int(size_str)
 
 data = json.loads(apps_path.read_text(encoding="utf-8"))
+info = plistlib.loads(Path(plist_path).read_bytes())
 entry = {
     "name": "Desk",
     "bundleIdentifier": bundle_id,
@@ -241,6 +243,11 @@ entry = {
     "tintColor": "F5A623",
     "size": size,
     "minOSVersion": min_os,
+    # The stores compare this with the app and may refuse it when something is missing here.
+    "appPermissions": {
+        "entitlements": ["com.apple.security.application-groups"],
+        "privacy": {key: text for key, text in info.items() if key.endswith("UsageDescription")},
+    },
 }
 
 apps = data.get("apps", [])

@@ -11,6 +11,11 @@ public final class DeskNotificationManager: NSObject, DeskAlertNotifier, UNUserN
     public private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     @ObservationIgnored public var onOpenSpace: ((String) -> Void)?
     @ObservationIgnored private var hasRequestedAuthorizationThisLaunch = false
+    @ObservationIgnored private let withdrawal = DeskAlertWithdrawal(prefix: identifierPrefix)
+    /// The identifiers of the alerts that wait for the person to leave the Mac.
+    @ObservationIgnored private var waiting: Set<String> = []
+
+    private nonisolated static let identifierPrefix = "desk."
 
     public override init() {
         super.init()
@@ -45,6 +50,10 @@ public final class DeskNotificationManager: NSObject, DeskAlertNotifier, UNUserN
     }
 
     public func notifyNewDecision(_ card: DecisionCard) {
+        add(card, after: nil)
+    }
+
+    private func add(_ card: DecisionCard, after delay: TimeInterval?) {
         let content = UNMutableNotificationContent()
         content.title = card.local ? "Decision Needed • Private Space" : "Decision Needed • \(card.space)"
         content.body = card.local
@@ -57,15 +66,14 @@ public final class DeskNotificationManager: NSObject, DeskAlertNotifier, UNUserN
             "alertKind": "decision",
         ]
 
-        let req = UNNotificationRequest(
-            identifier: "desk.decision.\(card.id)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(req)
+        add(content, name: DeskAlertName.decision(card.id), after: delay)
     }
 
     public func notifySpaceBlocked(_ space: Space, prompt: PermissionPrompt?) {
+        add(space, prompt: prompt, after: nil)
+    }
+
+    private func add(_ space: Space, prompt: PermissionPrompt?, after delay: TimeInterval?) {
         let isPrivate = space.isPrivateLocal || (prompt?.local == true)
         let content = UNMutableNotificationContent()
         content.title = isPrivate
@@ -81,20 +89,30 @@ public final class DeskNotificationManager: NSObject, DeskAlertNotifier, UNUserN
             "alertKind": "blocked",
         ]
 
-        let identifier: String
-        if !isPrivate, let prompt {
-            identifier = "desk.blocked.\(space.spaceKey).\(prompt.id)"
-        } else {
-            identifier = "desk.blocked.\(space.spaceKey)"
-        }
-
-        let req = UNNotificationRequest(
-            identifier: identifier,
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(req)
+        let name = DeskAlertName.blocked(spaceKey: space.spaceKey, promptId: isPrivate ? nil : prompt?.id)
+        add(content, name: name, after: delay)
     }
+
+    /// An alert takes the place of an earlier one with the same name, shown or waiting.
+    private func add(_ content: UNNotificationContent, name: String, after delay: TimeInterval?) {
+        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+        let request = UNNotificationRequest(identifier: Self.identifierPrefix + name, content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    // MARK: - While somebody is at the Mac (JND-146)
+
+    public var holdsAlertsWhileMacActive: Bool { true }
+
+    public func scheduleAlerts(_ alerts: DeskAlertBatch, after delay: TimeInterval) {
+        let next = Set(alerts.names.map { Self.identifierPrefix + $0 })
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: Array(waiting.subtracting(next)))
+        waiting = next
+        for card in alerts.newDecisions { add(card, after: delay) }
+        for blocked in alerts.newBlockers { add(blocked.space, prompt: blocked.prompt, after: delay) }
+    }
+
+    public func withdrawAlerts(exceptOpen names: Set<String>) { withdrawal.keepOnly(names) }
 
     // MARK: - UNUserNotificationCenterDelegate
 
