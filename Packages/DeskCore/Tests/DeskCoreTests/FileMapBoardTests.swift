@@ -28,10 +28,6 @@ struct FileMapBoardTests {
         FileMapBoard(items: ids.map { .init(id: $0, categoryCount: categories[$0] ?? 6) }, placement: placement, geometry: geometry)
     }
 
-    private static func cells(_ board: FileMapBoard) -> [String: FileMapCell] {
-        Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0.cell) })
-    }
-
     /// Frames of different projects keep their clear space.
     private static func overlaps(_ board: FileMapBoard) -> [String] {
         let frames = board.nodes.map { (id: $0.id, rect: board.frame(of: $0).insetBy(dx: -FileMapGeometry.padding, dy: -FileMapGeometry.padding)) }

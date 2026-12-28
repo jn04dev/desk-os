@@ -8,12 +8,17 @@ struct FileMapDialogWindow: View {
     let ink: FileMapInk
     /// What it showed last, for the moment it takes to close.
     @State private var last: FileMapDialog?
+    @State private var deleted: FileMapProject?
 
     var body: some View {
         Group {
             if let dialog = map.dialog ?? last { content(dialog).id(dialog.id) } else { Color.clear }
         }
-        .onChange(of: map.dialog, initial: true) { _, dialog in if let dialog { last = dialog } }
+        .onChange(of: map.dialog, initial: true) { _, dialog in
+            guard let dialog else { return }
+            last = dialog
+            if case .deleteProject(let id) = dialog { deleted = map.scene.project(id) }
+        }
         .foregroundStyle(ink.ink)
         .buttonStyle(FileMapButtonStyle(ink: ink, height: 38))
         .tint(ink.accent)
@@ -35,7 +40,7 @@ struct FileMapDialogWindow: View {
         case .editProject(let id, let category):
             if let project = map.scene.project(id) { FileMapProjectForm(map: map, ink: ink, project: project, category: category) }
         case .deleteProject(let id):
-            if let project = map.scene.project(id) {
+            if let project = map.scene.project(id) ?? deleted {
                 let count = project.fileCount
                 let text = count == 0 ? FileMapCopy.deleteBodyEmpty.text : FileMapCopy.deleteBody.text(["files": FileMapFormat.files(count)])
                 question(

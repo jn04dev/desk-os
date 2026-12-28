@@ -102,6 +102,7 @@ public final class MasterFileIndexStore {
     public func selectKind(_ kind: MasterFileKindFilter) {
         guard kind != kindFilter else { return }
         kindFilter = kind
+        if map.filter.kind != kind { map.setFilter(FileMapFilter.allCases.first { $0.kind == kind } ?? .all) }
         filterChanged(delay: nil)
     }
 

@@ -179,6 +179,7 @@ struct FileMapStoreTests {
         map.setFilter(.autoNamed)
         #expect(map.hits == [Self.path("prototypes/map/index.html")])
         map.setFilter(.html)
+        #expect(map.hits == [Self.path("prototypes/map/index.html")])
         map.apply(Self.source(items, kind: .html))
         #expect(map.hits == [Self.path("prototypes/map/index.html")])
         map.setFilter(.all)
@@ -241,7 +242,7 @@ struct FileMapStoreTests {
             map.grouping = grouping
             #expect(map.indexGroups.reduce(0) { $0 + $1.count } == items.count, "\(grouping)")
         }
-        #expect(map.indexGroups.map(\.title) == ["Last 7 Days", "Last 6 Months"] || map.indexGroups.map(\.title) == ["Last 7 Days", "Last 30 Days", "Last 6 Months"])
+        #expect(map.indexGroups.map(\.title) == ["Last 7 Days", "Last 6 Months"])
         map.grouping = .project
         #expect(map.indexGroups.first?.lists.map(\.title) == ["HTML Deliverables", "Specs & Designs", "Reports"])
         map.apply(Self.source(items, search: "villas"))
@@ -561,6 +562,14 @@ struct FileMapIndexTests {
         #expect(store.map.scene.fileCount == 2 && store.map.hits?.count == 1)
         await store.waitForFetch()
         #expect(store.map.scene.fileCount == 3 && store.map.hits?.count == 2)
+        // The kind is one choice, wherever it is made.
+        store.selectMapFilter(.recent)
+        store.selectKind(.pdf)
+        #expect(store.map.filter == .pdf)
+        store.selectKind(.all)
+        #expect(store.map.filter == .all)
+        store.selectMapFilter(.pinned)
+        #expect(store.map.filter == .pinned && store.kindFilter == .all)
         store.clearFilters()
         await store.waitForFetch()
         #expect(store.map.hits == nil)

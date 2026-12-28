@@ -18,7 +18,11 @@ enum FileMapLayoutChecks {
             XCTAssertTrue(window.contains(frame), "\(place): \(name) leaves the window: \(frame)", file: file, line: line)
             XCTAssertGreaterThan(frame.width, 30, "\(place): \(name) has no room", file: file, line: line)
         }
-        // A full-width Index lies over the bars at the bottom, and a message over the map only.
+        // Without room beside it the Index lies over all of the map and the bars at the bottom, not over a part.
+        // A message lies over the map only.
+        if isIndexOpen, size.width < 900 {
+            XCTAssertGreaterThan(frames["index"]?.width ?? 0, size.width - 20, "\(place): the Index covers a part", file: file, line: line)
+        }
         let covered: Set<String> = isIndexOpen && size.width < 900 ? ["dock", "zoom", "toast"] : ["toast"]
         let apart = frames.filter { !covered.contains($0.key) }.sorted { $0.key < $1.key }
         for (index, one) in apart.enumerated() {

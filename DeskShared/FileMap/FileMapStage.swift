@@ -171,9 +171,11 @@ struct FileMapStage: View {
 /// pointer. SwiftUI has no scroll gesture, so this watches the window's scroll events.
 private struct FileMapScrollCatcher: NSViewRepresentable {
     let map: FileMapStore
+    /// Desk keeps a page that is covered in the window.
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
 
     func makeNSView(context: Context) -> CatcherView { CatcherView() }
-    func updateNSView(_ view: CatcherView, context: Context) { view.map = map }
+    func updateNSView(_ view: CatcherView, context: Context) { view.map = surfaceVisibility.isOnScreen ? map : nil }
     static func dismantleNSView(_ view: CatcherView, coordinator: ()) { view.stop() }
 
     final class CatcherView: NSView {

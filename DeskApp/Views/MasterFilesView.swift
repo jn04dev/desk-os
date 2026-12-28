@@ -98,6 +98,7 @@ struct MasterFilesContentView: View, Equatable {
             open: open,
             togglePin: { item in report { await files.toggleFilePin(item) } },
             toggleProjectPin: { project in report { await files.toggleProjectPin(project) } },
+            isSavingPin: { files.savingPinTargets.contains($0) },
             // The server lists files only after an unlock, so their paths count as private.
             copyPath: {
                 DeskIOSClipboard.copy($0.path, isLocal: true)

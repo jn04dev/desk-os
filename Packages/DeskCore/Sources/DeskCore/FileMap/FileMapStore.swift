@@ -284,7 +284,7 @@ public final class FileMapStore {
             return
         }
         let words = searchWords.map { (raw: MasterFileIndexFormatter.fold($0), loose: Self.loosened($0)) }
-        let now = nowMs, kind = source.filter.kind.kind
+        let now = nowMs, kind = source.filter.kind.kind ?? filter.kind.kind
         hits = Set(scene.projects.flatMap { project in
             zip(project.categories, project.bays).flatMap { category, files in
                 files.filter { file in
@@ -563,7 +563,7 @@ public final class FileMapStore {
     }
 
     public func add(_ paths: Set<String>, to spot: FileMapSpot) {
-        let files = paths.compactMap(scene.file)
+        let files = paths.compactMap(scene.file).filter { $0.spot != spot }
         guard !files.isEmpty, scene.category(spot) != nil else { return }
         let words: KeyValuePairs = ["files": FileMapFormat.files(files.count), "place": scene.title(of: spot)]
         change(FileMapCopy.addedToast.text(words)) { edits in

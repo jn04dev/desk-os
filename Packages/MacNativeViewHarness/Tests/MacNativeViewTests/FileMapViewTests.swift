@@ -68,6 +68,7 @@ final class FileMapViewTests: XCTestCase {
             }
             RunLoop.main.add(timer, forMode: .common)
             NSApp.run()
+            timer.invalidate()
         }
 
         /// Until neither the camera nor a bar has moved for a fifth of a second.

@@ -11,6 +11,8 @@ struct FileMapActions {
     var open: (MasterFileItem) -> Void
     var togglePin: (MasterFileItem) -> Void
     var toggleProjectPin: (MasterFileProject) -> Void
+    /// A path or project name whose pin is on its way to the server.
+    var isSavingPin: (String) -> Bool = { _ in false }
     var copyPath: (MasterFileItem) -> Void
     /// Nil where the file's Mac is another one.
     var reveal: ((MasterFileItem) -> Void)?
@@ -255,7 +257,8 @@ func fileMapMarked(_ text: String, _ words: [String], _ ink: FileMapInk) -> Attr
     var marked = AttributedString(text)
     for word in words {
         var start = text.startIndex
-        while let found = text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive], range: start..<text.endIndex) {
+        while let found = text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive], range: start..<text.endIndex),
+              !found.isEmpty {
             if let range = Range(found, in: marked) { marked[range].backgroundColor = ink.mark }
             start = found.upperBound
         }

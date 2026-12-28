@@ -420,7 +420,7 @@ struct FileMapBayView: View {
             HStack(spacing: 5) {
                 heading(category.name, size: 12)
                 Spacer(minLength: 0)
-                if hidden > 0 { moreButton("+\(hidden) more", isOn: false) }
+                if hidden > 0 { moreButton("+\(hidden) more", isOn: (hitCount ?? 0) > shown.count) }
                 if map.isEditing {
                     addButton(showsText: false)
                     renameButton
@@ -613,7 +613,7 @@ struct FileMapCard: View {
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .modifier(FileMapFileBehavior(map: map, actions: actions, file: file, onOpen: onOpen))
-            FileMapPinButton(file: file, ink: ink, isFaint: !isHovered && !isSelected, isSaving: false) { actions.togglePin(file.item) }
+            FileMapPinButton(file: file, ink: ink, isFaint: !isHovered && !isSelected, isSaving: actions.isSavingPin(file.id)) { actions.togglePin(file.item) }
         }
         .background(ink.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(

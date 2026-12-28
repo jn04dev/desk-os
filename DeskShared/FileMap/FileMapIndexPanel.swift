@@ -1,7 +1,8 @@
 import DeskCore
 import SwiftUI
 
-/// The Index slides in over the map: from the left beside it, or from below over all of it in a narrow window.
+/// The Index slides in over the map: from the left beside it, or from below over all of it where the window has
+/// no room for both.
 struct FileMapIndexDrawer: View {
     let files: MasterFileIndexStore
     let actions: FileMapActions
@@ -9,9 +10,9 @@ struct FileMapIndexDrawer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let map = files.map, width = map.viewport.width, isSheet = width <= 640, isWide = map.optics.isWide
+        let isWide = files.map.optics.isWide, isSheet = !isWide
         ZStack(alignment: .topLeading) {
-            if map.isIndexOpen {
+            if files.map.isIndexOpen {
                 FileMapIndexPanel(files: files, actions: actions, ink: ink)
                     .frame(maxWidth: isSheet ? .infinity : FileMapOptics.indexWidth, maxHeight: .infinity)
                     .background(ink.card)
@@ -27,7 +28,7 @@ struct FileMapIndexDrawer: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(FileMapMotion.drawer, value: map.isIndexOpen)
+        .animation(FileMapMotion.drawer, value: files.map.isIndexOpen)
     }
 }
 

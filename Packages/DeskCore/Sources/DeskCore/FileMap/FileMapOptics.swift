@@ -15,10 +15,11 @@ public struct FileMapCamera: Sendable, Equatable {
 
     /// Part of the way to `target`, zooming evenly to the eye.
     func moved(towards target: FileMapCamera, by part: Double) -> FileMapCamera {
-        FileMapCamera(
+        guard part < 1 else { return target }
+        return FileMapCamera(
             x: x + (target.x - x) * part,
             y: y + (target.y - y) * part,
-            zoom: part >= 1 ? target.zoom : exp(log(zoom) + (log(target.zoom) - log(zoom)) * part)
+            zoom: exp(log(zoom) + (log(target.zoom) - log(zoom)) * part)
         )
     }
 }
