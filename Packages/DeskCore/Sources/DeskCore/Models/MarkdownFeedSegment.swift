@@ -17,6 +17,26 @@ public indirect enum MarkdownFeedSegment: Equatable, Sendable {
         segments(of: text, quoteDepth: 0)
     }
 
+    /// `text` for a preview of a few lines, which has no room for a table: each table row becomes one line
+    /// with its cells set apart by dots. A text without a table is returned as it is.
+    public static func previewText(of text: String) -> String {
+        guard let segments = segments(of: text) else { return text }
+        return segments.map(\.previewText).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private var previewText: String {
+        switch self {
+        case .text(let source):
+            return source.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .table(let table):
+            return ([table.header] + table.rows).map { row in
+                row.filter { !$0.isEmpty }.map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " · ")
+            }.filter { !$0.isEmpty }.joined(separator: "\n")
+        case .quote(let inner):
+            return inner.map(\.previewText).filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+    }
+
     private static func segments(of text: String, quoteDepth: Int) -> [MarkdownFeedSegment]? {
         guard mayContainTable(text) else { return nil }
         let lines = MarkdownBlockParser.sourceLines(text[...]).lines
@@ -43,11 +63,13 @@ public indirect enum MarkdownFeedSegment: Equatable, Sendable {
         return segments
     }
 
-    /// Whether some line could be a delimiter row. Every finished message is asked, and almost none hold
-    /// a table, so this reads the bytes once instead of parsing the message a second time.
+    /// Whether some line could be a delimiter row or a box-drawn separator. Every finished message is
+    /// asked, and almost none hold a table, so this reads the bytes instead of parsing the message a
+    /// second time.
     static func mayContainTable(_ text: String) -> Bool {
         var text = text
         return text.withUTF8 { bytes in
+            if MarkdownBoxTableParser.mayContainTable(bytes) { return true }
             guard let base = bytes.baseAddress, memchr(base, 0x7C, bytes.count) != nil else { return false }
             var isCandidate = true
             var hasPipe = false

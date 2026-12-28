@@ -115,7 +115,8 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         appendInline(
             text,
             to: result,
-            font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
+            font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular),
+            boldFont: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
         )
         applyColors(to: result, excludedRanges: [])
         return result
@@ -211,7 +212,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         }
     }
 
-    private func appendInline(_ value: String, to result: NSMutableAttributedString, font: UIFont) {
+    private func appendInline(_ value: String, to result: NSMutableAttributedString, font: UIFont, boldFont: UIFont? = nil) {
         guard let parsed = FeedSelectableLinkRules.inlineAttributedString(value) else {
             result.append(NSAttributedString(string: value, attributes: [.font: font]))
             return
@@ -224,7 +225,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             if intent?.contains(.code) == true {
                 runFont = UIFont.monospacedSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
             } else if intent?.contains(.stronglyEmphasized) == true {
-                runFont = UIFont.boldSystemFont(ofSize: font.pointSize)
+                runFont = boldFont ?? UIFont.boldSystemFont(ofSize: font.pointSize)
             } else if intent?.contains(.emphasized) == true {
                 runFont = UIFont.italicSystemFont(ofSize: font.pointSize)
             } else {

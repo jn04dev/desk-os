@@ -62,7 +62,7 @@ struct ArtifactViewerSheet: View {
                     switch response.kind {
                     case .markdown:
                         ScrollView {
-                            RichMarkdownView(text: response.content ?? "")
+                            RichMarkdownView(text: response.content ?? "", isLocal: artifact.local)
                                 .padding(16)
                         }
                     case .image:

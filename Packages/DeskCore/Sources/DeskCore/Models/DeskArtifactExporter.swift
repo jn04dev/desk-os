@@ -42,29 +42,7 @@ public enum DeskArtifactExporter {
             defaultExtension: resolvedExtension
         )
 
-        let root = rootDirectory ?? baseTemporaryDirectory(fileManager: fileManager)
-        try fileManager.createDirectory(
-            at: root,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        pruneStaleExports(in: root, fileManager: fileManager)
-
-        let exportDir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fileManager.createDirectory(
-            at: exportDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-
-        let fileURL = exportDir.appendingPathComponent(filename, isDirectory: false)
-        #if os(iOS)
-        try payload.write(to: fileURL, options: [.atomic, .completeFileProtection])
-        #else
-        try payload.write(to: fileURL, options: .atomic)
-        #endif
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        return fileURL
+        return try writePrivately(payload, named: filename, fileManager: fileManager, rootDirectory: rootDirectory)
     }
 
     /// Exports a formatted Markdown feed block snippet to a sanitized private `0600` temporary `.md` file.
@@ -85,30 +63,28 @@ public enum DeskArtifactExporter {
             title: title,
             defaultExtension: "md"
         )
-        let root = rootDirectory ?? baseTemporaryDirectory(fileManager: fileManager)
-        try fileManager.createDirectory(
-            at: root,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        pruneStaleExports(in: root, fileManager: fileManager)
-
-        let exportDir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fileManager.createDirectory(
-            at: exportDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-
-        let fileURL = exportDir.appendingPathComponent(filename, isDirectory: false)
         let payload = Data((markdown.hasSuffix("\n") ? markdown : markdown + "\n").utf8)
-        #if os(iOS)
-        try payload.write(to: fileURL, options: [.atomic, .completeFileProtection])
-        #else
-        try payload.write(to: fileURL, options: .atomic)
-        #endif
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        return fileURL
+        return try writePrivately(payload, named: filename, fileManager: fileManager, rootDirectory: rootDirectory)
+    }
+
+    /// Exports the picture of a table as `Desk-Table-YYYYMMDD-HHMMSS.png`, beside the other private exports.
+    public static func exportTableImage(
+        _ png: Data,
+        now: Date = Date(),
+        timeZone: TimeZone = .current,
+        fileManager: FileManager = .default,
+        rootDirectory: URL? = nil
+    ) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return try writePrivately(
+            png,
+            named: "Desk-Table-\(formatter.string(from: now)).png",
+            fileManager: fileManager,
+            rootDirectory: rootDirectory
+        )
     }
 
     /// Removes all exported temporary artifact files (called when private local Spaces auto-lock).
@@ -189,6 +165,38 @@ public enum DeskArtifactExporter {
     }
 
     // MARK: - Private Helpers
+
+    /// Writes one `0600` file into a new `0700` folder of its own and prunes stale exports.
+    private static func writePrivately(
+        _ payload: Data,
+        named filename: String,
+        fileManager: FileManager,
+        rootDirectory: URL?
+    ) throws -> URL {
+        let root = rootDirectory ?? baseTemporaryDirectory(fileManager: fileManager)
+        try fileManager.createDirectory(
+            at: root,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        pruneStaleExports(in: root, fileManager: fileManager)
+
+        let exportDir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(
+            at: exportDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        let fileURL = exportDir.appendingPathComponent(filename, isDirectory: false)
+        #if os(iOS)
+        try payload.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        #else
+        try payload.write(to: fileURL, options: .atomic)
+        #endif
+        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        return fileURL
+    }
 
     private static func resolvePayloadAndExtension(
         artifact: ArtifactPreview?,

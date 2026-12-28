@@ -116,7 +116,7 @@ struct MacArtifactPreviewSheet: View {
                     switch content.kind {
                     case .markdown:
                         ScrollView {
-                            MacRichMarkdownView(text: content.content ?? "")
+                            MacRichMarkdownView(text: content.content ?? "", isLocal: artifact.local)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(24)
                         }

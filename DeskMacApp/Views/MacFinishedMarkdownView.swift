@@ -77,3 +77,19 @@ struct MacFinishedMarkdownView: View {
         }
     }
 }
+
+/// Text on a card. With a table in it, it is shown as a finished message is; without one, `plain` is shown
+/// as it always was.
+struct MacTableAwareText<Plain: View>: View {
+    let text: String
+    let isLocal: Bool
+    @ViewBuilder let plain: () -> Plain
+
+    var body: some View {
+        if MarkdownFeedSegment.segments(of: text) == nil {
+            plain()
+        } else {
+            MacFinishedMarkdownView(text: text, isLocal: isLocal)
+        }
+    }
+}

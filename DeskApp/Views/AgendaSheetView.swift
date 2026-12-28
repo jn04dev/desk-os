@@ -285,7 +285,8 @@ private struct AgendaRow: View {
             HStack(spacing: 10) {
                 Circle().fill(tint).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(2)
+                    Text(MarkdownFeedSegment.previewText(of: title))
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(2)
                     Text(subtitle).font(.system(size: 11, design: .monospaced)).foregroundStyle(palette.inkTertiary).lineLimit(1)
                 }
                 Spacer()
@@ -328,7 +329,9 @@ private struct AgendaDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(title).font(.system(size: 21, weight: .semibold)).foregroundStyle(palette.inkPrimary)
-                    Text(bodyText).font(.system(size: 15)).foregroundStyle(palette.inkSecondary).textSelection(.enabled)
+                    IOSTableAwareText(text: bodyText, isLocal: isLocal) {
+                        Text(bodyText).font(.system(size: 15)).foregroundStyle(palette.inkSecondary).textSelection(.enabled)
+                    }
                     metadata
                     actions
                     if let pending = undoQueue.pending {
@@ -359,6 +362,14 @@ private struct AgendaDetailSheet: View {
         case .permission(let prompt): return prompt.offersAllowDeny ? "Permission request" : "Open question"
         case .decision: return "Open decision"
         case .review(let item): return item.title
+        }
+    }
+
+    private var isLocal: Bool {
+        switch detail {
+        case .permission(let prompt): return prompt.local
+        case .decision(let card): return card.local
+        case .review(let item): return item.local
         }
     }
 

@@ -11,14 +11,16 @@ enum DeskIOSClipboard {
         if isLocal {
             UIPasteboard.general.setItems(
                 [[UTType.plainText.identifier: text]],
-                options: [
-                    .localOnly: true,
-                    .expirationDate: Date().addingTimeInterval(120),
-                ]
+                options: IOSPrivatePasteboard.options(isLocal: true)
             )
         } else {
             UIPasteboard.general.string = text
         }
+    }
+
+    @MainActor
+    static func copyPNG(_ png: Data, isLocal: Bool) {
+        IOSPrivatePasteboard.writePNG(png, isLocal: isLocal, to: .general)
     }
 }
 
@@ -593,7 +595,7 @@ struct BookmarksSheet: View {
                     .foregroundStyle(palette.inkTertiary)
             }
 
-            Text(bookmark.text)
+            Text(MarkdownFeedSegment.previewText(of: bookmark.text))
                 .font(.system(size: 12.5, design: bookmark.role == .activity ? .monospaced : .default))
                 .foregroundStyle(palette.inkPrimary)
                 .lineLimit(5)

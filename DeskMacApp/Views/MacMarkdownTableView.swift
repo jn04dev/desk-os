@@ -18,23 +18,28 @@ struct MacMarkdownTableView: View {
     @Environment(\.deskPalette) private var palette
     @Environment(\.markdownTableActions) private var actions
     @State private var holder = ContentHolder()
+    @State private var isPointerOver = false
 
-    private static let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    private static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 
     var body: some View {
         let content = holder.content(for: table, palette: palette)
-        MacMarkdownTableSizer(content: content)
-            .overlay(alignment: .topLeading) {
-                GeometryReader { proxy in
-                    let geometry = content.geometry(available: Double(proxy.size.width))
-                    let visible = proxy.bounds(of: .scrollView(axis: .vertical))
-                    surface(content, geometry, rows: geometry.mountedRows(
-                        visible: visible.map { (top: Double($0.minY), bottom: Double($0.maxY)) }
-                    ))
+        MacMarkdownTableStack {
+            MacMarkdownTableActionBar(table: table, isLocal: actions.isLocal, isPointerOverTable: isPointerOver)
+            MacMarkdownTableSizer(content: content)
+                .overlay(alignment: .topLeading) {
+                    GeometryReader { proxy in
+                        let geometry = content.geometry(available: Double(proxy.size.width))
+                        let visible = proxy.bounds(of: .scrollView(axis: .vertical))
+                        surface(content, geometry, rows: geometry.mountedRows(
+                            visible: visible.map { (top: Double($0.minY), bottom: Double($0.maxY)) }
+                        ))
+                    }
                 }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Table, \(table.columnCount) columns, \(table.rows.count) rows")
+        }
+        .background(MacPointerArea(isPointerInside: $isPointerOver))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Table, \(table.columnCount) columns, \(table.rows.count) rows")
     }
 
     private func surface(_ content: MacMarkdownTableContent, _ geometry: MarkdownTableGeometry, rows: Range<Int>) -> some View {
@@ -54,10 +59,23 @@ struct MacMarkdownTableView: View {
     private func grid(_ content: MacMarkdownTableContent, _ geometry: MarkdownTableGeometry, rows: Range<Int>) -> some View {
         let rowOrigins = geometry.rowOrigins
         let columnOrigins = geometry.columnOrigins
+        let dividers = geometry.columnDividers
         return ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(palette.surfaceMuted.opacity(0.7))
+                .fill(palette.surfaceMuted)
                 .frame(width: geometry.contentWidth, height: geometry.rowHeights[0] + 2 * geometry.insets.vertical)
+            ForEach(rows.filter { MarkdownTableGeometry.isTinted(row: $0) && $0 < visibleRows ?? .max }, id: \.self) { row in
+                Rectangle()
+                    .fill(palette.surfaceMuted.opacity(0.32))
+                    .frame(width: geometry.contentWidth, height: geometry.rowHeights[row] + 2 * geometry.insets.vertical)
+                    .offset(y: rowOrigins[row])
+            }
+            ForEach(dividers.indices, id: \.self) { index in
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(width: 1, height: geometry.height)
+                    .offset(x: dividers[index])
+            }
             ForEach(rows, id: \.self) { row in
                 ZStack(alignment: .topLeading) {
                     if row > 0 {
@@ -131,7 +149,7 @@ final class MacMarkdownTableContent {
     let palette: DeskPalette
     /// The header, then the body rows.
     let rows: [[Cell]]
-    private let columns: [MarkdownTableColumnMetrics]
+    let columns: [MarkdownTableColumnMetrics]
     private var geometries: [(available: Double?, geometry: MarkdownTableGeometry)] = []
 
     /// Cells that look the same as one in `previous` are taken from it, so a table that grows while a
@@ -195,7 +213,7 @@ final class MacMarkdownTableContent {
                 text: key.text,
                 isLocal: true,
                 fontSize: MacMarkdownTableContent.fontSize,
-                foregroundColor: NSColor(key.isHeader ? palette.inkSecondary : palette.inkPrimary),
+                foregroundColor: NSColor(palette.inkPrimary),
                 isDark: palette.isDark
             ).makeTableCellText(isHeader: key.isHeader))
             // Room for the point `FeedSelectableTextSizing` takes off, and one for rounding inside TextKit.

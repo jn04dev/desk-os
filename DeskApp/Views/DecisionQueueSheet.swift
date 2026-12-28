@@ -353,26 +353,32 @@ private struct DecisionCardRow: View {
                     .foregroundStyle(palette.inkTertiary)
             }
 
-            Text(card.question)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(card.status == .open ? palette.inkPrimary : palette.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            IOSTableAwareText(text: card.question, isLocal: card.local) {
+                Text(card.question)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(card.status == .open ? palette.inkPrimary : palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let rec = card.recommendation, !rec.isEmpty, card.status == .open {
                 HStack(alignment: .top, spacing: 5) {
                     Text("Rec:")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(palette.working)
-                    Text(rec)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.inkSecondary)
+                    IOSTableAwareText(text: rec, isLocal: card.local) {
+                        Text(rec)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
                 }
             }
 
             if let reason = card.reason, !reason.isEmpty, card.status == .open {
-                Text(reason)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.inkSecondary)
+                IOSTableAwareText(text: reason, isLocal: card.local) {
+                    Text(reason)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                }
             }
 
             if card.status == .open {
