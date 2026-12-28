@@ -380,6 +380,8 @@ struct FeedSelectableTextSourceGuardTests {
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/MasterFilesView.swift": "DeskApp/Views/MasterFilesView.swift",
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSurfaceVisibility.swift": "DeskMacApp/Views/MacSurfaceVisibility.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/SurfaceVisibility.swift": "DeskApp/Views/SurfaceVisibility.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/PermissionRequestText.swift": "DeskShared/PermissionRequestText.swift",
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/PermissionRequestText.swift": "DeskShared/PermissionRequestText.swift",
         ]
         // The File Map is one set of files for both apps (JND-188).
         let map = "DeskShared/FileMap/"

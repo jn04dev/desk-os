@@ -21,17 +21,17 @@ struct AgendaSheetView: View {
                     taskEntry
                     agendaSection(title: "NEEDS YOU", tint: palette.blocked) {
                         ForEach(store.chrome.agenda.permissions) { prompt in
-                            AgendaRow(title: prompt.promptText, subtitle: prompt.spaceLabel, tint: palette.blocked) {
+                            AgendaRow(title: PermissionRequestText(prompt: prompt), subtitle: prompt.spaceLabel, tint: palette.blocked) {
                                 selectedDetail = .permission(prompt)
                             }
                         }
                         ForEach(store.chrome.agenda.decisions) { decision in
-                            AgendaRow(title: decision.question, subtitle: decision.space, tint: palette.accent) {
+                            AgendaRow(title: Text(MarkdownFeedSegment.previewText(of: decision.question)), subtitle: decision.space, tint: palette.accent) {
                                 selectedDetail = .decision(decision)
                             }
                         }
                         ForEach(store.chrome.agenda.urgentReviewItems) { item in
-                            AgendaRow(title: item.title, subtitle: item.spaceLabel ?? "Urgent review", tint: palette.blocked) {
+                            AgendaRow(title: Text(MarkdownFeedSegment.previewText(of: item.title)), subtitle: item.spaceLabel ?? "Urgent review", tint: palette.blocked) {
                                 selectedDetail = .review(item)
                             }
                         }
@@ -48,7 +48,7 @@ struct AgendaSheetView: View {
 
                     agendaSection(title: "TODAY'S AGENDA", tint: palette.accent) {
                         ForEach(store.chrome.agenda.agendaReviewItems) { item in
-                            AgendaRow(title: item.title, subtitle: item.subtitle ?? item.spaceLabel ?? "Daily task", tint: palette.accent) {
+                            AgendaRow(title: Text(MarkdownFeedSegment.previewText(of: item.title)), subtitle: item.subtitle ?? item.spaceLabel ?? "Daily task", tint: palette.accent) {
                                 selectedDetail = .review(item)
                             }
                         }
@@ -298,8 +298,8 @@ private struct AgendaLiveWorkSection: View {
     }
 }
 
-private struct AgendaRow: View {
-    let title: String
+private struct AgendaRow<Title: View>: View {
+    let title: Title
     let subtitle: String
     let tint: Color
     let action: () -> Void
@@ -310,7 +310,7 @@ private struct AgendaRow: View {
             HStack(spacing: 10) {
                 Circle().fill(tint).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(MarkdownFeedSegment.previewText(of: title))
+                    title
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(2)
                     Text(subtitle).font(.system(size: 11, design: .monospaced)).foregroundStyle(palette.inkTertiary).lineLimit(1)
                 }
@@ -354,9 +354,7 @@ private struct AgendaDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(title).font(.system(size: 21, weight: .semibold)).foregroundStyle(palette.inkPrimary)
-                    IOSTableAwareText(text: bodyText, isLocal: isLocal) {
-                        Text(bodyText).font(.system(size: 15)).foregroundStyle(palette.inkSecondary).textSelection(.enabled)
-                    }
+                    detailText
                     metadata
                     if case .decision(let card) = detail {
                         DecisionThreadView(store: store, card: card, onAnswer: card.local ? nil : { text in
@@ -399,20 +397,24 @@ private struct AgendaDetailSheet: View {
         }
     }
 
-    private var isLocal: Bool {
+    @ViewBuilder
+    private var detailText: some View {
         switch detail {
-        case .permission(let prompt): return store.isPrivate(prompt)
-        case .decision(let card): return store.isPrivate(card)
-        case .review(let item): return store.isPrivate(item)
+        case .permission(let prompt):
+            plainStyle(PermissionRequestText(prompt: prompt))
+        case .decision(let card):
+            tableAwareText(card.text.isEmpty ? card.question : card.text, isLocal: store.isPrivate(card))
+        case .review(let item):
+            tableAwareText(item.subtitle ?? item.title, isLocal: store.isPrivate(item))
         }
     }
 
-    private var bodyText: String {
-        switch detail {
-        case .permission(let prompt): return prompt.promptText
-        case .decision(let card): return card.text.isEmpty ? card.question : card.text
-        case .review(let item): return item.subtitle ?? item.title
-        }
+    private func tableAwareText(_ text: String, isLocal: Bool) -> some View {
+        IOSTableAwareText(text: text, isLocal: isLocal) { plainStyle(Text(text)) }
+    }
+
+    private func plainStyle(_ text: some View) -> some View {
+        text.font(.system(size: 15)).foregroundStyle(palette.inkSecondary).textSelection(.enabled)
     }
 
     private var metadata: some View {
