@@ -133,7 +133,7 @@ struct FileMapHeader: View {
 
     private var filterMenu: some View {
         Menu {
-            Picker("Filter files", selection: Binding(get: { map.filter }, set: choose)) {
+            Picker("Filter files", selection: Binding(get: { map.filter }, set: { choose($0) })) {
                 ForEach(FileMapFilter.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.inline)
@@ -484,7 +484,8 @@ struct FileMapLayoutPanel: View {
                     Button(FileMapCopy.orderBtn.text) { map.restoreOrder() }
                 }
                 heading(FileMapCopy.placeLabel.text)
-                Picker(FileMapCopy.placeLabel.text, selection: Binding(get: { placement.snap }, set: map.setSnap)) {
+                // Closures in `set:`, here and above: the compiler of CI's test job (Swift 6.2.4) crashes on `set: map.setSnap`.
+                Picker(FileMapCopy.placeLabel.text, selection: Binding(get: { placement.snap }, set: { map.setSnap($0) })) {
                     Text(FileMapCopy.snapOn.text).tag(true)
                     Text(FileMapCopy.snapOff.text).tag(false)
                 }
