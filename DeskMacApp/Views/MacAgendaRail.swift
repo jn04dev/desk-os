@@ -327,7 +327,7 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.blocked)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 5) {
-                Text(MarkdownFeedSegment.previewText(of: prompt.promptText))
+                PermissionRequestText(prompt: prompt)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(3)
@@ -986,11 +986,9 @@ private struct MacAgendaDetailSheet: View {
     private var detailBody: some View {
         switch row {
         case .permission(let prompt):
-            MacTableAwareText(text: prompt.promptText, isLocal: store.isPrivate(prompt)) {
-                Text(prompt.promptText)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.inkPrimary)
-            }
+            PermissionRequestText(prompt: prompt)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.inkPrimary)
             metadata("Space", prompt.spaceLabel)
             metadata("Agent", prompt.agent.rawValue.uppercased())
             metadata("Detected", timestamp(prompt.detectedAt))

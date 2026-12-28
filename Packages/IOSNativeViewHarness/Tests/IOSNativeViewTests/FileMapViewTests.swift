@@ -4,8 +4,8 @@ import SwiftUI
 import UIKit
 import XCTest
 
-/// The File Map in the Files page of the iPhone and iPad shelf (JND-188): the bars fit every width, a tap opens
-/// Desk's preview, and a lock takes everything off the screen. The map's own files are also run by the Mac
+/// The File Map in the Files page of the iPhone and iPad shelf (JND-188): the bars fit every width, opening a
+/// file shows Desk's preview, and a lock takes everything off the screen. The map's own files are also run by the Mac
 /// harness, with real clicks and drags.
 @MainActor
 final class FileMapViewTests: XCTestCase {
@@ -111,7 +111,19 @@ final class FileMapViewTests: XCTestCase {
         }
     }
 
+    func testOpeningAFileFromThePageShowsDesksPreview() throws {
+        let desk = try Desk(Self.sizes[1])
+        defer { desk.close() }
+        let path = FileMapFixture.path(FileMapFixture.reports[0]), file = try XCTUnwrap(desk.map.scene.file(path))
+        XCTAssertNil(desk.store.activeFilePreviewRequest)
+        MasterFilesContentView(store: desk.store).actions.open(file.item)
+        XCTAssertEqual(desk.store.activeFilePreviewRequest?.path, path)
+    }
+
+    /// The card itself, activated the way VoiceOver does it.
     func testATapOnAFileOpensDesksPreview() throws {
+        // Before the page is built: SwiftUI need not add its elements to a page that is already there.
+        XCTAssertTrue(Accessibility.turnOn(), "the simulator's accessibility switch is missing")
         let desk = try Desk(Self.sizes[1]), map = desk.map
         defer { desk.close() }
         let path = FileMapFixture.path(FileMapFixture.reports[0])
@@ -120,14 +132,17 @@ final class FileMapViewTests: XCTestCase {
         map.reveal(path)
         desk.rest()
         XCTAssertNil(desk.store.activeFilePreviewRequest)
-        Accessibility.turnOn()
         let name = "filemap.file.\((path as NSString).lastPathComponent)"
-        var card: NSObject?
+        var elements: [NSObject] = [], card: NSObject?
         Desk.wait(10) {
-            card = Accessibility.find(name, in: desk.window)
+            elements = Accessibility.elements(in: desk.window)
+            card = elements.first { Accessibility.identifier(of: $0) == name }
             return card != nil
         }
-        XCTAssertTrue(try XCTUnwrap(card, "no \(name) on the map").accessibilityActivate())
+        // Views are there in any case; SwiftUI's own elements are not views. None at all means accessibility is off.
+        let offered = elements.filter { !($0 is UIView) }.map { Accessibility.identifier(of: $0) ?? $0.accessibilityLabel ?? "?" }
+        let found = try XCTUnwrap(card, "no \(name) among \(offered.count) elements in \(elements.count) objects: \(offered)")
+        XCTAssertTrue(found.accessibilityActivate())
         desk.rest()
         XCTAssertEqual(desk.store.activeFilePreviewRequest?.path, path)
         XCTAssertEqual(map.selectedPath, path)
@@ -152,23 +167,33 @@ final class FileMapViewTests: XCTestCase {
 /// What VoiceOver would use. SwiftUI only builds its elements while something asks for them.
 @MainActor
 private enum Accessibility {
-    static func turnOn() {
+    /// False when the simulator has no such switch.
+    static func turnOn() -> Bool {
         let root = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? ""
         guard let library = dlopen(root + "/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else { return }
-        unsafeBitCast(symbol, to: (@convention(c) (Int32) -> Void).self)(1)
+              let symbol = dlsym(library, "_AXSSetAutomationEnabled") else { return false }
+        unsafeBitCast(symbol, to: (@convention(c) (UInt8) -> Void).self)(1)
+        return true
     }
 
-    static func find(_ identifier: String, in object: NSObject, depth: Int = 0) -> NSObject? {
-        guard depth < 60 else { return nil }
-        if (object as? UIAccessibilityIdentification)?.accessibilityIdentifier == identifier { return object }
-        var children = (object.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        let count = object.accessibilityElementCount()
-        if children.isEmpty, count != NSNotFound, count > 0 {
-            children = (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject }
+    /// Asked by selector: SwiftUI's elements need not declare the protocol.
+    static func identifier(of object: NSObject) -> String? {
+        let selector = NSSelectorFromString("accessibilityIdentifier")
+        guard object.responds(to: selector) else { return nil }
+        return object.perform(selector)?.takeUnretainedValue() as? String
+    }
+
+    /// `root` and everything below it, each once.
+    static func elements(in root: NSObject) -> [NSObject] {
+        var found: [NSObject] = [], seen: Set<ObjectIdentifier> = [], waiting = [root]
+        while let object = waiting.popLast() {
+            guard seen.insert(ObjectIdentifier(object)).inserted else { continue }
+            found.append(object)
+            waiting += (object.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+            let count = object.accessibilityElementCount()
+            if count != NSNotFound, count > 0 { waiting += (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject } }
+            waiting += (object as? UIView)?.subviews ?? []
         }
-        children += (object as? UIView)?.subviews ?? []
-        for child in children { if let found = find(identifier, in: child, depth: depth + 1) { return found } }
-        return nil
+        return found
     }
 }

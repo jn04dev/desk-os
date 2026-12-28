@@ -108,4 +108,27 @@ struct AgendaActionPolicyTests {
             #expect(rest[nextCase.lowerBound...].contains("Allow\""), "\(name) lost Allow for approvals")
         }
     }
+
+    // MARK: - What gets approved is what is shown
+
+    @Test("The Agenda shows a permission request only through the view that keeps it word for word")
+    func permissionRequestsAreShownVerbatim() throws {
+        let view = try MacSourceGuard.structSource(named: "PermissionRequestText", in: "DeskShared/PermissionRequestText.swift")
+        #expect(view.contains("Text(verbatim: prompt.promptText)"))
+
+        // The Mac rail also reads the raw words for its search and its tooltip. Anything else would draw them.
+        let otherUses = [
+            "DeskMacApp/Views/MacAgendaRail.swift": [#"return "\(value.spaceLabel) \(value.promptText)""#, ".help(prompt.promptText)"],
+            "DeskApp/Views/AgendaSheetView.swift": [],
+        ]
+        for (path, allowed) in otherUses {
+            var source = try MacSourceGuard.strippedSource(path)
+            #expect(source.components(separatedBy: "PermissionRequestText(prompt: prompt)").count == 3, "\(path): the row and the details")
+            for use in allowed {
+                #expect(source.contains(use), "\(path)")
+                source = source.replacingOccurrences(of: use, with: "")
+            }
+            #expect(!source.contains("promptText"), "\(path) draws a permission request some other way")
+        }
+    }
 }

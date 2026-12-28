@@ -123,6 +123,7 @@
 		E730B645379FB34CC50BE346 /* FileMapStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BDF861589CC747F7B89CDB /* FileMapStage.swift */; };
 		A031C4144B2981865400260A /* FileMapStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */; };
 		B9FE0B9FFDF501303460FB9C /* FileMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */; };
+		E6F3654188F5474E036D4987 /* PermissionRequestText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3459D3013E96C5378C61732 /* PermissionRequestText.swift */; };
 		D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
@@ -137,6 +138,7 @@
 		C098081F5B41848041EF49F1 /* FileMapStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BDF861589CC747F7B89CDB /* FileMapStage.swift */; };
 		E0E0A368D23274617AF2EA8B /* FileMapStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */; };
 		C533AFFEE099F372CE8E8714 /* FileMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */; };
+		1EDEF5B8AAE98C08D7BE9457 /* PermissionRequestText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3459D3013E96C5378C61732 /* PermissionRequestText.swift */; };
 		358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
@@ -290,6 +292,7 @@
 		B7BDF861589CC747F7B89CDB /* FileMapStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapStage.swift"; path = "DeskShared/FileMap/FileMapStage.swift"; sourceTree = "<group>"; };
 		3460F9B50AD5CF629D84B68E /* FileMapStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapStyle.swift"; path = "DeskShared/FileMap/FileMapStyle.swift"; sourceTree = "<group>"; };
 		256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapView.swift"; path = "DeskShared/FileMap/FileMapView.swift"; sourceTree = "<group>"; };
+		A3459D3013E96C5378C61732 /* PermissionRequestText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PermissionRequestText.swift"; path = "DeskShared/PermissionRequestText.swift"; sourceTree = "<group>"; };
 		8EC502A0D326473CC8248D76 /* PointAtViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PointAtViews.swift"; path = "DeskShared/PointAtViews.swift"; sourceTree = "<group>"; };
 		162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QuietStandbyToggle.swift"; path = "DeskShared/QuietStandbyToggle.swift"; sourceTree = "<group>"; };
 		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
@@ -373,6 +376,7 @@
 			children = (
 				9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */,
 				7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */,
+				A3459D3013E96C5378C61732 /* PermissionRequestText.swift */,
 				8EC502A0D326473CC8248D76 /* PointAtViews.swift */,
 				162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */,
 				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
@@ -771,6 +775,7 @@
 				E730B645379FB34CC50BE346 /* FileMapStage.swift in Sources */,
 				A031C4144B2981865400260A /* FileMapStyle.swift in Sources */,
 				B9FE0B9FFDF501303460FB9C /* FileMapView.swift in Sources */,
+				E6F3654188F5474E036D4987 /* PermissionRequestText.swift in Sources */,
 				D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */,
 				E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */,
 				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
@@ -847,6 +852,7 @@
 				C098081F5B41848041EF49F1 /* FileMapStage.swift in Sources */,
 				E0E0A368D23274617AF2EA8B /* FileMapStyle.swift in Sources */,
 				C533AFFEE099F372CE8E8714 /* FileMapView.swift in Sources */,
+				1EDEF5B8AAE98C08D7BE9457 /* PermissionRequestText.swift in Sources */,
 				358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */,
 				6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */,
 				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,
