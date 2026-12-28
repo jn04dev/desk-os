@@ -41,9 +41,19 @@ public struct DeskToast: Identifiable, Equatable, Sendable {
 public protocol DeskAlertNotifier: AnyObject {
     func notifyNewDecision(_ card: DecisionCard)
     func notifySpaceBlocked(_ space: Space, prompt: PermissionPrompt?)
+    /// The phone lets the Mac alert alone while somebody is there (JND-146).
+    var holdsAlertsWhileMacActive: Bool { get }
+    /// Exactly these alerts wait from now on, and the system shows them after `delay`.
+    func scheduleAlerts(_ alerts: DeskAlertBatch, after delay: TimeInterval)
+    /// Takes back every shown or waiting alert that has none of these names (`DeskAlertName`).
+    func withdrawAlerts(exceptOpen names: Set<String>)
 }
 
 public extension DeskAlertNotifier {
+    var holdsAlertsWhileMacActive: Bool { false }
+    func scheduleAlerts(_ alerts: DeskAlertBatch, after delay: TimeInterval) {}
+    func withdrawAlerts(exceptOpen names: Set<String>) {}
+
     func notifySpaceBlocked(_ space: Space) {
         notifySpaceBlocked(space, prompt: nil)
     }
@@ -59,7 +69,13 @@ public final class DeskStore {
     public let voice: VoiceSessionController
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
+    /// Past agent sessions and their storage limits (JND-149).
+    public let agentMemory: AgentMemoryStore
     public weak var notifier: DeskAlertNotifier?
+    /// Gets what the widget of the iPhone should show, and nil once this device is unpaired. When nothing needs
+    /// the person, that is a glance with a count of 0.
+    @ObservationIgnored public var onGlance: ((DeskGlance?) -> Void)?
+    @ObservationIgnored private var lastGlance: DeskGlance?
     /// Set on a companion host's store (`CompanionFailover`): being forgotten there drops only that pairing,
     /// not the app's local data.
     @ObservationIgnored var deviceRevocationHandler: (@MainActor () async -> Void)?
@@ -236,6 +252,10 @@ public final class DeskStore {
     public private(set) var showSessionMetadataStrip: Bool = true
     public private(set) var decisionKeyHintsExpanded: Bool = false
     public private(set) var liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
+    public private(set) var showNeedsYouOverlay: Bool = true
+    /// What the floating Needs You panel of the Mac shows.
+    public internal(set) var needsYouOverlay = NeedsYouOverlay()
+    public private(set) var railPreferences: SpaceRailPreferences
 
     // Per-device done-unread & feed bookmarks. Not observed directly (A-07): readers subscribe to
     // `viewedRevision` / `bookmarksRevision`, which change only when the tracked data really changes.
@@ -253,6 +273,12 @@ public final class DeskStore {
     public var reviewQueueNeedsUnlock: Bool = false
     /// Deferred approvals with a request on its way. Their buttons are off until it is answered.
     public internal(set) var approvalsInFlight: Set<String> = []
+    /// Spaces whose settle, wake, pin or move to a group is on its way, by `spaceKey`, and changes of a group.
+    public internal(set) var inboxInFlight: Set<String> = []
+    /// What this device saw last on each decision card.
+    @ObservationIgnored private var decisionLooks: DecisionLookStore
+    /// Tells the server which app wrote a draft.
+    @ObservationIgnored let draftClientId = UUID().uuidString
 
     public var canGoBackInFilePreview: Bool {
         filePreviewHistory.canGoBack
@@ -327,6 +353,10 @@ public final class DeskStore {
     /// When the scheduled hidden-mode flush fires (nil when none is scheduled). Read by tests.
     @ObservationIgnored private(set) var hiddenFlushDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var alertTracker = DeskAlertTracker()
+    @ObservationIgnored private var alertDelivery = DeskAlertDelivery()
+    @ObservationIgnored private var heldAlertTask: Task<Void, Never>?
+    var isRecheckingHeldAlerts: Bool { heldAlertTask != nil }
+    var serverKnowsAttendance: Bool { protocolSnapshot.attendance != nil }
     @ObservationIgnored private var optimisticExpiryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var answeredPromptExpiryTasks: [PromptKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastAnswerTap: (key: PromptKey, at: ContinuousClock.Instant)?
@@ -342,6 +372,7 @@ public final class DeskStore {
         static let autoFollowVoice = "desk.ios.autoFollowVoice"
         static let speakReplies = "desk.ios.speakReplies"
         static let echoGuardEnabled = "desk.ios.echoGuardEnabled"
+        static let quietStandby = "desk.ios.quietStandby"
         static let geminiVoiceName = "desk.ios.geminiVoiceName"
         static let geminiSpeakingRate = "desk.ios.geminiSpeakingRate"
     }
@@ -370,6 +401,7 @@ public final class DeskStore {
         self.snapshotStream = SnapshotStreamClient(api: self.api, wsFactory: wsFactory)
         self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
         self.masterFiles = MasterFileIndexStore(api: self.api)
+        self.agentMemory = AgentMemoryStore(api: self.api)
         self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
         self.defaults = defaults
         self.nowProvider = nowProvider
@@ -380,6 +412,8 @@ public final class DeskStore {
         self.feedPrefetchDelay = feedPrefetchDelay
         self.hydratedFeedLRU = SpaceFeedLRUCache(capacity: hydratedFeedLRUCapacity)
         self.viewedTracker = SpaceViewedTracker(defaults: defaults)
+        self.decisionLooks = DecisionLookStore(defaults: defaults)
+        self.railPreferences = SpaceRailPreferences.load(from: defaults)
         self.bookmarkStore = FeedBookmarkStore(defaults: defaults)
         self.hasVisibleBookmarks = !self.bookmarkStore.visibleBookmarks(
             canAccessLocalSpaces: false,
@@ -393,6 +427,7 @@ public final class DeskStore {
         self.showSessionMetadataStrip = featureSettings.showSessionMetadataStrip
         self.decisionKeyHintsExpanded = featureSettings.decisionKeyHintsExpanded
         self.liveVoiceVolume = featureSettings.liveVoiceVolume
+        self.showNeedsYouOverlay = featureSettings.showNeedsYouOverlay
         self.voice.setPlaybackVolume(featureSettings.liveVoiceVolume)
 
         if let rawAppearance = defaults.string(forKey: DefaultsKeys.appearance),
@@ -408,6 +443,7 @@ public final class DeskStore {
         if defaults.object(forKey: DefaultsKeys.echoGuardEnabled) != nil {
             self.voice.setEchoGuardEnabled(defaults.bool(forKey: DefaultsKeys.echoGuardEnabled))
         }
+        self.voice.setQuietStandby(defaults.bool(forKey: DefaultsKeys.quietStandby))
         self.voice.preferredVoiceName = defaults.string(forKey: DefaultsKeys.geminiVoiceName)
         self.voice.preferredSpeakingRate = defaults.string(forKey: DefaultsKeys.geminiSpeakingRate)
         self.voice.workHandler = { [weak self] event in
@@ -599,10 +635,16 @@ public final class DeskStore {
 
     // MARK: - Waiting Spaces, Done-Unread & Fleet Rollup
 
+    /// A settled Space waits for nobody until something new brings it back.
+    private var unsettledSpaces: [Space] {
+        let settled = Set(snapshot.inbox?.settled.map(\.workspaceId) ?? [])
+        return settled.isEmpty ? sortedSpaces : sortedSpaces.filter { !settled.contains($0.workspaceId) }
+    }
+
     public var waitingSpaces: [WaitingSpaceEntry] {
         _ = viewedRevision
         return SpaceAttentionEvaluator.waitingSpaces(
-            spaces: sortedSpaces,
+            spaces: unsettledSpaces,
             lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
             canAccessLocalSpaces: canAccessLocalSpaces,
             lastLockAt: viewedTracker.lastLockAt
@@ -616,7 +658,7 @@ public final class DeskStore {
     public var fleetRollup: FleetRollupSummary {
         _ = viewedRevision
         return SpaceAttentionEvaluator.fleetRollup(
-            spaces: sortedSpaces,
+            spaces: unsettledSpaces,
             lastViewedAt: { self.viewedTracker.lastViewedAt(for: $0) },
             canAccessLocalSpaces: canAccessLocalSpaces,
             lastLockAt: viewedTracker.lastLockAt
@@ -665,6 +707,40 @@ public final class DeskStore {
         selectSpace(target)
         selectedTab = .feed
         return target
+    }
+
+    // MARK: - Privacy of card content
+
+    /// Whether a card's content is private: its own flag says so, or its Space holds anything private or is
+    /// not known here (any more). This decides how a copy is handled. It does not subscribe the caller to
+    /// `snapshot`.
+    public func isPrivate(_ prompt: PermissionPrompt) -> Bool {
+        prompt.local || isPrivateSpace(prompt.spaceKey)
+    }
+
+    public func isPrivate(_ card: DecisionCard) -> Bool {
+        card.local || isPrivateSpace(card.spaceKey)
+    }
+
+    public func isPrivate(_ item: ReviewQueueItem) -> Bool {
+        if item.local { return true }
+        // A task need not belong to a Space. Stricter than `resolveReviewQueueSpace`, which only picks where
+        // a tap leads: an id is never replaced by the label, and every Space the name fits must be public.
+        let names = [item.spaceId, item.spaceLabel].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let name = names.first(where: { !$0.isEmpty }) else { return false }
+        let spaces = untrackedSnapshot.spaces.filter {
+            $0.spaceKey == name || $0.workspaceId == name || $0.label.caseInsensitiveCompare(name) == .orderedSame
+        }
+        return spaces.isEmpty || spaces.contains(where: \.isPrivateLocal)
+    }
+
+    /// `content` is the artifact as loaded, which carries a flag of its own.
+    public func isPrivate(_ artifact: ArtifactPreview, content: ArtifactContentResponse) -> Bool {
+        artifact.local || content.local == true || isPrivateSpace(artifact.spaceKey)
+    }
+
+    private func isPrivateSpace(_ spaceKey: String) -> Bool {
+        untrackedSnapshot.spaces.first { $0.spaceKey == spaceKey }?.isPrivateLocal ?? true
     }
 
     // MARK: - Feed Bookmarks
@@ -822,6 +898,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -872,6 +949,7 @@ public final class DeskStore {
         snapshotStreamGeneration &+= 1
         isLocalUnlocked = false
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -911,6 +989,7 @@ public final class DeskStore {
         clearAllOptimisticSends()
         composerDrafts.clearAll()
         viewedTracker.clearAll(defaults: defaults)
+        decisionLooks.clearAll(defaults: defaults)
         viewedRevision &+= 1
         bookmarkStore.clearAll(defaults: defaults)
         lastBookmarkScrubState = nil
@@ -954,6 +1033,7 @@ public final class DeskStore {
         activeFilePreviewRequest = nil
         filePreviewHistory.clear()
         masterFiles.reset()
+        agentMemory.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         isLoadingRoadmap = false
@@ -979,6 +1059,12 @@ public final class DeskStore {
         pairedDevicesError = nil
         pairedDevicesGeneration &+= 1
         alertTracker.reset()
+        needsYouOverlay.dismissAll()
+        alertDelivery = DeskAlertDelivery()
+        recheckHeldAlerts()
+        notifier?.withdrawAlerts(exceptOpen: [])
+        lastGlance = nil
+        onGlance?(nil)
     }
 
     private func startSnapshotStream() async {
@@ -1176,6 +1262,7 @@ public final class DeskStore {
         clearAnsweredPrompts()
         composerDrafts.clearDrafts(for: privateSpaceKeys)
         viewedTracker.scrubPrivateOnLock(privateSpaceKeys: privateSpaceKeys, at: nowProvider(), defaults: defaults)
+        decisionLooks.scrubPrivate()
         viewedRevision &+= 1
         bookmarkStore.scrubLocalBookmarks(privateSpaceKeys: privateSpaceKeys, defaults: defaults)
         hydratedFeedLRU.scrubPrivate(privateSpaceKeys: privateSpaceKeys)
@@ -1186,6 +1273,7 @@ public final class DeskStore {
             activeFilePreviewRequest = nil
             filePreviewHistory.clear()
             masterFiles.reset()
+            agentMemory.reset()
         }
         dropPrivateContentCopies()
         DeskArtifactExporter.cleanupAll()
@@ -1293,8 +1381,16 @@ public final class DeskStore {
 
     /// Synchronously scrubs private local Space content from the in-memory snapshot when locking.
     public static func redactedSnapshotForLockedState(_ snap: DeskSnapshot) -> DeskSnapshot {
+        let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
+        // A public Space quotes the open decisions that name it in its checklist, hidden ones included. The
+        // server sends a clean checklist with the next snapshot.
+        let quotesHiddenCard = Set(
+            snap.openDecisions.filter { snap.isPrivateCard($0, privateSpaceKeys: privateSpaceKeys) }.map(\.spaceKey)
+        )
         let redactedSpaces = snap.spaces.map { space -> Space in
-            guard space.isPrivateLocal else { return space }
+            guard space.isPrivateLocal else {
+                return quotesHiddenCard.contains(space.spaceKey) ? copySpace(space, feed: space.feed, checklist: []) : space
+            }
             return Space(
                 spaceKey: space.spaceKey,
                 workspaceId: space.workspaceId,
@@ -1346,10 +1442,9 @@ public final class DeskStore {
                 feedTruncated: false
             )
         }
-        let privateSpaceKeys = Set(snap.spaces.filter(\.isPrivateLocal).map(\.spaceKey))
         let redactedPerms = snap.permissions.filter { !$0.local && !privateSpaceKeys.contains($0.spaceKey) }
         let redactedDecisions = snap.decisions.map { d -> DecisionCard in
-            guard d.local || privateSpaceKeys.contains(d.spaceKey) else { return d }
+            guard snap.isPrivateCard(d, privateSpaceKeys: privateSpaceKeys) else { return d }
             let hidden = "[Private local decision hidden while locked]"
             return DecisionCard(
                 id: d.id,
@@ -1454,7 +1549,11 @@ public final class DeskStore {
             telemetry: redactedTelemetry,
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
             approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
-            security: snap.security
+            inbox: snap.inbox?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
+            spaceGroups: snap.spaceGroups?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
+            decisionThreads: snap.decisionThreads?.redacted(publicDecisionIds: snap.publicDecisionIds),
+            security: snap.security,
+            attendance: snap.attendance
         )
     }
 
@@ -1785,6 +1884,11 @@ public final class DeskStore {
         defaults.set(enabled, forKey: DefaultsKeys.speakReplies)
     }
 
+    public func setQuietStandby(_ enabled: Bool) {
+        voice.setQuietStandby(enabled)
+        defaults.set(enabled, forKey: DefaultsKeys.quietStandby)
+    }
+
     public func setEchoGuardEnabled(_ enabled: Bool) {
         voice.setEchoGuardEnabled(enabled)
         defaults.set(enabled, forKey: DefaultsKeys.echoGuardEnabled)
@@ -1824,6 +1928,27 @@ public final class DeskStore {
             slice.updateShowTurnReceipts(enabled)
         }
     }
+
+    public func setShowNeedsYouOverlay(_ enabled: Bool) {
+        showNeedsYouOverlay = enabled
+        defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showNeedsYouOverlay)
+    }
+
+    public func setRailPreferences(_ next: SpaceRailPreferences) {
+        guard railPreferences != next else { return }
+        railPreferences = next
+        next.save(to: defaults)
+    }
+
+    /// What this device saw on the card of `decisionId` the last time, or nil when it never showed it.
+    public func lastLook(atDecision decisionId: String) -> DecisionLook? { decisionLooks[decisionId] }
+
+    public func recordLook(at thread: DecisionThread) {
+        let isPrivate = isPrivateDecision(thread.decisionId)
+        decisionLooks.record(DecisionLook(thread), for: thread.decisionId, isPrivate: isPrivate, defaults: defaults)
+    }
+
+    func isPrivateDecision(_ decisionId: String) -> Bool { !untrackedSnapshot.publicDecisionIds.contains(decisionId) }
 
     public func setShowAgentOptionButtons(_ enabled: Bool) {
         showAgentOptionButtons = enabled
@@ -2357,7 +2482,11 @@ public final class DeskStore {
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
-            security: snapshot.security
+            inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
+            decisionThreads: snapshot.decisionThreads,
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
         syncFeedSlices(from: snapshot)
 
@@ -2399,7 +2528,11 @@ public final class DeskStore {
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
-            security: snapshot.security
+            inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
+            decisionThreads: snapshot.decisionThreads,
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
         syncFeedSlices(from: snapshot)
     }
@@ -2752,7 +2885,11 @@ public final class DeskStore {
                 telemetry: wireSnap.telemetry,
                 reviewQueue: wireSnap.reviewQueue,
                 approvals: wireSnap.approvals,
-                security: wireSnap.security
+                inbox: wireSnap.inbox,
+                spaceGroups: wireSnap.spaceGroups,
+                decisionThreads: wireSnap.decisionThreads,
+                security: wireSnap.security,
+                attendance: wireSnap.attendance
             )
             : wireSnap
 
@@ -2970,7 +3107,7 @@ public final class DeskStore {
         progress.observe(spaces: untrackedSnapshot.spaces, viewedKey: effectiveSelectedSpaceKey)
     }
 
-    private static func copySpace(_ space: Space, feed: [FeedItem]) -> Space {
+    private static func copySpace(_ space: Space, feed: [FeedItem], checklist: [ChecklistItem]? = nil) -> Space {
         Space(
             spaceKey: space.spaceKey,
             workspaceId: space.workspaceId,
@@ -2980,7 +3117,7 @@ public final class DeskStore {
             focused: space.focused,
             status: space.status,
             summary: space.summary,
-            checklist: space.checklist,
+            checklist: checklist ?? space.checklist,
             checklistSource: space.checklistSource,
             ctxPct: space.ctxPct,
             activeOffload: space.activeOffload,
@@ -3015,12 +3152,44 @@ public final class DeskStore {
 
     private func detectAndDispatchLocalAlerts(_ snap: DeskSnapshot) {
         let batch = alertTracker.ingest(snap)
-        guard !batch.isEmpty else { return }
-        for card in batch.newDecisions {
-            notifier?.notifyNewDecision(card)
+        var overlay = needsYouOverlay
+        overlay.ingest(batch, snapshot: snap, tracker: alertTracker)
+        if overlay != needsYouOverlay { needsYouOverlay = overlay }
+        // No glance means a server without Herdr, which says nothing about any Space. The last one stays, with its
+        // time. A Space that closes or turns private always brings a new one.
+        if let onGlance, let glance = DeskGlance(snap, now: nowProvider()), glance.isWorthShowing(after: lastGlance) {
+            lastGlance = glance
+            onGlance(glance)
         }
-        for blocked in batch.newBlockers {
-            notifier?.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
+        guard let notifier else { return }
+        let step = alertDelivery.ingest(snap, holds: notifier.holdsAlertsWhileMacActive, now: nowProvider())
+        if let open = step.openNames { notifier.withdrawAlerts(exceptOpen: open) }
+        if let waiting = step.ringLater { notifier.scheduleAlerts(waiting, after: DeskAlertDelivery.failOpenDelay) }
+        for card in step.ring.newDecisions {
+            notifier.notifyNewDecision(card)
+        }
+        for blocked in step.ring.newBlockers {
+            notifier.notifySpaceBlocked(blocked.space, prompt: blocked.prompt)
+        }
+        recheckHeldAlerts()
+    }
+
+    /// A quiet fleet sends nothing, so a waiting alert asks the server itself whether the Mac is still in
+    /// use. Without an answer nothing puts the alert off, and iOS shows it.
+    private func recheckHeldAlerts() {
+        guard alertDelivery.isHolding(at: nowProvider()) else {
+            heldAlertTask?.cancel()
+            heldAlertTask = nil
+            return
+        }
+        guard heldAlertTask == nil else { return }
+        heldAlertTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(DeskAlertDelivery.recheckInterval))
+            guard !Task.isCancelled, let self else { return }
+            await self.refreshNow()
+            guard !Task.isCancelled else { return }
+            self.heldAlertTask = nil
+            self.recheckHeldAlerts()
         }
     }
 
@@ -3612,7 +3781,11 @@ public final class DeskStore {
             telemetry: snapshot.telemetry,
             reviewQueue: nextQueue,
             approvals: snapshot.approvals,
-            security: snapshot.security
+            inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
+            decisionThreads: snapshot.decisionThreads,
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
     }
 
@@ -3621,7 +3794,7 @@ public final class DeskStore {
         guard let current = snapshot.approvals else { return }
         let next = current.replacing(item)
         guard next != current else { return }
-        snapshot = snapshot.replacingApprovals(next)
+        snapshot = snapshot.replacing(approvals: next)
     }
 
     // MARK: - Read-Only Linear Roadmap

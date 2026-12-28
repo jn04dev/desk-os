@@ -52,6 +52,9 @@ struct MacAgendaRail: View {
     @State private var newTaskTitle = ""
     @State private var undoQueue = DeskUndoableActionQueue()
     @State private var selectedRow: MacAgendaRailRow?
+    @State private var isCalendarOpen = false
+    /// Opens once the calendar is gone, as a view shows one sheet at a time.
+    @State private var rowAfterCalendar: MacAgendaRailRow?
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacAgendaRail")
@@ -118,6 +121,26 @@ struct MacAgendaRail: View {
             if !expanded, !router.sidebars.isHiddenForPreview(.agenda) { undoQueue.commitNow() }
         }
         .accessibilityIdentifier("desk.telemetry-agenda-rail")
+        .sheet(isPresented: $isCalendarOpen) {
+            selectedRow = rowAfterCalendar
+            rowAfterCalendar = nil
+        } content: {
+            SpaceCalendarView(
+                store: store,
+                onOpenSpace: { key in
+                    isCalendarOpen = false
+                    openSpace(key)
+                },
+                onOpenAgendaItem: { item in
+                    rowAfterCalendar = .review(item)
+                    isCalendarOpen = false
+                },
+                onClose: { isCalendarOpen = false }
+            )
+            .frame(width: 940, height: 640)
+            .environment(\.deskPalette, palette)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
         .sheet(item: $selectedRow) { row in
             MacAgendaDetailSheet(
                 store: store,
@@ -192,6 +215,18 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.inkPrimary)
             Spacer()
             MacRailVoiceBadge(store: store)
+            if store.hasSpaceInbox {
+                Button { isCalendarOpen = true } label: {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open the calendar of settled Spaces")
+                .accessibilityLabel("Calendar")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -292,7 +327,7 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.blocked)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 5) {
-                Text(prompt.promptText)
+                Text(MarkdownFeedSegment.previewText(of: prompt.promptText))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(3)
@@ -354,12 +389,12 @@ struct MacAgendaRail: View {
                 .foregroundStyle(palette.accent)
                 .padding(.top, 1.5)
             VStack(alignment: .leading, spacing: 5) {
-                Text(card.question)
+                Text(MarkdownFeedSegment.previewText(of: card.question))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(3)
                 if !card.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, card.text != card.question {
-                    Text(card.text)
+                    Text(MarkdownFeedSegment.previewText(of: card.text))
                         .font(.system(size: 10.5))
                         .foregroundStyle(palette.inkSecondary)
                         .lineLimit(3)
@@ -907,6 +942,15 @@ private struct MacAgendaDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     detailBody
+                    if case .decision(let card) = row {
+                        DecisionThreadView(store: store, card: card) { text in
+                            let recorded = await store.reportingFailure(fallback: "Could not send that answer.") {
+                                await store.answerDecision(card, yes: false, customAnswer: text)
+                            }
+                            if recorded { close() }
+                            return recorded
+                        }
+                    }
                     HStack(spacing: 8) {
                         if let spaceKey, !isOpenQuestion {
                             Button("Jump to Space") {
@@ -933,7 +977,7 @@ private struct MacAgendaDetailSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 520, height: 420)
+        .frame(width: 560, height: isDecision ? 620 : 420)
         .background(palette.surface)
         .onAppear { replyText = initialReply }
     }
@@ -942,25 +986,32 @@ private struct MacAgendaDetailSheet: View {
     private var detailBody: some View {
         switch row {
         case .permission(let prompt):
-            Text(prompt.promptText)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(palette.inkPrimary)
+            MacTableAwareText(text: prompt.promptText, isLocal: store.isPrivate(prompt)) {
+                Text(prompt.promptText)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.inkPrimary)
+            }
             metadata("Space", prompt.spaceLabel)
             metadata("Agent", prompt.agent.rawValue.uppercased())
             metadata("Detected", timestamp(prompt.detectedAt))
         case .decision(let card):
-            Text(card.text.isEmpty ? card.question : card.text)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.inkPrimary)
-            metadata("Question", card.question)
+            let text = card.text.isEmpty ? card.question : card.text
+            MacTableAwareText(text: text, isLocal: store.isPrivate(card)) {
+                Text(text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.inkPrimary)
+            }
+            metadata("Question", MarkdownFeedSegment.previewText(of: card.question))
             metadata("Space", card.space)
             metadata("Priority", "Decision")
             metadata("Source", card.groupLabel)
             metadata("Timestamp", card.since ?? "Unknown")
         case .review(let item):
-            Text(item.subtitle ?? item.title)
-                .font(.system(size: 14))
-                .foregroundStyle(palette.inkPrimary)
+            MacTableAwareText(text: item.subtitle ?? item.title, isLocal: store.isPrivate(item)) {
+                Text(item.subtitle ?? item.title)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.inkPrimary)
+            }
             metadata("Priority", item.priority.rawValue.capitalized)
             metadata("Source", item.source ?? item.kind.rawValue)
             metadata("Timestamp", timestamp(item.updatedAt))
@@ -1021,6 +1072,11 @@ private struct MacAgendaDetailSheet: View {
     /// A prompt that wants a written answer, not an Allow or Deny.
     private var isOpenQuestion: Bool {
         if case .permission(let prompt) = row { return !prompt.offersAllowDeny }
+        return false
+    }
+
+    private var isDecision: Bool {
+        if case .decision = row { return true }
         return false
     }
 

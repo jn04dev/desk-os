@@ -442,6 +442,7 @@ private struct MasterFileRow: View {
             Button {
                 // The server lists files only after an unlock, so their paths count as private.
                 DeskIOSClipboard.copy(item.path, isLocal: true)
+                IOSCopiedPill.shared.show()
             } label: {
                 Label("Copy Path", systemImage: "doc.on.doc")
             }

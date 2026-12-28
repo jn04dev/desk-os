@@ -36,7 +36,8 @@ struct DeskChromeStateTests {
         local: Bool = false,
         updatedAt: Double = 1_000,
         feedTotalCount: Int? = nil,
-        feedTruncated: Bool? = nil
+        feedTruncated: Bool? = nil,
+        checklist: [ChecklistItem] = []
     ) -> Space {
         Space(
             spaceKey: key,
@@ -47,7 +48,7 @@ struct DeskChromeStateTests {
             focused: false,
             status: status,
             summary: "Summary \(key)",
-            checklist: [],
+            checklist: checklist,
             checklistSource: .live,
             ctxPct: 42,
             activeOffload: nil,
@@ -107,6 +108,7 @@ struct DeskChromeStateTests {
         rolloverCandidates: [RolloverCandidate] = [],
         reviewQueue: ReviewQueueSummary? = .empty,
         generatedAt: Double = 1_000,
+        herdrOnline: Bool = true,
         security: SnapshotSecurityPolicy = .defaultPolicy
     ) -> DeskSnapshot {
         DeskSnapshot(
@@ -114,7 +116,7 @@ struct DeskChromeStateTests {
             generatedAt: generatedAt,
             port: 8766,
             portKind: .remote,
-            herdrOnline: true,
+            herdrOnline: herdrOnline,
             herdrError: nil,
             spaces: spaces,
             decisions: decisions,
@@ -127,13 +129,13 @@ struct DeskChromeStateTests {
         )
     }
 
-    static func decision(_ id: String, spaceKey: String, status: DecisionStatus = .open) -> DecisionCard {
+    static func decision(_ id: String, spaceKey: String, paneId: String? = nil, status: DecisionStatus = .open) -> DecisionCard {
         DecisionCard(
             id: id,
             space: spaceKey.uppercased(),
             spaceKey: spaceKey,
             boundary: "deploy",
-            paneId: "w-\(spaceKey):p1",
+            paneId: paneId ?? "w-\(spaceKey):p1",
             question: "Ship?",
             text: "Ship?",
             ifYes: "Ships",

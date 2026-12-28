@@ -145,14 +145,14 @@ struct MacWorkspaceView: View {
             Text("Starts a fresh lead session with handover state and closes the old tab.")
         }
         .confirmationDialog(
-            "Close Space \(router.closingSpace?.label ?? "")?",
+            "Retire Space \(router.closingSpace?.label ?? "")?",
             isPresented: Binding(
                 get: { router.closingSpace != nil },
                 set: { if !$0 { router.closingSpace = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("Close Space", role: .destructive) {
+            Button("Retire Space", role: .destructive) {
                 if let target = router.closingSpace {
                     router.closingSpace = nil
                     Task {
@@ -167,7 +167,7 @@ struct MacWorkspaceView: View {
                 router.closingSpace = nil
             }
         } message: {
-            Text("Closes the Space workspace cleanly in Herdr. Active work will prompt before force-closing.")
+            Text("Ends its agents and closes the workspace in Herdr. To only take it out of the inbox, settle it instead. Desk asks again before it stops active work.")
         }
         .confirmationDialog(
             "Force-Close Active Space \(router.forceCloseSpace?.label ?? "")?",
@@ -956,7 +956,7 @@ private struct MacSpaceTopBar: View {
                             Button(role: .destructive) {
                                 router.closingSpace = store.liveSpace(forKey: space.spaceKey)
                             } label: {
-                                Label("Close Space...", systemImage: "xmark.circle")
+                                Label("Retire Space...", systemImage: "archivebox")
                             }
                         }
                     } label: {
@@ -1161,6 +1161,7 @@ private struct MacSidebarView: View {
     @Bindable var router: DeskMacRouter
     @Environment(\.deskPalette) private var palette
     @State private var dropTargetWorkspaceId: String?
+    @State private var groupPrompt: SpaceGroupPrompt?
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacSidebarView")
@@ -1220,6 +1221,16 @@ private struct MacSidebarView: View {
                             .tracking(1.0)
                             .foregroundStyle(palette.inkTertiary)
                         Spacer()
+                        if store.hasSpaceGroups, !store.railPreferences.isFlat {
+                            NewGroupButton(size: 20) { groupPrompt = .create(spaceKey: nil) }
+                                .font(.system(size: 11, weight: .semibold))
+                                .buttonStyle(.plain)
+                        }
+                        if store.hasSpaceInbox {
+                            FlatListToggle(store: store, size: 20)
+                                .font(.system(size: 11, weight: .semibold))
+                                .buttonStyle(.plain)
+                        }
                         Button {
                             router.showCreateSpace = true
                         } label: {
@@ -1261,27 +1272,22 @@ private struct MacSidebarView: View {
                             .foregroundStyle(palette.inkTertiary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
+                    } else if let sections = store.chrome.inboxSections, !store.railPreferences.isFlat {
+                        // ⌘1 to ⌘9 keep the fixed order of the flat list, whatever section a Space is in.
+                        let places = Dictionary(orderedSpaces.enumerated().map { ($1.spaceKey, $0) }, uniquingKeysWith: { first, _ in first })
+                        SpaceInboxSectionsView(
+                            sections: sections,
+                            preferences: store.railPreferences,
+                            onChangePreferences: { store.setRailPreferences($0) },
+                            groupActions: SpaceGroupActions(store: store) { groupPrompt = $0 }
+                        ) { spaceKey in
+                            if let summary = store.chrome.summary(for: spaceKey), let index = places[spaceKey] {
+                                row(summary, index: index, totalCount: orderedSpaces.count, canReorder: false)
+                            }
+                        }
                     } else {
-                        // Each row observes only its own Space summary: a change in one Space
-                        // re-runs that row alone, and feed-only updates re-run none.
                         ForEach(Array(orderedSpaces.enumerated()), id: \.element.spaceKey) { index, summary in
-                            MacSidebarSpaceRow(
-                                store: store,
-                                router: router,
-                                space: summary,
-                                index: index,
-                                totalCount: orderedSpaces.count,
-                                shortcutIndex: index < 9 ? index + 1 : nil,
-                                isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
-                                setDropTarget: { workspaceId, targeted in
-                                    if targeted {
-                                        dropTargetWorkspaceId = workspaceId
-                                    } else if dropTargetWorkspaceId == workspaceId {
-                                        dropTargetWorkspaceId = nil
-                                    }
-                                }
-                            )
-                            .equatable()
+                            row(summary, index: index, totalCount: orderedSpaces.count, canReorder: true)
                         }
                     }
                 }
@@ -1334,6 +1340,32 @@ private struct MacSidebarView: View {
             .padding(.vertical, 9)
         }
         .background(palette.sidebarBG)
+        .modifier(SpaceGroupPrompts(store: store, prompt: $groupPrompt))
+    }
+
+    /// Each row observes only its own Space summary: a change in one Space re-runs that row alone, and
+    /// feed-only updates re-run none.
+    private func row(_ summary: SpaceChromeSummary, index: Int, totalCount: Int, canReorder: Bool) -> some View {
+        MacSidebarSpaceRow(
+            store: store,
+            router: router,
+            space: summary,
+            index: index,
+            totalCount: totalCount,
+            canReorder: canReorder,
+            canGroup: !canReorder && store.hasSpaceGroups,
+            shortcutIndex: index < 9 ? index + 1 : nil,
+            isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
+            setDropTarget: { workspaceId, targeted in
+                if targeted {
+                    dropTargetWorkspaceId = workspaceId
+                } else if dropTargetWorkspaceId == workspaceId {
+                    dropTargetWorkspaceId = nil
+                }
+            },
+            onGroupPrompt: { groupPrompt = $0 }
+        )
+        .equatable()
     }
 }
 
@@ -1346,15 +1378,23 @@ private struct MacSidebarSpaceRow: View, Equatable {
     let space: SpaceChromeSummary
     let index: Int
     let totalCount: Int
+    /// Only the flat list has an order of its own to change.
+    let canReorder: Bool
+    /// In the inbox a Space is dragged into a group instead.
+    let canGroup: Bool
     let shortcutIndex: Int?
     let isDropTarget: Bool
     let setDropTarget: (_ workspaceId: String, _ targeted: Bool) -> Void
+    let onGroupPrompt: (SpaceGroupPrompt) -> Void
     @Environment(\.deskPalette) private var palette
+    @State private var isHovered = false
 
     nonisolated static func == (lhs: MacSidebarSpaceRow, rhs: MacSidebarSpaceRow) -> Bool {
         lhs.space === rhs.space
             && lhs.index == rhs.index
             && lhs.totalCount == rhs.totalCount
+            && lhs.canReorder == rhs.canReorder
+            && lhs.canGroup == rhs.canGroup
             && lhs.shortcutIndex == rhs.shortcutIndex
             && lhs.isDropTarget == rhs.isDropTarget
     }
@@ -1366,13 +1406,16 @@ private struct MacSidebarSpaceRow: View, Equatable {
             return false
         }()
         let isVoiceTarget = store.voice.isOpen && store.voice.targetSpaceKey == space.spaceKey
-        let attention = space.attention
+        // A settled Space asks for nothing.
+        let attention = space.settledOutcome == nil ? space.attention : nil
         let hasCue = attention != nil || space.openDecisionCount > 0
+        let showsChips = isHovered && store.hasSpaceInbox && space.settledOutcome == nil
         let showPreview = store.showSpacePreviewAndBranch
         let meta = space.primaryPaneMetadata
         let cleanBranch = showPreview ? meta.gitBranch : nil
         let cleanLastLine = showPreview ? space.lastLine?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        let hasSidebarMetaRow = meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false)
+        let groupTag = canGroup ? space.awayFromGroup : nil
+        let hasSidebarMetaRow = groupTag != nil || meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false)
         let rowBorderColor: Color = {
             if let attention {
                 return attention == .blocked ? palette.blocked.opacity(0.48) : palette.working.opacity(0.45)
@@ -1421,7 +1464,15 @@ private struct MacSidebarSpaceRow: View, Equatable {
 
                     Spacer(minLength: 4)
 
-                    if attention == .blocked {
+                    if showsChips {
+                        // The chips lie over the row, as a button inside this button would not get the click.
+                        SpaceOutcomeChips(isCompact: true, isBusy: false, onChoose: { _ in }).hidden()
+                    } else if let outcome = space.settledOutcome {
+                        Image(systemName: outcome.symbolName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.color(for: outcome))
+                            .help("Settled as \(outcome.title)")
+                    } else if attention == .blocked {
                         Circle()
                             .fill(palette.blocked)
                             .frame(width: 6, height: 6)
@@ -1448,6 +1499,10 @@ private struct MacSidebarSpaceRow: View, Equatable {
 
                 if hasSidebarMetaRow {
                     HStack(spacing: 5) {
+                        if let groupTag {
+                            SpaceGroupTag(name: groupTag, isWaiting: !space.isPinned && space.settledOutcome == nil)
+                        }
+
                         if let headline = meta.primaryModelHeadline {
                             Text(headline)
                                 .font(.system(size: 10, design: .monospaced))
@@ -1511,7 +1566,17 @@ private struct MacSidebarSpaceRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .draggable(space.workspaceId) {
+        .overlay(alignment: .topTrailing) {
+            if showsChips {
+                SpaceOutcomeChips(isCompact: true, isBusy: store.inboxInFlight.contains(space.spaceKey)) { outcome in
+                    Task { await store.settleSpace(space, as: outcome) }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, (hasSidebarMetaRow || (cleanLastLine?.isEmpty == false)) ? 7.5 : 6.5)
+            }
+        }
+        .onHover { isHovered = $0 }
+        .modifier(RailDrag(item: canReorder || canGroup ? .space(workspaceId: space.workspaceId) : nil) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(palette.color(for: space.status))
@@ -1524,21 +1589,21 @@ private struct MacSidebarSpaceRow: View, Equatable {
             .padding(.vertical, 6)
             .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.accent.opacity(0.6), lineWidth: 1))
-        }
-        .dropDestination(for: String.self) { items, _ in
+        })
+        .modifier(SpaceReorderDrop(isEnabled: canReorder) { sourceWorkspaceId in
             setDropTarget(space.workspaceId, false)
-            guard let sourceWorkspaceId = items.first, sourceWorkspaceId != space.workspaceId else {
-                return false
-            }
+            guard sourceWorkspaceId != space.workspaceId else { return false }
             Task {
                 await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
             }
             return true
-        } isTargeted: { targeted in
+        } onTargeted: { targeted in
             setDropTarget(space.workspaceId, targeted)
-        }
+        })
         .contextMenu {
-            if totalCount > 1 {
+            SpaceInboxMenuItems(store: store, space: space)
+            SpaceGroupMenuItems(store: store, space: space, ask: onGroupPrompt)
+            if canReorder, totalCount > 1 {
                 if index > 0 {
                     Button {
                         moveSpace(delta: -1)
@@ -1586,7 +1651,7 @@ private struct MacSidebarSpaceRow: View, Equatable {
             }
             if !space.isProtectedSystemSpace {
                 Divider()
-                Button("Close Space...", role: .destructive) {
+                Button("Retire Space...", role: .destructive) {
                     router.closingSpace = store.liveSpace(forKey: space.spaceKey)
                 }
             }

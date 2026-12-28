@@ -6,8 +6,6 @@ import SwiftUI
 /// (suppressing clipboard history managers & Universal Clipboard sync) and clears on lock.
 @MainActor
 enum DeskMacClipboard {
-    private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-    private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private static var lastLocalChangeCount: Int?
 
     static func copy(_ text: String, isLocal: Bool) {
@@ -15,12 +13,17 @@ enum DeskMacClipboard {
         pb.clearContents()
         pb.setString(text, forType: .string)
         if isLocal {
-            pb.setData(Data(), forType: concealedType)
-            pb.setData(Data(), forType: transientType)
+            MacPrivatePasteboard.markPrivate(pb)
             lastLocalChangeCount = pb.changeCount
         } else {
             lastLocalChangeCount = nil
         }
+    }
+
+    static func copyPNG(_ png: Data, isLocal: Bool) {
+        let pb = NSPasteboard.general
+        MacPrivatePasteboard.writePNG(png, isLocal: isLocal, to: pb)
+        lastLocalChangeCount = isLocal ? pb.changeCount : nil
     }
 
     static func clearIfLocalCopied() {
@@ -705,7 +708,7 @@ struct MacBookmarksSheet: View {
                     .foregroundStyle(palette.inkTertiary)
             }
 
-            Text(bookmark.text)
+            Text(MarkdownFeedSegment.previewText(of: bookmark.text))
                 .font(.system(size: 12.5, design: bookmark.role == .activity ? .monospaced : .default))
                 .foregroundStyle(palette.inkPrimary)
                 .lineLimit(5)
@@ -714,7 +717,7 @@ struct MacBookmarksSheet: View {
             HStack(spacing: 10) {
                 Button {
                     DeskMacClipboard.copy(bookmark.text, isLocal: bookmark.local)
-                    store.showToast(bookmark.local ? "Copied privately (concealed)" : "Copied output")
+                    MacCopiedPill.shared.show()
                 } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                         .font(.system(size: 11.5, weight: .medium))

@@ -310,8 +310,7 @@ private struct DecisionCardRow: View {
     let onSelectSpace: () -> Void
     @Environment(\.deskPalette) private var palette
 
-    @State private var customReply = ""
-    @State private var showCustomInput = false
+    @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
     @State private var isSubmitting = false
 
     var body: some View {
@@ -353,26 +352,32 @@ private struct DecisionCardRow: View {
                     .foregroundStyle(palette.inkTertiary)
             }
 
-            Text(card.question)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(card.status == .open ? palette.inkPrimary : palette.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            IOSTableAwareText(text: card.question, isLocal: store.isPrivate(card)) {
+                Text(card.question)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(card.status == .open ? palette.inkPrimary : palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let rec = card.recommendation, !rec.isEmpty, card.status == .open {
                 HStack(alignment: .top, spacing: 5) {
                     Text("Rec:")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(palette.working)
-                    Text(rec)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.inkSecondary)
+                    IOSTableAwareText(text: rec, isLocal: store.isPrivate(card)) {
+                        Text(rec)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
                 }
             }
 
             if let reason = card.reason, !reason.isEmpty, card.status == .open {
-                Text(reason)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.inkSecondary)
+                IOSTableAwareText(text: reason, isLocal: store.isPrivate(card)) {
+                    Text(reason)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.inkSecondary)
+                }
             }
 
             if card.status == .open {
@@ -386,6 +391,13 @@ private struct DecisionCardRow: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.inkTertiary)
                 }
+
+                DecisionThreadView(
+                    store: store,
+                    card: card,
+                    isOnScreen: surfaceVisibility.isOnScreen,
+                    onAnswer: card.local ? nil : { text in await submit(yes: false, custom: text) }
+                )
 
                 if card.local {
                     Text("Local decision. Answer on your Mac.")
@@ -414,25 +426,6 @@ private struct DecisionCardRow: View {
                         }
 
                         Button {
-                            DeskHaptics.light()
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                showCustomInput.toggle()
-                            }
-                        } label: {
-                            Text("Reply")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(palette.inkPrimary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(showCustomInput ? palette.accent.opacity(0.6) : palette.hairlineStrong, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
-
-                        Button {
                             Task { await submit(yes: false, custom: "No") }
                         } label: {
                             Text("No")
@@ -446,36 +439,6 @@ private struct DecisionCardRow: View {
                         .disabled(isSubmitting)
 
                         Spacer(minLength: 0)
-                    }
-
-                    if showCustomInput {
-                        HStack(spacing: 6) {
-                            TextField("Type your decision...", text: $customReply)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.inkPrimary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(palette.hairline, lineWidth: 1)
-                                )
-                                .onSubmit {
-                                    guard !customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                                    Task { await submit(yes: false, custom: customReply) }
-                                }
-
-                            Button("Send") {
-                                Task { await submit(yes: false, custom: customReply) }
-                            }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(palette.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .buttonStyle(ScalePressButtonStyle())
-                            .disabled(isSubmitting || customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
                     }
                 }
             } else if let ans = card.answer, !ans.isEmpty {
@@ -501,18 +464,14 @@ private struct DecisionCardRow: View {
         )
     }
 
-    private func submit(yes: Bool, custom: String?) async {
-        guard !isSubmitting else { return }
+    @discardableResult
+    private func submit(yes: Bool, custom: String?) async -> Bool {
+        guard !isSubmitting else { return false }
         isSubmitting = true
         defer { isSubmitting = false }
         let ok = await store.answerDecision(card, yes: yes, customAnswer: custom)
-        if ok {
-            DeskHaptics.success()
-            customReply = ""
-            showCustomInput = false
-        } else {
-            DeskHaptics.warning()
-        }
+        if ok { DeskHaptics.success() } else { DeskHaptics.warning() }
+        return ok
     }
 }
 

@@ -60,9 +60,10 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             self.isLocal = isLocal
         }
 
-        func copy(_ selected: String) {
+        func copy(_ selected: String, from view: NSView?) {
             guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
             DeskMacClipboard.copy(clean, isLocal: isLocal)
+            MacCopiedPill.shared.show(from: view)
             onCopied?()
         }
 
@@ -134,8 +135,8 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             container.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
         }
         view.delegate = context.coordinator
-        view.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
-            coordinator?.copy(selected)
+        view.onSelectionReleased = { [weak coordinator = context.coordinator, weak view] selected in
+            coordinator?.copy(selected, from: view)
         }
         view.onReferenceCodeTapped = { [weak coordinator = context.coordinator] code in
             coordinator?.onReferenceCodeTapped?(code)
@@ -206,7 +207,10 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         appendInline(
             text,
             to: output,
-            font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
+            font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular),
+            boldFont: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold),
+            // Shows on a plain and on a tinted row, and never follows the system's appearance.
+            codeBackground: foregroundColor.withAlphaComponent(0.07)
         )
         applyColors(to: output, excludedRanges: [])
         return output
@@ -306,7 +310,13 @@ struct MacSelectableRichTextView: NSViewRepresentable {
         }
     }
 
-    private func appendInline(_ value: String, to output: NSMutableAttributedString, font: NSFont) {
+    private func appendInline(
+        _ value: String,
+        to output: NSMutableAttributedString,
+        font: NSFont,
+        boldFont: NSFont? = nil,
+        codeBackground: NSColor = .controlBackgroundColor
+    ) {
         guard let parsed = FeedSelectableLinkRules.inlineAttributedString(value) else {
             let piece = NSMutableAttributedString(string: value, attributes: [.font: font])
             output.append(piece)
@@ -320,7 +330,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             if intent?.contains(.code) == true {
                 runFont = NSFont.monospacedSystemFont(ofSize: font.pointSize - 0.5, weight: .regular)
             } else if intent?.contains(.stronglyEmphasized) == true {
-                runFont = NSFont.boldSystemFont(ofSize: font.pointSize)
+                runFont = boldFont ?? NSFont.boldSystemFont(ofSize: font.pointSize)
             } else if intent?.contains(.emphasized) == true {
                 runFont = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
             } else {
@@ -328,7 +338,7 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             }
             let piece = NSMutableAttributedString(string: runText, attributes: [.font: runFont])
             if intent?.contains(.code) == true {
-                piece.addAttribute(.backgroundColor, value: NSColor.controlBackgroundColor, range: NSRange(location: 0, length: piece.length))
+                piece.addAttribute(.backgroundColor, value: codeBackground, range: NSRange(location: 0, length: piece.length))
             }
             if let link = run.link {
                 piece.addAttribute(.link, value: link, range: NSRange(location: 0, length: piece.length))
@@ -358,6 +368,14 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             layoutManager.ensureLayout(for: container)
             let used = layoutManager.usedRect(for: container)
             return FeedTextSize(width: Double(used.width), height: Double(used.height))
+        }
+
+        /// Draws the text at the top of `frame`, wrapped at its width, into the current flipped context.
+        func draw(in frame: CGRect) {
+            _ = measure(width: Double(frame.width))
+            let glyphs = layoutManager.glyphRange(for: container)
+            layoutManager.drawBackground(forGlyphRange: glyphs, at: frame.origin)
+            layoutManager.drawGlyphs(forGlyphRange: glyphs, at: frame.origin)
         }
     }
 

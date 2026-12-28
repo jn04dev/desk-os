@@ -515,7 +515,7 @@ struct VoiceDockView: View {
         }
         switch voice.status {
         case .connecting: return "Connecting..."
-        case .ready, .listening: return "Listening"
+        case .ready, .listening: return voice.isInStandby ? "Standby" : "Listening"
         case .thinking: return "Thinking..."
         case .speaking: return voice.isEchoGuardActive ? "Speaking • Guard" : "Speaking"
         case .muted: return "Muted"

@@ -120,6 +120,7 @@ struct MacActiveVoiceBar: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.inkSecondary)
                                 .lineLimit(1)
+                                .help(voice.isInStandby ? "Nobody is speaking close by, so Desk sends no microphone sound to the voice agent until you speak." : "")
                         }
                         if let warning = voice.micSilenceWarning ?? voice.lastSendError {
                             Text(warning)
@@ -355,7 +356,7 @@ struct MacActiveVoiceBar: View {
     private var statusCaption: String {
         switch voice.status {
         case .connecting: return voice.isReconnecting ? "Reconnecting..." : "Connecting..."
-        case .ready, .listening: return "Listening"
+        case .ready, .listening: return voice.isInStandby ? "Standby" : "Listening"
         case .thinking: return "Thinking..."
         case .speaking: return "Speaking"
         case .muted: return "Muted"

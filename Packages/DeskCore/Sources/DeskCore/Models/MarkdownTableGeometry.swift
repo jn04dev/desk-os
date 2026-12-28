@@ -103,6 +103,14 @@ public struct MarkdownTableGeometry: Equatable, Sendable {
         }
     }
 
+    /// Left edge of the line between each two columns.
+    public var columnDividers: [Double] {
+        columnOrigins.dropFirst().map { $0 - insets.horizontal }
+    }
+
+    /// Whether a row (the header is row 0) has the tint that sets every other body row apart.
+    public static func isTinted(row: Int) -> Bool { row > 0 && row.isMultiple(of: 2) }
+
     /// Top edge of each row, including its inset.
     public var rowOrigins: [Double] {
         var y = 0.0

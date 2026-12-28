@@ -2,7 +2,7 @@
 import PackageDescription
 
 // Native-view regression harness for iOS (JND-135). `IOSNativeViews` compiles the app's real
-// `IOSSelectableRichTextView.swift`, the finished-message and table views, `MotionDecorationView.swift` and the theme (symlinks into `DeskApp`, never
+// `IOSSelectableRichTextView.swift`, the finished-message and table views, `MotionDecorationView.swift`, the views both apps share (`DeskShared`) and the theme (symlinks into `DeskApp`, never
 // copies) with a recording clipboard stub in place of the app's `DeskIOSClipboard`. The tests host them in
 // a `UIWindow` on an iOS Simulator and check table layout, link attributes, link taps, the long-press link menu,
 // plain-text copy, and when the Core Animation decorations run.

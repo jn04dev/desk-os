@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
 Deterministic Xcode project generator for Desk (`Desk.xcodeproj`).
-Produces a clean, diffable Xcode project with TWO native targets sharing `Packages/DeskCore` + `SwiftTerm`:
+Produces a clean, diffable Xcode project with two apps and the iPhone widget sharing `Packages/DeskCore` + `SwiftTerm`:
   - `Desk` (iOS 18+, Free Apple ID signing via `Config/Base.xcconfig` -> `Config/Local.xcconfig`)
+    (plus the SwiftUI views in `DeskShared`, which both apps compile)
+  - `DeskWidget` (the WidgetKit extension inside `Desk`; it links only `DeskCore`)
   - `DeskMac` (Universal macOS `arm64` + `x86_64`, macOS 15.0 Sequoia+, `Config/Mac.xcconfig` -> `Config/LocalMac.xcconfig`)
 """
 
@@ -83,12 +85,15 @@ def build_group_tree(
 def generate_pbxproj() -> tuple[str, int, int]:
     ios_swift_files = collect_swift_files("DeskApp")
     mac_swift_files = collect_swift_files("DeskMacApp")
+    shared_swift_files = collect_swift_files("DeskShared")
+    widget_swift_files = collect_swift_files("DeskWidget")
 
     # Shared project & group IDs (preserving exact iOS IDs from initial generator)
     project_id = uid("project:Desk")
     main_group_id = uid("group:main")
     deskapp_group_id = uid("group:DeskApp")
     deskmac_group_id = uid("group:DeskMacApp")
+    deskshared_group_id = uid("group:DeskShared")
     config_group_id = uid("group:Config")
     products_group_id = uid("group:Products")
 
@@ -105,6 +110,15 @@ def generate_pbxproj() -> tuple[str, int, int]:
     mac_sources_phase_id = uid("phase:mac:sources")
     mac_frameworks_phase_id = uid("phase:mac:frameworks")
     mac_resources_phase_id = uid("phase:mac:resources")
+
+    # Widget extension, embedded in the iOS app
+    widget = {
+        name: uid(f"widget:{name}")
+        for name in (
+            "target", "product", "sources", "frameworks", "group", "cfglist", "Debug", "Release",
+            "plist", "entitlements", "coredep", "corebuild", "embed", "embedbuild", "proxy", "dependency",
+        )
+    }
 
     # Configuration lists & build configurations
     proj_cfg_list_id = uid("cfglist:project")
@@ -160,7 +174,15 @@ def generate_pbxproj() -> tuple[str, int, int]:
         f'\t\t{mac_assets_ref_id} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = DeskMacApp/Assets.xcassets; sourceTree = "<group>"; }};',
     ]
 
+    file_ref_lines += [
+        f'\t\t{widget["product"]} /* DeskWidget.appex */ = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DeskWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; }};',
+        f'\t\t{widget["plist"]} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = DeskWidget/Info.plist; sourceTree = "<group>"; }};',
+        f'\t\t{widget["entitlements"]} /* DeskAppGroup.entitlements */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = DeskAppGroup.entitlements; path = Config/DeskAppGroup.entitlements; sourceTree = "<group>"; }};',
+    ]
+
     build_file_lines: list[str] = [
+        f'\t\t{widget["corebuild"]} /* DeskCore in Frameworks (DeskWidget) */ = {{isa = PBXBuildFile; productRef = {widget["coredep"]} /* DeskCore */; }};',
+        f'\t\t{widget["embedbuild"]} /* DeskWidget.appex in Embed Foundation Extensions */ = {{isa = PBXBuildFile; fileRef = {widget["product"]} /* DeskWidget.appex */; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};',
         f'\t\t{ios_assets_build_id} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {ios_assets_ref_id} /* Assets.xcassets */; }};',
         f'\t\t{ios_deskcore_fw_build_id} /* DeskCore in Frameworks */ = {{isa = PBXBuildFile; productRef = {ios_deskcore_prod_dep_id} /* DeskCore */; }};',
         f'\t\t{ios_swiftterm_fw_build_id} /* SwiftTerm in Frameworks */ = {{isa = PBXBuildFile; productRef = {ios_swiftterm_prod_dep_id} /* SwiftTerm */; }};',
@@ -201,6 +223,62 @@ def generate_pbxproj() -> tuple[str, int, int]:
         build_seed_prefix="mac:",
     )
 
+    widget_source_build_entries: list[str] = []
+    widget_children = build_group_tree(
+        root_folder="DeskWidget",
+        swift_files=widget_swift_files,
+        extra_children=[f"\t\t\t\t{widget['plist']} /* Info.plist */,"],
+        file_ref_lines=file_ref_lines,
+        build_file_lines=build_file_lines,
+        source_build_entries=widget_source_build_entries,
+        subgroup_blocks=subgroup_blocks,
+    )
+
+    # One file reference per shared view, and one build entry in each target.
+    deskshared_children: list[str] = []
+    for prefix, entries in (("", ios_source_build_entries), ("mac:", mac_source_build_entries)):
+        is_first = prefix == ""
+        children = build_group_tree(
+            root_folder="DeskShared",
+            swift_files=shared_swift_files,
+            extra_children=[],
+            file_ref_lines=file_ref_lines if is_first else [],
+            build_file_lines=build_file_lines,
+            source_build_entries=entries,
+            subgroup_blocks=subgroup_blocks if is_first else [],
+            build_seed_prefix=prefix,
+        )
+        if is_first:
+            deskshared_children = children
+
+    widget_settings = f"""\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;
+\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/DeskAppGroup.entitlements;
+\t\t\t\tGENERATE_INFOPLIST_FILE = NO;
+\t\t\t\tINFOPLIST_FILE = DeskWidget/Info.plist;
+\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+\t\t\t\t\t"$(inherited)",
+\t\t\t\t\t"@executable_path/Frameworks",
+\t\t\t\t\t"@executable_path/../../Frameworks",
+\t\t\t\t);
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).ios.widget";
+\t\t\t\tPRODUCT_NAME = DeskWidget;
+\t\t\t\tSDKROOT = iphoneos;
+\t\t\t\tSKIP_INSTALL = YES;
+\t\t\t\tSUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+\t\t\t\tSUPPORTS_MACCATALYST = NO;
+\t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";"""
+    widget_configurations = "\n".join(
+        f"""\t\t{widget[name]} /* {name} */ = {{
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbaseConfigurationReference = {base_xcconfig_ref_id} /* Base.xcconfig */;
+\t\t\tbuildSettings = {{
+{widget_settings}
+\t\t\t}};
+\t\t\tname = {name};
+\t\t}};"""
+        for name in ("Debug", "Release")
+    )
+
     pbx = f"""// !$*UTF8*$!
 {{
 \tarchiveVersion = 1;
@@ -212,6 +290,30 @@ def generate_pbxproj() -> tuple[str, int, int]:
 /* Begin PBXBuildFile section */
 {chr(10).join(build_file_lines)}
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+\t\t{widget["proxy"]} /* PBXContainerItemProxy */ = {{
+\t\t\tisa = PBXContainerItemProxy;
+\t\t\tcontainerPortal = {project_id} /* Project object */;
+\t\t\tproxyType = 1;
+\t\t\tremoteGlobalIDString = {widget["target"]};
+\t\t\tremoteInfo = DeskWidget;
+\t\t}};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+\t\t{widget["embed"]} /* Embed Foundation Extensions */ = {{
+\t\t\tisa = PBXCopyFilesBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tdstPath = "";
+\t\t\tdstSubfolderSpec = 13;
+\t\t\tfiles = (
+\t\t\t\t{widget["embedbuild"]} /* DeskWidget.appex in Embed Foundation Extensions */,
+\t\t\t);
+\t\t\tname = "Embed Foundation Extensions";
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 {chr(10).join(file_ref_lines)}
@@ -236,6 +338,14 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
+\t\t{widget["frameworks"]} /* Frameworks (DeskWidget) */ = {{
+\t\t\tisa = PBXFrameworksBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tfiles = (
+\t\t\t\t{widget["corebuild"]} /* DeskCore in Frameworks (DeskWidget) */,
+\t\t\t);
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -244,6 +354,8 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tchildren = (
 \t\t\t\t{deskapp_group_id} /* DeskApp */,
 \t\t\t\t{deskmac_group_id} /* DeskMacApp */,
+\t\t\t\t{deskshared_group_id} /* DeskShared */,
+\t\t\t\t{widget["group"]} /* DeskWidget */,
 \t\t\t\t{config_group_id} /* Config */,
 \t\t\t\t{products_group_id} /* Products */,
 \t\t\t);
@@ -265,10 +377,27 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tname = DeskMacApp;
 \t\t\tsourceTree = "<group>";
 \t\t}};
+\t\t{deskshared_group_id} /* DeskShared */ = {{
+\t\t\tisa = PBXGroup;
+\t\t\tchildren = (
+{chr(10).join(deskshared_children)}
+\t\t\t);
+\t\t\tname = DeskShared;
+\t\t\tsourceTree = "<group>";
+\t\t}};
+\t\t{widget["group"]} /* DeskWidget */ = {{
+\t\t\tisa = PBXGroup;
+\t\t\tchildren = (
+{chr(10).join(widget_children)}
+\t\t\t);
+\t\t\tname = DeskWidget;
+\t\t\tsourceTree = "<group>";
+\t\t}};
 \t\t{config_group_id} /* Config */ = {{
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
 \t\t\t\t{base_xcconfig_ref_id} /* Base.xcconfig */,
+\t\t\t\t{widget["entitlements"]} /* DeskAppGroup.entitlements */,
 \t\t\t\t{mac_xcconfig_ref_id} /* Mac.xcconfig */,
 \t\t\t\t{local_example_xcconfig_ref_id} /* Local.xcconfig.example */,
 \t\t\t);
@@ -280,6 +409,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tchildren = (
 \t\t\t\t{ios_product_ref_id} /* Desk.app */,
 \t\t\t\t{mac_product_ref_id} /* Desk.app (macOS) */,
+\t\t\t\t{widget["product"]} /* DeskWidget.appex */,
 \t\t\t);
 \t\t\tname = Products;
 \t\t\tsourceTree = "<group>";
@@ -295,10 +425,12 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\t\t{ios_sources_phase_id} /* Sources */,
 \t\t\t\t{ios_frameworks_phase_id} /* Frameworks */,
 \t\t\t\t{ios_resources_phase_id} /* Resources */,
+\t\t\t\t{widget["embed"]} /* Embed Foundation Extensions */,
 \t\t\t);
 \t\t\tbuildRules = (
 \t\t\t);
 \t\t\tdependencies = (
+\t\t\t\t{widget["dependency"]} /* PBXTargetDependency */,
 \t\t\t);
 \t\t\tname = Desk;
 \t\t\tpackageProductDependencies = (
@@ -330,6 +462,25 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tproductReference = {mac_product_ref_id} /* Desk.app (macOS) */;
 \t\t\tproductType = "com.apple.product-type.application";
 \t\t}};
+\t\t{widget["target"]} /* DeskWidget */ = {{
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = {widget["cfglist"]} /* Build configuration list for PBXNativeTarget "DeskWidget" */;
+\t\t\tbuildPhases = (
+\t\t\t\t{widget["sources"]} /* Sources */,
+\t\t\t\t{widget["frameworks"]} /* Frameworks */,
+\t\t\t);
+\t\t\tbuildRules = (
+\t\t\t);
+\t\t\tdependencies = (
+\t\t\t);
+\t\t\tname = DeskWidget;
+\t\t\tpackageProductDependencies = (
+\t\t\t\t{widget["coredep"]} /* DeskCore */,
+\t\t\t);
+\t\t\tproductName = DeskWidget;
+\t\t\tproductReference = {widget["product"]} /* DeskWidget.appex */;
+\t\t\tproductType = "com.apple.product-type.app-extension";
+\t\t}};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -359,6 +510,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\ttargets = (
 \t\t\t\t{ios_target_id} /* Desk */,
 \t\t\t\t{mac_target_id} /* DeskMac */,
+\t\t\t\t{widget["target"]} /* DeskWidget */,
 \t\t\t);
 \t\t}};
 /* End PBXProject section */
@@ -399,7 +551,23 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
+\t\t{widget["sources"]} /* Sources (DeskWidget) */ = {{
+\t\t\tisa = PBXSourcesBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tfiles = (
+{chr(10).join(widget_source_build_entries)}
+\t\t\t);
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+\t\t{widget["dependency"]} /* PBXTargetDependency */ = {{
+\t\t\tisa = PBXTargetDependency;
+\t\t\ttarget = {widget["target"]} /* DeskWidget */;
+\t\t\ttargetProxy = {widget["proxy"]} /* PBXContainerItemProxy */;
+\t\t}};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 \t\t{proj_debug_cfg_id} /* Debug */ = {{
@@ -448,6 +616,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tbuildSettings = {{
 \t\t\t\tASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/DeskAppGroup.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = DeskApp/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
@@ -467,6 +636,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tbuildSettings = {{
 \t\t\t\tASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/DeskAppGroup.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = DeskApp/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
@@ -526,6 +696,7 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\t}};
 \t\t\tname = Release;
 \t\t}};
+{widget_configurations}
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -552,6 +723,15 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tbuildConfigurations = (
 \t\t\t\t{mac_target_debug_cfg_id} /* Debug */,
 \t\t\t\t{mac_target_release_cfg_id} /* Release */,
+\t\t\t);
+\t\t\tdefaultConfigurationIsVisible = 0;
+\t\t\tdefaultConfigurationName = Release;
+\t\t}};
+\t\t{widget["cfglist"]} /* Build configuration list for PBXNativeTarget "DeskWidget" */ = {{
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\t{widget["Debug"]} /* Debug */,
+\t\t\t\t{widget["Release"]} /* Release */,
 \t\t\t);
 \t\t\tdefaultConfigurationIsVisible = 0;
 \t\t\tdefaultConfigurationName = Release;
@@ -596,6 +776,11 @@ def generate_pbxproj() -> tuple[str, int, int]:
 \t\t\tisa = XCSwiftPackageProductDependency;
 \t\t\tpackage = {swiftterm_pkg_ref_id} /* XCRemoteSwiftPackageReference "SwiftTerm" */;
 \t\t\tproductName = SwiftTerm;
+\t\t}};
+\t\t{widget["coredep"]} /* DeskCore */ = {{
+\t\t\tisa = XCSwiftPackageProductDependency;
+\t\t\tpackage = {deskcore_pkg_ref_id} /* XCLocalSwiftPackageReference "Packages/DeskCore" */;
+\t\t\tproductName = DeskCore;
 \t\t}};
 /* End XCSwiftPackageProductDependency section */
 \t}};
