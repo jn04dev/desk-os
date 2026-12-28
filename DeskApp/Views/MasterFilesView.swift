@@ -93,7 +93,8 @@ struct MasterFilesContentView: View, Equatable {
 
     // MARK: - What the map asks for
 
-    private var actions: FileMapActions {
+    /// Not private: the view tests call it.
+    var actions: FileMapActions {
         FileMapActions(
             open: open,
             togglePin: { item in report { await files.toggleFilePin(item) } },
