@@ -175,6 +175,7 @@ struct SettingsSheet: View {
                         }
                         .accessibilityLabel("Open iOS Microphone Mode Picker. Current mode: \(activeMicModeName)")
                     }
+                    QuietStandbyToggle(store: store)
                 }
 
                 SpeakerGateSettingsSection(store: store, recorder: enrollmentRecorder)

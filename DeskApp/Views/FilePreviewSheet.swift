@@ -265,7 +265,10 @@ struct FilePreviewSheet: View {
                 }
 
             case .image:
-                IOSZoomableImageDataView(data: fetchedData)
+                IOSZoomableImageDataView(data: fetchedData) { tool in
+                    // The message field is under this sheet.
+                    if store.addToMessage(tool, path: effectivePath, imageData: fetchedData) { dismiss() }
+                }
 
             case .pdf:
                 if let pdfDocument {
@@ -752,6 +755,8 @@ private struct IOSPDFKitView: UIViewRepresentable {
 
 private struct IOSZoomableImageDataView: View {
     let data: Data?
+    let onPointAt: (PointAtTool) -> Void
+    @State private var pointAt = PointAtTool()
     @State private var decodedImage: UIImage?
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
@@ -761,8 +766,7 @@ private struct IOSZoomableImageDataView: View {
             ScrollView([.horizontal, .vertical], showsIndicators: false) {
                 if let image = decodedImage {
                     Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
+                        .pointable(with: pointAt)
                         .frame(width: geo.size.width * scale)
                         .frame(minWidth: geo.size.width, minHeight: geo.size.height)
                         .gesture(
@@ -785,8 +789,15 @@ private struct IOSZoomableImageDataView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
+            .scrollDisabled(pointAt.isOn)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if decodedImage != nil {
+                PointAtBar(tool: pointAt) { onPointAt(pointAt) }
+            }
         }
         .task(id: data) {
+            pointAt.stop()
             decodedImage = data.flatMap(UIImage.init(data:))
         }
     }

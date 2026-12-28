@@ -13,6 +13,7 @@ public final class MacNotificationManager: NSObject, DeskAlertNotifier, UNUserNo
     public private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     @ObservationIgnored public var onOpenSpace: ((String) -> Void)?
     @ObservationIgnored private var hasRequestedAuthorizationThisLaunch = false
+    @ObservationIgnored private let withdrawal = DeskAlertWithdrawal(prefix: "desk.mac.")
 
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
@@ -116,6 +117,14 @@ public final class MacNotificationManager: NSObject, DeskAlertNotifier, UNUserNo
         )
         UNUserNotificationCenter.current().add(req)
     }
+
+    public func withdrawAlerts(exceptOpen names: Set<String>) {
+        guard isBundledApp else { return }
+        withdrawal.keepOnly(names)
+    }
+
+    /// Whether a new alert would show up as a notification here.
+    var canNotify: Bool { isBundledApp && (authorizationStatus == .authorized || authorizationStatus == .provisional) }
 
     // MARK: - UNUserNotificationCenterDelegate
 

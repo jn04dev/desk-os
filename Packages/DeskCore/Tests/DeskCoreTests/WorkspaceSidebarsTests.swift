@@ -200,7 +200,7 @@ struct WorkspaceSidebarsTests {
     func settingsToggle() throws {
         let sheet = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacSettingsSheet.swift")
         let start = try #require(sheet.range(of: "Section(\"Feed & Workspace\")"))
-        let end = try #require(sheet.range(of: "Section(\"Voice\")"))
+        let end = try #require(sheet.range(of: "Section(\"Live Voice\")"))
         let section = sheet[start.upperBound..<end.lowerBound]
         #expect(section.contains("Auto-Hide Sidebars on File Preview"))
         #expect(section.contains("Temporarily hides open sidebars when opening a linked HTML, Markdown, or file preview, and restores them when you close it."))
