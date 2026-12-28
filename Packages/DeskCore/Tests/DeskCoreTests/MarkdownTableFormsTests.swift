@@ -171,6 +171,8 @@ struct MarkdownTableFormsTests {
         }
         #expect(headers(two + three) == [["a", "b"], ["c", "d", "e"]])
         #expect(headers(two + two) == [["a", "b"], ["a", "b"]])
+        // A grid without its last border does not take the frame of the box table under it.
+        #expect(headers(String(two.dropLast(10)) + drawn([["1;2"]], widths: [1, 1])) == [["a", "b"], ["h", "h"]])
         expectStreamingMatches(two + three + "\n" + two + two + "\nEnd.")
     }
 
@@ -368,20 +370,29 @@ struct CardPrivacyTests {
             F.space("alpha", number: 1, feed: F.feed("alpha")),
             F.space("vault", number: 2, feed: F.feed("vault"), local: true),
         ])))
-        func artifact(_ spaceKey: String, local: Bool = false) -> ArtifactPreview {
-            ArtifactPreview(
-                id: "a", spaceKey: spaceKey, kind: .markdown, title: "a", relativePath: "a.md",
-                sizeBytes: 1, updatedAt: 1, local: local
+        func isPrivateArtifact(_ spaceKey: String, local: Bool = false, contentLocal: Bool? = nil) -> Bool {
+            store.isPrivate(
+                ArtifactPreview(
+                    id: "a", spaceKey: spaceKey, kind: .markdown, title: "a", relativePath: "a.md",
+                    sizeBytes: 1, updatedAt: 1, local: local
+                ),
+                content: ArtifactContentResponse(
+                    ok: true, id: "a", kind: .markdown, title: "a", local: contentLocal, content: "", dataUrl: nil, error: nil
+                )
             )
         }
-        for (key, isPrivate) in [("alpha", false), ("vault", true)] {
+        // A Space that is not known here counts as private.
+        for (key, isPrivate) in [("alpha", false), ("vault", true), ("gone", true)] {
             #expect(store.isPrivate(F.decision("d", spaceKey: key)) == isPrivate)
             #expect(store.isPrivate(F.permission("p", spaceKey: key)) == isPrivate)
             #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceId: key)) == isPrivate)
             #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceId: "w-\(key)")) == isPrivate)
-            #expect(store.isPrivate(artifact(key)) == isPrivate)
+            #expect(isPrivateArtifact(key) == isPrivate)
         }
-        #expect(store.isPrivate(artifact("alpha", local: true)))
+        #expect(isPrivateArtifact("alpha", local: true))
+        #expect(isPrivateArtifact("alpha", contentLocal: true))
+        #expect(!isPrivateArtifact("alpha", contentLocal: false))
+        #expect(!store.isPrivate(ReviewQueueItem(id: "r", title: "A task of no Space")))
         #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", local: true)))
     }
 }

@@ -116,7 +116,9 @@ enum MarkdownTableParser {
         guard first == pipe else { return (false, index - 1) }
         guard !startsOtherBlock(lines[index]) else { return (false, index) }
         let cellCount = splitRow(lines[index]).cells.count
-        // The last line may be a row still arriving; it must not flash up as pipe text first.
+        // The last line may be a row still arriving; it must not flash up as pipe text first. A finished text
+        // must read the same as its last streamed state, so this also takes in a last line that never became
+        // a full row, such as "| Note".
         guard index + 1 < lines.count else { return (cellCount <= columnCount, index) }
         guard bytes.count > 1, bytes.last == pipe, cellCount == columnCount else { return (false, index) }
         let startsNewTable = self.alignments(ofDelimiterRow: lines[index + 1])?.count == columnCount

@@ -8,11 +8,11 @@ import Foundation
 enum MarkdownBoxTableParser {
     /// The table whose top border is `lines[index]`, or nil when that line does not start one.
     static func match(in lines: [String], at index: Int) -> MarkdownTableParser.Match? {
-        guard let top = border(lines[index]), top.kind == .top,
+        guard let top = border(lines[index]), top.kind == .top || top.kind == .grid,
               (2...MarkdownTableParser.maxColumns).contains(top.columnCount)
         else { return nil }
 
-        let isGrid = lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("+")
+        let isGrid = top.kind == .grid
         var next = index + 1
         var headerLines: [[String]] = []
         while next < lines.count, let cells = cells(of: lines[next], isGrid: isGrid) {
@@ -20,7 +20,7 @@ enum MarkdownBoxTableParser {
             next += 1
         }
         guard !headerLines.isEmpty, next < lines.count, let separator = border(lines[next]),
-              separator.kind == (isGrid ? .top : .inner), separator.columnCount == top.columnCount
+              separator.kind == (isGrid ? .grid : .inner), separator.columnCount == top.columnCount
         else { return nil }
         next += 1
 
@@ -36,8 +36,8 @@ enum MarkdownBoxTableParser {
             } else if let line = border(lines[next]) {
                 if isGrid {
                     // Two borders in a row, or other columns: the next grid starts here.
-                    guard line.kind == .top, line.columnCount == top.columnCount, border(lines[next - 1]) == nil else { break scan }
-                } else if line.kind == .top {
+                    guard line.kind == .grid, line.columnCount == top.columnCount, border(lines[next - 1]) == nil else { break scan }
+                } else if line.kind == .top || line.kind == .grid {
                     break scan
                 }
                 if line.kind == .bottom {
@@ -153,7 +153,8 @@ enum MarkdownBoxTableParser {
     }
 
     private struct Border {
-        enum Kind { case top, inner, bottom }
+        /// An ASCII grid draws all its borders alike, so `grid` can open the table or separate its rows.
+        enum Kind { case top, inner, bottom, grid }
         let kind: Kind
         let columnCount: Int
     }
@@ -178,12 +179,11 @@ enum MarkdownBoxTableParser {
         return Border(kind: kind, columnCount: junctions - 1)
     }
 
-    /// An ASCII grid draws all its borders alike, so each can open the table or separate its rows.
     private static func gridBorder(_ text: String) -> Border? {
         guard text.count > 2, text.last == "+", !text.contains("++"),
               text.utf8.allSatisfy({ $0 == UInt8(ascii: "+") || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "=") })
         else { return nil }
-        return Border(kind: .top, columnCount: text.utf8.count { $0 == UInt8(ascii: "+") } - 1)
+        return Border(kind: .grid, columnCount: text.utf8.count { $0 == UInt8(ascii: "+") } - 1)
     }
 
     private static func isVertical(_ scalar: Unicode.Scalar) -> Bool {
