@@ -667,6 +667,30 @@ public final class DeskStore {
         return target
     }
 
+    // MARK: - Privacy of card content
+
+    /// Whether a card's content is private: its own flag says so, or its Space holds anything private. This
+    /// decides how a copy is handled. It does not subscribe the caller to `snapshot`.
+    public func isPrivate(_ prompt: PermissionPrompt) -> Bool {
+        prompt.local || isPrivateSpace(prompt.spaceKey)
+    }
+
+    public func isPrivate(_ card: DecisionCard) -> Bool {
+        card.local || isPrivateSpace(card.spaceKey)
+    }
+
+    public func isPrivate(_ item: ReviewQueueItem) -> Bool {
+        item.local || Self.resolveReviewQueueSpace(for: item, in: untrackedSnapshot.spaces)?.isPrivateLocal == true
+    }
+
+    public func isPrivate(_ artifact: ArtifactPreview) -> Bool {
+        artifact.local || isPrivateSpace(artifact.spaceKey)
+    }
+
+    private func isPrivateSpace(_ spaceKey: String) -> Bool {
+        untrackedSnapshot.spaces.first { $0.spaceKey == spaceKey }?.isPrivateLocal == true
+    }
+
     // MARK: - Feed Bookmarks
 
     private var currentPrivateSpaceKeys: Set<String> {

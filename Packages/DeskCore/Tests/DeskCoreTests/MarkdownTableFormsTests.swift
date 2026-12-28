@@ -127,6 +127,53 @@ struct MarkdownTableFormsTests {
         #expect(try table(source).rows == [["x", "1"], ["y", "2"], ["z", "3"]])
     }
 
+    /// A box-drawn table of two or more columns; every group is a list of `;` separated lines.
+    private func drawn(_ groups: [[String]], widths: [Int]) -> String {
+        func rule(_ left: String, _ middle: String, _ right: String) -> String {
+            left + widths.map { String(repeating: "─", count: $0 + 2) }.joined(separator: middle) + right
+        }
+        func line(_ cells: String) -> String {
+            let padded = zip(cells.components(separatedBy: ";"), widths).map { cell, width in
+                " " + cell.padding(toLength: width, withPad: " ", startingAt: 0) + " "
+            }
+            return "│" + padded.joined(separator: "│") + "│"
+        }
+        let separator = "\n" + rule("├", "┼", "┤") + "\n"
+        let header = line(widths.map { _ in "h" }.joined(separator: ";"))
+        let body = groups.map { $0.map(line).joined(separator: "\n") }.joined(separator: separator)
+        return rule("┌", "┬", "┐") + "\n" + header + separator + body + "\n" + rule("└", "┴", "┘")
+    }
+
+    @Test("Rows are only put together when one is plainly the rest of the other")
+    func separateRows() throws {
+        // An empty cell in a list with a total, and lists of several rows between separators.
+        let cash = ["Cash;$1,000;OK", "Payroll;$5,000;"]
+        let rows = [["Cash", "$1,000", "OK"], ["Payroll", "$5,000", ""]]
+        #expect(try table(drawn([cash, ["Total;$6,000;"]], widths: [7, 6, 2])).rows == rows + [["Total", "$6,000", ""]])
+        #expect(try table(drawn([cash, cash, ["Total;$12,000;"]], widths: [7, 7, 2])).rows
+            == rows + rows + [["Total", "$12,000", ""]])
+        // A group name written once: neither the next amount nor the next short name is wrapped text.
+        #expect(try table(drawn([["Q1;a;1", ";b;2"], ["Q2;long name;3"]], widths: [2, 9, 1])).rows
+            == [["Q1", "a", "1"], ["", "b", "2"], ["Q2", "long name", "3"]])
+        // Really wrapped, also with the first column centred beside a taller cell.
+        let wrapped = [[";Working on the;", "DESK;tables this;7", ";afternoon;"], ["VAULT;Blocked;1"], ["FLEET;Review;2"]]
+        #expect(try table(drawn(wrapped, widths: [5, 14, 1])).rows
+            == [["DESK", "Working on the tables this afternoon", "7"], ["VAULT", "Blocked", "1"], ["FLEET", "Review", "2"]])
+    }
+
+    @Test("A pipe inside a drawn cell is text, and two grids stay two tables")
+    func barsAndGrids() throws {
+        #expect(try table(drawn([["ls | wc;1"]], widths: [7, 1])).rows == [["ls | wc", "1"]])
+        let two = "+---+---+\n| a | b |\n+---+---+\n| 1 | 2 |\n+---+---+\n"
+        let three = "+---+---+---+\n| c | d | e |\n+---+---+---+\n| 3 | 4 | 5 |\n+---+---+---+\n"
+        func headers(_ source: String) -> [[String]] {
+            MarkdownBlockParser.parse(source).map { if case .table(let table) = $0 { table.header } else { [] } }
+        }
+        #expect(headers(two + three) == [["a", "b"], ["c", "d", "e"]])
+        #expect(headers(two + two) == [["a", "b"], ["a", "b"]])
+        expectStreamingMatches(two + three + "\n" + two + two + "\nEnd.")
+    }
+
     @Test("Panels, diagrams, unfinished frames and fenced drawings are not tables", arguments: [
         "╭──────────╮\n│ Reviewed │\n├──────────┤\n│ Fine     │\n╰──────────╯",
         "┌───┐ ┌───┐\n│ A │ │ B │\n├───┤ ├───┤\n│ C │ │ D │\n└───┘ └───┘",
@@ -271,6 +318,18 @@ struct MarkdownTableCardTests {
         #expect(Set([header, body, tinted, divider]).count == 4)
     }
 
+    @Test("A table that is one empty row still draws")
+    func emptyTable() throws {
+        let card = try MarkdownTableCard(columns: columns(1, ideal: 0), rowCount: 1, preferredScale: 2) { _, _, _ in 0 }
+        let context = try #require(CGContext(
+            data: nil, width: card.pixelWidth, height: card.pixelHeight, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        var cells = 0
+        card.draw(in: context) { _, _, _ in cells += 1 }
+        #expect(cells == 1)
+    }
+
     @Test("Dividers sit midway between two columns' text; every other body row is tinted")
     func decorations() throws {
         let geometry = try card(columns(3, ideal: 40), rows: 5).geometry
@@ -292,5 +351,37 @@ struct MarkdownTableCardTests {
         #expect(try Data(contentsOf: url) == Data([1, 2, 3]))
         let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
+    }
+}
+
+@Suite("Privacy of card content (JND-186)")
+@MainActor
+struct CardPrivacyTests {
+    typealias F = DeskChromeStateTests
+
+    @Test("A card from a private Space is private, whatever its own flag says")
+    func spaceDecides() {
+        let store = F.makeStore()
+        store.setPairedForTesting(true)
+        store.handleSnapshotEvent(.snapshot(F.snapshot([
+            F.space("athena", number: 0, isAthena: true, feed: F.feed("athena")),
+            F.space("alpha", number: 1, feed: F.feed("alpha")),
+            F.space("vault", number: 2, feed: F.feed("vault"), local: true),
+        ])))
+        func artifact(_ spaceKey: String, local: Bool = false) -> ArtifactPreview {
+            ArtifactPreview(
+                id: "a", spaceKey: spaceKey, kind: .markdown, title: "a", relativePath: "a.md",
+                sizeBytes: 1, updatedAt: 1, local: local
+            )
+        }
+        for (key, isPrivate) in [("alpha", false), ("vault", true)] {
+            #expect(store.isPrivate(F.decision("d", spaceKey: key)) == isPrivate)
+            #expect(store.isPrivate(F.permission("p", spaceKey: key)) == isPrivate)
+            #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceId: key)) == isPrivate)
+            #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", spaceId: "w-\(key)")) == isPrivate)
+            #expect(store.isPrivate(artifact(key)) == isPrivate)
+        }
+        #expect(store.isPrivate(artifact("alpha", local: true)))
+        #expect(store.isPrivate(ReviewQueueItem(id: "r", title: "Review", local: true)))
     }
 }

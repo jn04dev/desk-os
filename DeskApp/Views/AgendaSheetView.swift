@@ -367,9 +367,9 @@ private struct AgendaDetailSheet: View {
 
     private var isLocal: Bool {
         switch detail {
-        case .permission(let prompt): return prompt.local
-        case .decision(let card): return card.local
-        case .review(let item): return item.local
+        case .permission(let prompt): return store.isPrivate(prompt)
+        case .decision(let card): return store.isPrivate(card)
+        case .review(let item): return store.isPrivate(item)
         }
     }
 

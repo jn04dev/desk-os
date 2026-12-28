@@ -80,10 +80,13 @@ public struct MarkdownTableCard: Equatable, Sendable {
     /// Draws the card in points from the top left corner; `context` must already be flipped and scaled so.
     public func draw(in context: CGContext, drawCell: (_ row: Int, _ column: Int, _ frame: CGRect) -> Void) {
         let table = CGRect(x: Self.margin, y: Self.margin, width: geometry.contentWidth, height: geometry.height)
+        let frame = table.insetBy(dx: 0.5, dy: 0.5)
+        // Core Graphics stops the app when the corners do not fit, as in a table that is one empty row.
+        let radius = min(Self.cornerRadius, frame.width / 2, frame.height / 2)
         let outline = CGPath(
-            roundedRect: table.insetBy(dx: 0.5, dy: 0.5),
-            cornerWidth: Self.cornerRadius,
-            cornerHeight: Self.cornerRadius,
+            roundedRect: frame,
+            cornerWidth: radius,
+            cornerHeight: radius,
             transform: nil
         )
         func fill(_ ink: Ink, _ rect: CGRect) {

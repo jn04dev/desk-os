@@ -942,7 +942,7 @@ private struct MacAgendaDetailSheet: View {
     private var detailBody: some View {
         switch row {
         case .permission(let prompt):
-            MacTableAwareText(text: prompt.promptText, isLocal: prompt.local) {
+            MacTableAwareText(text: prompt.promptText, isLocal: store.isPrivate(prompt)) {
                 Text(prompt.promptText)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
@@ -952,7 +952,7 @@ private struct MacAgendaDetailSheet: View {
             metadata("Detected", timestamp(prompt.detectedAt))
         case .decision(let card):
             let text = card.text.isEmpty ? card.question : card.text
-            MacTableAwareText(text: text, isLocal: card.local) {
+            MacTableAwareText(text: text, isLocal: store.isPrivate(card)) {
                 Text(text)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.inkPrimary)
@@ -963,7 +963,7 @@ private struct MacAgendaDetailSheet: View {
             metadata("Source", card.groupLabel)
             metadata("Timestamp", card.since ?? "Unknown")
         case .review(let item):
-            MacTableAwareText(text: item.subtitle ?? item.title, isLocal: item.local) {
+            MacTableAwareText(text: item.subtitle ?? item.title, isLocal: store.isPrivate(item)) {
                 Text(item.subtitle ?? item.title)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.inkPrimary)

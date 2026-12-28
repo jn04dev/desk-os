@@ -12,14 +12,15 @@ enum MarkdownBoxTableParser {
               (2...MarkdownTableParser.maxColumns).contains(top.columnCount)
         else { return nil }
 
+        let isGrid = lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("+")
         var next = index + 1
         var headerLines: [[String]] = []
-        while next < lines.count, let cells = cells(of: lines[next]) {
+        while next < lines.count, let cells = cells(of: lines[next], isGrid: isGrid) {
             headerLines.append(cells)
             next += 1
         }
         guard !headerLines.isEmpty, next < lines.count, let separator = border(lines[next]),
-              separator.kind == .inner || isGrid(lines[next]), separator.columnCount == top.columnCount
+              separator.kind == (isGrid ? .top : .inner), separator.columnCount == top.columnCount
         else { return nil }
         next += 1
 
@@ -28,12 +29,17 @@ enum MarkdownBoxTableParser {
         var lineCount = 0
         let maxRows = MarkdownTableParser.maxCells / top.columnCount - 1
         scan: while next < lines.count {
-            if let cells = cells(of: lines[next]) {
+            if let cells = cells(of: lines[next], isGrid: isGrid) {
                 guard lineCount < maxRows else { break scan }
                 groups[groups.count - 1].append(cells)
                 lineCount += 1
             } else if let line = border(lines[next]) {
-                if line.kind == .top, !isGrid(lines[next]) { break scan }
+                if isGrid {
+                    // Two borders in a row, or other columns: the next grid starts here.
+                    guard line.kind == .top, line.columnCount == top.columnCount, border(lines[next - 1]) == nil else { break scan }
+                } else if line.kind == .top {
+                    break scan
+                }
                 if line.kind == .bottom {
                     next += 1
                     break scan
@@ -70,28 +76,47 @@ enum MarkdownBoxTableParser {
 
     // MARK: - Rows
 
-    /// A tool either prints one line per row, or wraps rows over several lines and separates every row.
+    /// The rows between the separators. With no separator among them, each line is a row. Otherwise a tool
+    /// may have wrapped a row over several lines, and `continues` tells which lines belong together.
     private static func rows(from groups: [[[String]]], columnCount: Int) -> [[String]] {
-        switch groups.count {
-        case 0, 1:
-            return groups.first ?? []
-        case 2:
-            // Two wrapped rows, or plain rows with a total under them. A line with an empty cell is the
-            // rest of the row above it; a full line is a row.
-            return groups.flatMap { group -> [[String]] in
-                var rows: [[[String]]] = []
-                for line in group {
-                    if !rows.isEmpty, line.count == columnCount, line.contains("") {
-                        rows[rows.count - 1].append(line)
-                    } else {
-                        rows.append([line])
-                    }
-                }
-                return rows.map { joined($0, columnCount: columnCount) }
-            }
-        default:
-            return groups.map { joined($0, columnCount: columnCount) }
+        guard groups.count > 1 else { return groups.first ?? [] }
+        let lines = groups.flatMap { $0 }
+        let widths = (0..<columnCount).map { column in
+            lines.map { column < $0.count ? $0[column].count : 0 }.max() ?? 0
         }
+        return groups.flatMap { group -> [[String]] in
+            var rows: [[[String]]] = []
+            for line in group {
+                if let row = rows.last, continues(line, row, widths: widths) {
+                    rows[rows.count - 1].append(line)
+                } else {
+                    rows.append([line])
+                }
+            }
+            return rows.map { joined($0, columnCount: columnCount) }
+        }
+    }
+
+    /// Whether `line` is the rest of the wrapped `row` above it. Two rows made one would garble the table,
+    /// while one row shown as two only looks odd, so a doubt makes a new row: a row names itself once in
+    /// its first column, and text only wraps where its next word had no room.
+    private static func continues(_ line: [String], _ row: [[String]], widths: [Int]) -> Bool {
+        guard line.count == widths.count, row.allSatisfy({ $0.count == widths.count }), let above = row.last,
+              line[0].isEmpty || row.allSatisfy({ $0[0].isEmpty })
+        else { return false }
+        return line.indices.allSatisfy { column in
+            let text = line[column]
+            if text.isEmpty { return true }
+            // Text centred beside a taller cell starts on a later line.
+            if above[column].isEmpty { return row.allSatisfy { $0[column].isEmpty } }
+            if isNumber(text), isNumber(above[column]) { return false }
+            return above[column].count + 1 + text.prefix { $0 != " " }.count > widths[column]
+        }
+    }
+
+    /// An amount, a date or a percentage: digits and no letters.
+    private static func isNumber(_ text: String) -> Bool {
+        text.contains { $0.isNumber } && !text.contains { $0.isLetter }
     }
 
     /// One row from the lines it was wrapped over.
@@ -105,15 +130,17 @@ enum MarkdownBoxTableParser {
 
     // MARK: - Lines
 
-    /// The trimmed cells of a row line (`│ a │ b │`), or nil for any other line.
-    private static func cells(of line: String) -> [String]? {
+    /// The trimmed cells of a row line (`│ a │ b │`, in a grid `| a | b |`), or nil for any other line. Each
+    /// kind of frame has its own bars, so a pipe inside a box-drawn cell is text.
+    private static func cells(of line: String, isGrid: Bool) -> [String]? {
+        func isBar(_ scalar: Unicode.Scalar) -> Bool { isGrid ? scalar == "|" : isVertical(scalar) }
         let text = line.trimmingCharacters(in: .whitespaces)
-        guard let first = text.unicodeScalars.first, isVertical(first) else { return nil }
+        guard let first = text.unicodeScalars.first, isBar(first) else { return nil }
         var cells: [String] = []
         var cell = String.UnicodeScalarView()
         var endedWithBar = false
         for scalar in text.unicodeScalars.dropFirst() {
-            endedWithBar = isVertical(scalar)
+            endedWithBar = isBar(scalar)
             if endedWithBar {
                 cells.append(String(cell).trimmingCharacters(in: .whitespaces))
                 cell.removeAll()
@@ -159,13 +186,9 @@ enum MarkdownBoxTableParser {
         return Border(kind: .top, columnCount: text.utf8.count { $0 == UInt8(ascii: "+") } - 1)
     }
 
-    private static func isGrid(_ line: String) -> Bool {
-        line.trimmingCharacters(in: .whitespaces).hasPrefix("+")
-    }
-
     private static func isVertical(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
-        case "│", "┃", "║", "┆", "┇", "┊", "┋", "╎", "╏", "|": return true
+        case "│", "┃", "║", "┆", "┇", "┊", "┋", "╎", "╏": return true
         default: return false
         }
     }

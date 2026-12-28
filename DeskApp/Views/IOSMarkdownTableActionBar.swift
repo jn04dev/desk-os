@@ -20,7 +20,7 @@ struct IOSMarkdownTableActionBar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            button("Copy PNG", icon: "doc.on.doc", showsCopied: isCopied, action: copyImage)
+            button("Copy PNG", icon: "doc.on.doc", isCopied: isCopied, action: copyImage)
             button("Share PNG", icon: "square.and.arrow.up", action: shareImage)
                 .background(IOSViewAnchor(holder: shareAnchor))
         }
@@ -44,12 +44,14 @@ struct IOSMarkdownTableActionBar: View {
         }
     }
 
-    private func button(_ title: String, icon: String, showsCopied: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    /// `isCopied` is nil for a button that copies nothing.
+    private func button(_ title: String, icon: String, isCopied: Bool? = nil, action: @escaping () -> Void) -> some View {
+        let showsCopied = isCopied == true
+        return Button(action: action) {
             // Both labels take their space, so the bar does not move when one replaces the other.
             ZStack {
                 label(title, icon: icon).opacity(showsCopied ? 0 : 1)
-                label("Copied PNG", icon: "checkmark").opacity(showsCopied ? 1 : 0)
+                if isCopied != nil { label("Copied PNG", icon: "checkmark").opacity(showsCopied ? 1 : 0) }
             }
             .foregroundStyle(showsCopied ? palette.working : palette.inkSecondary)
             .padding(.horizontal, 9)

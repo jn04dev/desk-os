@@ -353,7 +353,7 @@ private struct DecisionCardRow: View {
                     .foregroundStyle(palette.inkTertiary)
             }
 
-            IOSTableAwareText(text: card.question, isLocal: card.local) {
+            IOSTableAwareText(text: card.question, isLocal: store.isPrivate(card)) {
                 Text(card.question)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(card.status == .open ? palette.inkPrimary : palette.inkSecondary)
@@ -365,7 +365,7 @@ private struct DecisionCardRow: View {
                     Text("Rec:")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(palette.working)
-                    IOSTableAwareText(text: rec, isLocal: card.local) {
+                    IOSTableAwareText(text: rec, isLocal: store.isPrivate(card)) {
                         Text(rec)
                             .font(.system(size: 11.5))
                             .foregroundStyle(palette.inkSecondary)
@@ -374,7 +374,7 @@ private struct DecisionCardRow: View {
             }
 
             if let reason = card.reason, !reason.isEmpty, card.status == .open {
-                IOSTableAwareText(text: reason, isLocal: card.local) {
+                IOSTableAwareText(text: reason, isLocal: store.isPrivate(card)) {
                     Text(reason)
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.inkSecondary)
