@@ -108,6 +108,7 @@ struct DeskChromeStateTests {
         rolloverCandidates: [RolloverCandidate] = [],
         reviewQueue: ReviewQueueSummary? = .empty,
         generatedAt: Double = 1_000,
+        herdrOnline: Bool = true,
         security: SnapshotSecurityPolicy = .defaultPolicy
     ) -> DeskSnapshot {
         DeskSnapshot(
@@ -115,7 +116,7 @@ struct DeskChromeStateTests {
             generatedAt: generatedAt,
             port: 8766,
             portKind: .remote,
-            herdrOnline: true,
+            herdrOnline: herdrOnline,
             herdrError: nil,
             spaces: spaces,
             decisions: decisions,

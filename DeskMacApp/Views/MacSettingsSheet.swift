@@ -88,7 +88,7 @@ struct MacSettingsSheet: View {
                     }
                 }
 
-                Section("Voice") {
+                Section("Live Voice") {
                     LabeledContent("Engine", value: store.snapshot.voice.label)
                     if let voices = store.snapshot.voice.voices, !voices.isEmpty {
                         Picker(selection: Binding(get: { store.geminiVoiceName }, set: { store.setGeminiVoiceName($0) })) {
@@ -189,6 +189,7 @@ struct MacSettingsSheet: View {
                         }
                         .controlSize(.small)
                     }
+                    QuietStandbyToggle(store: store)
                 }
 
                 MacSpeakerGateSection(store: store, recorder: enrollmentRecorder)

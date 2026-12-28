@@ -33,6 +33,7 @@ struct DeskMacApp: App {
     private let powerStateMonitor = DeskPowerStateMonitor()
     private let networkPathMonitor = DeskNetworkPathMonitor()
     private let needsYouPanel = MacNeedsYouPanelController()
+    private let attendanceMonitor = MacAttendanceMonitor()
 
     init() {
         let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
@@ -78,6 +79,9 @@ struct DeskMacApp: App {
                 powerStateMonitor.start(store: store)
                 networkPathMonitor.start(store: store)
                 needsYouPanel.start(store: store)
+                attendanceMonitor.start(store: store) { [notificationManager, store] in
+                    notificationManager.canNotify || store.showNeedsYouOverlay
+                }
             }
         }
         .windowStyle(.hiddenTitleBar)

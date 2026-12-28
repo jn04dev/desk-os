@@ -460,7 +460,9 @@ struct MacSplitFilePreviewPane: View {
                 }
 
             case .image:
-                MacZoomableImageDataView(data: fetchedData)
+                MacZoomableImageDataView(data: fetchedData) { tool in
+                    store.addToMessage(tool, path: effectivePath, imageData: fetchedData)
+                }
 
             case .pdf:
                 if let pdfDocument {
