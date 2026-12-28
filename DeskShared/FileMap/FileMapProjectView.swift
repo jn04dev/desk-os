@@ -338,6 +338,7 @@ struct FileMapBayView: View {
     private func newest(hitCount: Int?) -> some View {
         if let file = map.shownFiles(project, bay: bay, count: 1).first {
             let rest = project.bays[bay].count - 1, isHit = map.hits?.contains(file.id) == true
+            let moreHits = max(0, (hitCount ?? 0) - 1), more = "+\(moreHits > 0 ? moreHits : rest)"
             VStack(alignment: .leading, spacing: 5) {
                 heading(category.label, size: width < 124 ? 10 : 11)
                 VStack(alignment: .leading, spacing: 2) {
@@ -354,9 +355,7 @@ struct FileMapBayView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
                 HStack(spacing: 5) {
-                    if map.isEditing {
-                        addButton(showsText: false)
-                    } else {
+                    if !map.isEditing {
                         if file.isRecent(nowMs: map.nowMs) { FileMapNewDot(ink: ink) }
                         if file.location.isIndex, width >= 124 {
                             FileMapTag(text: file.location.base, ink: ink)
@@ -367,10 +366,7 @@ struct FileMapBayView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if rest > 0 {
-                        let more = (hitCount ?? 0) > 1 ? (hitCount ?? 0) - 1 : rest
-                        moreButton("+\(more)", isOn: (hitCount ?? 0) > 1)
-                    }
+                    if rest > 0 { small(false, Text(more)).hidden() }
                 }
                 .frame(height: 20)
             }
@@ -395,6 +391,17 @@ struct FileMapBayView: View {
                 if file.item.isFilePinned { FileMapPinBadge(ink: ink).offset(x: 6, y: -7) }
             }
             .modifier(FileMapFileBehavior(map: map, actions: actions, file: file))
+            // Beside the card, not in it: VoiceOver reads the card as one thing.
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 5) {
+                    if map.isEditing { addButton(showsText: false) }
+                    Spacer(minLength: 0)
+                    if rest > 0 { moreButton(more, isOn: moreHits > 0) }
+                }
+                .frame(height: 20)
+                .padding(.horizontal, width < 124 ? 6 : 10)
+                .padding(.bottom, 7)
+            }
         }
     }
 

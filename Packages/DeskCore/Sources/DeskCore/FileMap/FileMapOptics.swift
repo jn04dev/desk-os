@@ -113,7 +113,7 @@ public struct FileMapOptics: Sendable, Equatable {
     public func home(ignoringIndex: Bool = false) -> FileMapCamera {
         let near = 0.86 * (board.nodes.map { closeUp($0, ignoringIndex: true).zoom }.min() ?? 1)
         let (least, use) = width < 640 ? (0.2, 0.62) : (isWide ? (110.0 / 264, 0.56) : (9, 0.66))
-        return camera(showing: world, maximum: 1.2, whole: true, readable: (least, min(use, near)), ignoringIndex: ignoringIndex)
+        return camera(showing: world, maximum: min(1.2, near), whole: true, readable: (least, min(use, near)), ignoringIndex: ignoringIndex)
     }
 
     /// The project in the middle of the window when the camera is close, nil in the overview.

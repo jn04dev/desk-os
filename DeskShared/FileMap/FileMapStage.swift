@@ -15,7 +15,8 @@ struct FileMapStage: View {
     private enum DragMode { case pan(CGSize), move }
 
     @State private var dragMode: DragMode?
-    @State private var lastPinch: CGFloat = 1
+    /// The magnification so far, nil while there is no pinch.
+    @State private var lastPinch: CGFloat?
     /// These end by themselves when the system takes a gesture away, which `onEnded` does not report.
     @GestureState private var isDragging = false
     @GestureState private var isPinching = false
@@ -61,6 +62,8 @@ struct FileMapStage: View {
         #else
             .background { FileMapScrollCatcher(map: map) }
         #endif
+            // Also when the system takes the pinch away, which is no end.
+            .onChange(of: isPinching) { if !isPinching { lastPinch = nil } }
             .onChange(of: isDragging) {
                 guard !isDragging else { return }
                 if case .move = dragMode { map.cancelDrag() }
@@ -88,10 +91,13 @@ struct FileMapStage: View {
             .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
                 #if os(iOS)
-                guard !isPinching, !isArmed else { return }
-                #else
-                guard !isPinching else { return }
+                guard !isArmed else { return }
                 #endif
+                // The finger left on the glass after a pinch pans on from where it is.
+                guard lastPinch == nil else {
+                    dragMode = .pan(value.translation)
+                    return
+                }
                 if dragMode == nil {
                     onTouch()
                     #if os(macOS)
@@ -124,15 +130,11 @@ struct FileMapStage: View {
         MagnifyGesture(minimumScaleDelta: 0)
             .updating($isPinching) { _, state, _ in state = true }
             .onChanged { value in
-                if !isPinching {
-                    lastPinch = 1
-                    map.cancelDrag()
-                }
-                map.zoom(by: value.magnification / lastPinch, at: value.startLocation)
+                if lastPinch == nil { map.cancelDrag() }
+                map.zoom(by: value.magnification / (lastPinch ?? 1), at: value.startLocation)
                 lastPinch = value.magnification
             }
-            // The finger left on the glass must not make the map jump.
-            .onEnded { _ in dragMode = nil }
+            .onEnded { _ in lastPinch = nil }
     }
 
     #if os(iOS)
@@ -142,7 +144,7 @@ struct FileMapStage: View {
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space)))
             .updating($isPressing) { value, state, _ in if case .second = value { state = true } }
             .onChanged { value in
-                guard case .second(true, let drag) = value, !isPinching, dragMode == nil else { return }
+                guard case .second(true, let drag) = value, lastPinch == nil, dragMode == nil else { return }
                 isArmed = true
                 guard let drag else { return }
                 if !isHolding {

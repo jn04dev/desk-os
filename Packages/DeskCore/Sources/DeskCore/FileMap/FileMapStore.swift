@@ -242,6 +242,7 @@ public final class FileMapStore {
         scene = FileMapScene(catalog: catalog, edits: edits, known: saved.known)
         if let path = selectedPath, scene.file(path) == nil { selectedPath = nil }
         if let id = selectedProject, scene.project(id) == nil { selectedProject = nil }
+        if let dialog, !isAboutSomethingHere(dialog) { self.dialog = nil }
         findHits()
         arrange()
         guard isPlaced else { return placeCamera() }
@@ -250,11 +251,21 @@ public final class FileMapStore {
             // The project in view stays where it is while others move around it.
             guard let node = board.node(anchor.id) else { return showHome() }
             let moved = board.frame(of: node).origin
-            flight?.cancel()
+            stopFlight()
             camera.x += moved.x - origin.x
             camera.y += moved.y - origin.y
         }
         if flight == nil, !board.nodes.isEmpty { camera = optics.held(camera) }
+    }
+
+    /// The file or project of an open window can leave with a new answer.
+    private func isAboutSomethingHere(_ dialog: FileMapDialog) -> Bool {
+        switch dialog {
+        case .newProject, .reset: true
+        case .editProject(let id, _), .deleteProject(let id): scene.project(id) != nil
+        case .move(let path): scene.file(path) != nil
+        case .addFiles(let spot): scene.category(spot) != nil
+        }
     }
 
     private func arrange() {
@@ -278,6 +289,7 @@ public final class FileMapStore {
             zip(project.categories, project.bays).flatMap { category, files in
                 files.filter { file in
                     if let kind, file.item.kind != kind { return false }
+                    if let only = source.filter.project, file.item.project != only { return false }
                     switch filter {
                     case .recent where !file.isRecent(nowMs: now): return false
                     case .pinned where !file.item.isFilePinned: return false
@@ -519,7 +531,10 @@ public final class FileMapStore {
     /// Creates or changes a project. Returns what is wrong, if anything.
     public func save(_ draft: FileMapProjectDraft) -> FileMapProjectDraft.Problem? {
         if let problem = draft.problem(in: scene) { return problem }
-        let project = draft.projectID.flatMap(scene.project), next = draft.applied(to: edits, project: project)
+        let project = draft.projectID.flatMap(scene.project)
+        // The project left while its window was open. Its draft must not become a new one.
+        if draft.projectID != nil, project == nil { return nil }
+        let next = draft.applied(to: edits, project: project)
         let message = project == nil
             ? FileMapCopy.createdToast.text(["name": FileMapEdits.tidy(draft.name)])
             : FileMapCopy.savedToast.text

@@ -378,6 +378,8 @@ struct FeedSelectableTextSourceGuardTests {
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/DeskTheme.swift": "DeskApp/Theme/DeskTheme.swift",
             "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacMasterFilesView.swift": "DeskMacApp/Views/MacMasterFilesView.swift",
             "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/MasterFilesView.swift": "DeskApp/Views/MasterFilesView.swift",
+            "Packages/MacNativeViewHarness/Sources/MacNativeViews/MacSurfaceVisibility.swift": "DeskMacApp/Views/MacSurfaceVisibility.swift",
+            "Packages/IOSNativeViewHarness/Sources/IOSNativeViews/SurfaceVisibility.swift": "DeskApp/Views/SurfaceVisibility.swift",
         ]
         // The File Map is one set of files for both apps (JND-188).
         let map = "DeskShared/FileMap/"

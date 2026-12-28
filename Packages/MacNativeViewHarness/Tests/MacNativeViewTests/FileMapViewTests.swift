@@ -278,7 +278,6 @@ final class FileMapViewTests: XCTestCase {
         desk.rest()
         XCTAssertEqual(desk.store.masterFiles.status, .locked)
         XCTAssertTrue(desk.frames.isEmpty, "the map is gone: \(desk.frames.keys.sorted())")
-        XCTAssertTrue(map.scene.projects.isEmpty && map.pinnedFiles.isEmpty && !map.isIndexOpen)
-        XCTAssertEqual(map.hits ?? [], [], "the search field keeps its text and finds nothing")
+        XCTAssertTrue(map.scene.projects.isEmpty && map.pinnedFiles.isEmpty && map.hits == nil && !map.isIndexOpen)
     }
 }

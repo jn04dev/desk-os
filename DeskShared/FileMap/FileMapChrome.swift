@@ -293,7 +293,16 @@ private struct FileMapDock: View {
                     .accessibilityLabel("Clear selection")
             }
         } else if let node = map.focusedNode, let project = map.scene.project(node.id) {
-            bar(project.name) { button("All projects") { map.showHome() } }
+            bar(project.name) {
+                if let name = project.indexName {
+                    button(project.isPinned ? "Pinned" : "Pin", project.isPinned ? .destructive : .plain) {
+                        actions.toggleProjectPin(MasterFileProject(name: name, pinned: project.isPinned))
+                    }
+                    .disabled(files.savingPinTargets.contains(name))
+                    .accessibilityLabel(project.isPinned ? "Unpin Project" : "Pin Project")
+                }
+                button("All projects") { map.showHome() }
+            }
         }
     }
 

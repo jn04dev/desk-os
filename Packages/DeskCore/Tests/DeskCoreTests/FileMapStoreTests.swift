@@ -186,6 +186,37 @@ struct FileMapStoreTests {
         #expect(map.hits == nil)
     }
 
+    @Test("A search in one project marks nothing in the others")
+    func projectFilter() {
+        let map = Self.store()
+        map.apply(MasterFileMapSource(
+            items: Self.files, roots: [root], filter: MasterFileFilter(project: "grove"),
+            matches: [Self.path("reports/x.md", "grove"), Self.path("SPC - Villas.md", "grove")]
+        ))
+        #expect(map.hits == [Self.path("reports/x.md", "grove"), Self.path("SPC - Villas.md", "grove")])
+    }
+
+    @Test("When a file or project leaves with a new answer, its window closes and its draft makes no new project")
+    func vanished() throws {
+        let map = Self.store(), flora = try #require(map.scene.projects.first { $0.name == "flora" })
+        let rest = Self.source(Self.files.filter { $0.project != "flora" }, projects: ["desk", "grove"])
+        var draft = FileMapProjectDraft(flora)
+        draft.name = "Flora Farms"
+        map.dialog = .editProject(flora.id, category: nil)
+        map.apply(rest)
+        #expect(map.dialog == nil)
+        #expect(map.save(draft) == nil)
+        #expect(map.scene.projects.map(\.name).sorted() == ["desk", "grove"] && !map.canUndo)
+
+        map.apply(Self.source())
+        map.dialog = .move(Self.path("reports/z.md", "flora"))
+        map.apply(rest)
+        #expect(map.dialog == nil)
+        map.dialog = .newProject
+        map.apply(Self.source())
+        #expect(map.dialog == .newProject)
+    }
+
     @Test("Next result goes round the matches and shows each on the map")
     func nextHit() async throws {
         let map = Self.store()
@@ -567,6 +598,10 @@ struct FileMapIndexTests {
         let (store, transport) = try await makeStore { _ in (Self.answer(["secret.html"], total: 1), 200) }
         await store.load().value
         store.map.select(file: store.map.scene.files.first?.id)
+        var draft = FileMapProjectDraft()
+        draft.name = "Secret plans"
+        #expect(store.map.save(draft) == nil)
+        store.searchText = "secret"
         store.map.showToast("secret")
         if byServer {
             transport.handler = { _ in (Data(#"{"ok":false,"locked":true,"error":"Unlock first"}"#.utf8), 403) }
@@ -575,6 +610,11 @@ struct FileMapIndexTests {
             store.reset()
         }
         #expect(store.map.scene == .empty && store.map.selectedPath == nil && store.map.toast == nil)
+        #expect(store.map.hits == nil && store.map.searchWords.isEmpty)
+        // Nor does anything come back while it stays locked.
+        store.searchText = "secret plans"
+        #expect(store.map.scene == .empty && store.map.hits == nil)
+        await store.waitForFetch()
     }
 
     @Test("Locking private Spaces empties the map; unpairing also deletes the saved arrangement")

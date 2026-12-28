@@ -187,17 +187,15 @@ public final class MasterFileIndexStore {
                 if filter.isEmpty { unfiltered = response }
                 latest = Answer(filter: filter, response: response)
                 status = .ready
+                rebuild()
+                fetchForMap()
             case .unsupportedServer:
                 dropFiles()
-                map.scrub()
                 status = .unsupportedServer
             case .locked:
                 dropFiles()
-                map.scrub()
                 status = .locked
             }
-            rebuild()
-            fetchForMap()
         } catch {
             guard generation == fetchGeneration else { return }
             isLoading = false
@@ -245,14 +243,14 @@ public final class MasterFileIndexStore {
         refreshError = nil
         savingPinTargets = []
         status = .loading
-        rebuild()
-        map.scrub()
         resetRevision &+= 1
     }
 
     private func dropFiles() {
         unfiltered = nil
         latest = nil
+        rebuild()
+        map.scrub()
     }
 
     // MARK: - Pins
@@ -319,11 +317,14 @@ public final class MasterFileIndexStore {
         projects = MasterFileIndexFormatter.orderedProjects(response?.projects ?? [])
         devDriveMounted = response?.devDriveMounted ?? false
         isIncomplete = response.map { $0.omittedCount > 0 || !$0.partialRoots.isEmpty } ?? false
+        // Without files (locked, or none yet) the map gets nothing: it would show the projects made on it, and
+        // what is searched for.
+        guard let response else { return }
         map.apply(MasterFileMapSource(
             items: here,
             projects: projects,
-            pins: response?.pins ?? [],
-            roots: response?.rootsScanned ?? [],
+            pins: response.pins,
+            roots: response.rootsScanned,
             filter: filter,
             matches: Set(items.map(\.path))
         ))

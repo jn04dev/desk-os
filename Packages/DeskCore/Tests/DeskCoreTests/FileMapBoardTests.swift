@@ -230,7 +230,7 @@ struct FileMapBoardTests {
     // MARK: - Camera
 
     @Test("Fit all shows every project; the opening view keeps names readable; a close-up is clearly closer", arguments: [
-        CGSize(width: 1440, height: 900), CGSize(width: 1024, height: 768), CGSize(width: 640, height: 900), CGSize(width: 320, height: 640),
+        CGSize(width: 2000, height: 800), CGSize(width: 1440, height: 900), CGSize(width: 1024, height: 768), CGSize(width: 640, height: 900), CGSize(width: 320, height: 640),
     ])
     func cameras(size: CGSize) throws {
         let board = Self.board(Self.ids, FileMapPlacement(), .forWidth(size.width))
@@ -241,10 +241,14 @@ struct FileMapBoardTests {
             #expect(offset.x + rect.minX * whole.zoom >= 0 && offset.x + rect.maxX * whole.zoom <= size.width + 1)
             #expect(offset.y + rect.minY * whole.zoom >= 0 && offset.y + rect.maxY * whole.zoom <= size.height + 1)
         }
-        let home = optics.home()
-        #expect(optics.focused(home, homeZoom: home.zoom) == nil)
-        for node in board.nodes {
-            #expect(optics.focused(optics.closeUp(node), homeZoom: home.zoom)?.id == node.id)
+        // Also with so few projects that all of them fit close up.
+        for count in 1...board.nodes.count {
+            let board = Self.board(Array(Self.ids.prefix(count)), FileMapPlacement(), .forWidth(size.width))
+            let optics = FileMapOptics(board: board, width: size.width, height: size.height), home = optics.home()
+            #expect(optics.focused(home, homeZoom: home.zoom) == nil)
+            for node in board.nodes {
+                #expect(optics.focused(optics.closeUp(node), homeZoom: home.zoom)?.id == node.id)
+            }
         }
     }
 

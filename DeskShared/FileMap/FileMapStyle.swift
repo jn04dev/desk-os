@@ -182,42 +182,54 @@ struct FileMapButtonStyle: ButtonStyle {
     var role: Role = .plain
     var isOn = false
     var height: CGFloat = 34
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .lineLimit(1)
-            .padding(.horizontal, 11)
-            .frame(minWidth: height, minHeight: height)
-            .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(Rectangle())
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .opacity(isEnabled ? 1 : 0.45)
-            .animation(FileMapMotion.press, value: configuration.isPressed)
-            .onHover { isHovered = $0 }
+        Label(style: self, configuration: configuration)
     }
 
-    private var foreground: Color {
-        if isOn { return ink.onAccent }
-        switch role {
-        case .plain: return ink.ink
-        case .quiet: return isHovered ? ink.ink : ink.ink2
-        case .primary: return ink.onAccent
-        case .destructive: return ink.pin
-        case .primaryDestructive: return ink.onPin
+    /// A view, because only a view is sure to get its environment and state.
+    private struct Label: View {
+        let style: FileMapButtonStyle
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        private var ink: FileMapInk { style.ink }
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 11)
+                .frame(minWidth: style.height, minHeight: style.height)
+                .foregroundStyle(foreground)
+                .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
+                .scaleEffect(configuration.isPressed ? 0.96 : 1)
+                .opacity(isEnabled ? 1 : 0.45)
+                .animation(FileMapMotion.press, value: configuration.isPressed)
+                .onHover { isHovered = $0 }
         }
-    }
 
-    private var background: Color {
-        if isOn { return ink.accent }
-        switch role {
-        case .plain, .destructive: return ink.muted
-        case .quiet: return isHovered ? ink.muted : .clear
-        case .primary: return ink.accent
-        case .primaryDestructive: return ink.pin
+        private var foreground: Color {
+            if style.isOn { return ink.onAccent }
+            switch style.role {
+            case .plain: return ink.ink
+            case .quiet: return isHovered ? ink.ink : ink.ink2
+            case .primary: return ink.onAccent
+            case .destructive: return ink.pin
+            case .primaryDestructive: return ink.onPin
+            }
+        }
+
+        private var background: Color {
+            if style.isOn { return ink.accent }
+            switch style.role {
+            case .plain, .destructive: return ink.muted
+            case .quiet: return isHovered ? ink.muted : .clear
+            case .primary: return ink.accent
+            case .primaryDestructive: return ink.pin
+            }
         }
     }
 }
