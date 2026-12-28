@@ -1341,6 +1341,58 @@ public final class DeskAPIClient: Sendable {
         )
     }
 
+    // MARK: Space groups (JND-182)
+
+    func createSpaceGroup(name: String, spaceKey: String?, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/space-groups",
+            body: try encoder.encode(CreateSpaceGroupRequest(name: name, spaceKey: spaceKey)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func renameSpaceGroup(id: String, name: String, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            body: try encoder.encode(RenameSpaceGroupRequest(name: name)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func moveSpaceGroup(id: String, beforeId: String?, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            body: try encoder.encode(MoveSpaceGroupRequest(beforeId: beforeId)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func deleteSpaceGroup(id: String, expectedPairingGeneration: UInt64) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "DELETE",
+            path: "/api/space-groups/\(encodePathSegment(id))",
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    func assignSpaceGroup(
+        spaceKey: String,
+        _ choice: AssignSpaceGroupRequest,
+        expectedPairingGeneration: UInt64
+    ) async throws -> SpaceGroupsResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/spaces/\(encodePathSegment(spaceKey))/group",
+            body: try encoder.encode(choice),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    // MARK: Calendar and decision threads (JND-145)
+
     func fetchCalendar(_ range: DateInterval, expectedPairingGeneration: UInt64) async throws -> CalendarResponse {
         try await executeAnswer(
             method: "GET",

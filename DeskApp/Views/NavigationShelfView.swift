@@ -40,6 +40,7 @@ struct NavigationShelfView: View {
     @Environment(\.deskPalette) private var palette
     @State private var isReorderingSpaces = false
     @State private var dropTargetWorkspaceId: String?
+    @State private var groupPrompt: SpaceGroupPrompt?
 
     private var selectedSection: NavigationShelfSection {
         get { shelf.section }
@@ -104,6 +105,7 @@ struct NavigationShelfView: View {
                 .frame(width: 1)
                 .ignoresSafeArea()
         }
+        .modifier(SpaceGroupPrompts(store: store, prompt: $groupPrompt))
     }
 
     // MARK: - Top Brand & Contextual Action Header
@@ -161,6 +163,16 @@ struct NavigationShelfView: View {
             switch selectedSection {
             case .spaces:
                 HStack(spacing: 6) {
+                    if store.hasSpaceGroups, !store.railPreferences.isFlat {
+                        NewGroupButton(size: 32) {
+                            DeskHaptics.light()
+                            groupPrompt = .create(spaceKey: nil)
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .background(palette.surfaceElevated, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
                     if store.hasSpaceInbox {
                         FlatListToggle(store: store, size: 32)
                             .font(.system(size: 12, weight: .semibold))
@@ -458,7 +470,8 @@ struct NavigationShelfView: View {
                         SpaceInboxSectionsView(
                             sections: sections,
                             preferences: store.railPreferences,
-                            onChangePreferences: { store.setRailPreferences($0) }
+                            onChangePreferences: { store.setRailPreferences($0) },
+                            groupActions: SpaceGroupActions(store: store) { groupPrompt = $0 }
                         ) { spaceKey in
                             if let summary = store.chrome.summary(for: spaceKey), let index = places[spaceKey] {
                                 row(summary, index: index, totalCount: orderedSpaces.count, currentKey: currentKey, canReorder: false)
@@ -486,6 +499,7 @@ struct NavigationShelfView: View {
             index: index,
             totalCount: totalCount,
             canReorder: canReorder,
+            canGroup: !canReorder && store.hasSpaceGroups,
             isSelected: currentKey == summary.spaceKey,
             isReorderingSpaces: isReorderingSpaces && canReorder,
             isDropTarget: dropTargetWorkspaceId == summary.workspaceId,
@@ -496,6 +510,7 @@ struct NavigationShelfView: View {
                     dropTargetWorkspaceId = nil
                 }
             },
+            onGroupPrompt: { groupPrompt = $0 },
             onDismiss: onDismiss,
             onSelectSpace: onSelectSpace,
             onRenameSpace: onRenameSpace,
@@ -634,10 +649,13 @@ private struct NavigationShelfSpaceRow: View, Equatable {
     let totalCount: Int
     /// Only the flat list has an order of its own to change.
     let canReorder: Bool
+    /// In the inbox a Space is dragged into a group instead.
+    let canGroup: Bool
     let isSelected: Bool
     let isReorderingSpaces: Bool
     let isDropTarget: Bool
     let setDropTarget: (_ workspaceId: String, _ targeted: Bool) -> Void
+    let onGroupPrompt: (SpaceGroupPrompt) -> Void
     let onDismiss: () -> Void
     let onSelectSpace: (Space) -> Void
     let onRenameSpace: (Space) -> Void
@@ -650,6 +668,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
             && lhs.index == rhs.index
             && lhs.totalCount == rhs.totalCount
             && lhs.canReorder == rhs.canReorder
+            && lhs.canGroup == rhs.canGroup
             && lhs.isSelected == rhs.isSelected
             && lhs.isReorderingSpaces == rhs.isReorderingSpaces
             && lhs.isDropTarget == rhs.isDropTarget
@@ -703,22 +722,25 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                     .offset(y: -1.5)
             }
         }
-        .dropDestination(for: String.self) { items, _ in
+        .modifier(RailDrag(item: canGroup ? .space(workspaceId: space.workspaceId) : nil) {
+            Text(space.label)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(palette.inkPrimary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        })
+        .modifier(SpaceReorderDrop(isEnabled: canReorder) { sourceWorkspaceId in
             setDropTarget(space.workspaceId, false)
-            guard isReorderingSpaces,
-                  let sourceWorkspaceId = items.first,
-                  sourceWorkspaceId != space.workspaceId
-            else {
-                return false
-            }
+            guard isReorderingSpaces, sourceWorkspaceId != space.workspaceId else { return false }
             DeskHaptics.light()
             Task {
                 await store.moveSpace(workspaceId: sourceWorkspaceId, to: space.workspaceId)
             }
             return true
-        } isTargeted: { targeted in
+        } onTargeted: { targeted in
             setDropTarget(space.workspaceId, targeted && isReorderingSpaces)
-        }
+        })
     }
 
     private func mainRow(
@@ -767,6 +789,10 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(palette.inkTertiary)
                             }
+                        }
+
+                        if canGroup, let group = space.awayFromGroup {
+                            SpaceGroupTag(name: group, isWaiting: !space.isPinned && space.settledOutcome == nil)
                         }
 
                         let meta = space.primaryPaneMetadata
@@ -880,6 +906,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
             } else if hasMenu {
                 Menu {
                     SpaceInboxMenuItems(store: store, space: space)
+                    SpaceGroupMenuItems(store: store, space: space, ask: onGroupPrompt)
                     if canReorder, totalCount > 1 {
                         if index > 0 {
                             Button {

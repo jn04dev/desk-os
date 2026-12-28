@@ -139,6 +139,74 @@ final class SharedViewsTests: XCTestCase {
         }
     }
 
+    private func rail(_ model: Model<Rail>, actions: SpaceGroupActions?) -> (Rail) -> AnyView {
+        { rail in
+            AnyView(VStack(alignment: .leading, spacing: SharedMetrics.rowSpacing) {
+                SpaceInboxSectionsView(
+                    sections: rail.sections,
+                    preferences: rail.preferences,
+                    onChangePreferences: { model.value.preferences = $0 },
+                    groupActions: actions
+                ) { key in
+                    Text(key)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 24)
+                        .modifier(Marked(name: key, model: model))
+                }
+            })
+        }
+    }
+
+    private static let noGroupActions = SpaceGroupActions(drop: { _, _ in false }, move: { _, _ in }, ask: { _ in })
+
+    func testGroupsStandBetweenNeedsYouAndWorkingAndFoldOneByOne() {
+        let model = Model(Rail(sections: SpaceInboxSections(
+            pinned: [],
+            needsYou: ["ask"],
+            groups: [
+                .init(id: "g1", name: Self.long, spaceKeys: ["one", "two"], unreadCount: 1),
+                .init(id: "g2", name: "Empty", spaceKeys: [], unreadCount: 0),
+                .init(id: "g3", name: "Last", spaceKeys: ["three"], unreadCount: 0),
+            ],
+            working: ["loose"],
+            settled: []
+        )))
+        host(model, content: rail(model, actions: Self.noGroupActions)) { settle in
+            settle()
+            let open = model.frames
+            let order = ["ask", "one", "two", "three", "loose"].map { open[$0]?.minY ?? -1 }
+            XCTAssertEqual(order, order.sorted(), "needs you, the groups in their order, working")
+            XCTAssertFalse(order.contains(-1), "every Space has a row")
+            XCTAssertEqual(open["content"]?.width ?? 0, Self.width, accuracy: 0.5, "a long name does not widen the rail")
+            XCTAssertGreaterThan(
+                (open["three"]?.minY ?? 0) - (open["two"]?.maxY ?? 0),
+                2 * SharedMetrics.touchHeight,
+                "an empty group keeps its header and a place to drop on"
+            )
+
+            model.frames = [:]
+            model.value.preferences = model.value.preferences.togglingGroup("g1")
+            settle()
+            XCTAssertNil(model.frames["one"], "a folded group draws no rows")
+            XCTAssertNil(model.frames["ask"], "what stands above did not move")
+            XCTAssertLessThan(model.frames["three"]?.minY ?? .infinity, open["three"]?.minY ?? 0)
+        }
+    }
+
+    /// An older server sends no groups. The areas that take a drop must not move anything either.
+    func testDropAreasDoNotChangeTheLayoutOfTheRail() {
+        let sections = SpaceInboxSections(pinned: ["pin"], needsYou: ["ask", "done"], working: ["one", "two"], settled: [])
+        var frames: [[String: CGRect]] = []
+        for actions in [nil, Self.noGroupActions] {
+            let model = Model(Rail(sections: sections))
+            host(model, content: rail(model, actions: actions)) { settle in settle() }
+            frames.append(model.frames)
+        }
+        XCTAssertEqual(frames[0].count, 6)
+        XCTAssertEqual(frames[0], frames[1])
+    }
+
     func testTheThreeOutcomesFitIntoOneLineOfTheRail() {
         let model = Model(false)
         host(model) { isCompact in

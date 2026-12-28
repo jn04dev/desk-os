@@ -22,10 +22,12 @@ enum SharedMetrics {
     static let caption: CGFloat = 10
     static let body: CGFloat = 11.5
     static let touchHeight: CGFloat = 22
+    static let rowSpacing: CGFloat = 3
     #else
     static let caption: CGFloat = 11.5
     static let body: CGFloat = 13.5
     static let touchHeight: CGFloat = 32
+    static let rowSpacing: CGFloat = 4
     #endif
 }
 
@@ -34,6 +36,8 @@ struct SpaceInboxSectionsView<Row: View>: View {
     let sections: SpaceInboxSections
     let preferences: SpaceRailPreferences
     let onChangePreferences: (SpaceRailPreferences) -> Void
+    /// Nil when the server has no groups.
+    var groupActions: SpaceGroupActions?
     @ViewBuilder let row: (_ spaceKey: String) -> Row
 
     @Environment(\.deskPalette) private var palette
@@ -44,25 +48,43 @@ struct SpaceInboxSectionsView<Row: View>: View {
             rows(sections.pinned)
         }
 
-        header("NEEDS YOU / READY", count: sections.needsYou.count)
-        if sections.needsYou.isEmpty {
-            Text("Nothing waits for you")
-                .font(.system(size: SharedMetrics.body))
-                .foregroundStyle(palette.inkTertiary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-        } else {
-            rows(sections.needsYou)
+        RailDropArea(target: .needsYou, onDrop: groupActions?.drop) { isTargeted in
+            header("NEEDS YOU / READY", count: sections.needsYou.count, isTargeted: isTargeted)
+            if sections.needsYou.isEmpty {
+                Text("Nothing waits for you")
+                    .font(.system(size: SharedMetrics.body))
+                    .foregroundStyle(palette.inkTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+            } else {
+                rows(sections.needsYou)
+            }
+        }
+
+        if let groups = sections.groups {
+            ForEach(groups) { group in
+                SpaceGroupSectionView(
+                    group: group,
+                    isFirst: group.id == groups.first?.id,
+                    isLast: group.id == groups.last?.id,
+                    isCollapsed: preferences.collapsedGroupIds.contains(group.id),
+                    actions: groupActions,
+                    onToggle: { onChangePreferences(preferences.togglingGroup(group.id)) },
+                    row: row
+                )
+            }
         }
 
         if !sections.working.isEmpty {
-            header("WORKING", count: sections.working.count, isCollapsed: preferences.isWorkingCollapsed) {
-                var next = preferences
-                next.isWorkingCollapsed.toggle()
-                onChangePreferences(next)
+            RailDropArea(target: .working, onDrop: groupActions?.drop) { isTargeted in
+                header("WORKING", count: sections.working.count, isCollapsed: preferences.isWorkingCollapsed, isTargeted: isTargeted) {
+                    var next = preferences
+                    next.isWorkingCollapsed.toggle()
+                    onChangePreferences(next)
+                }
+                if !preferences.isWorkingCollapsed { rows(sections.working) }
             }
-            if !preferences.isWorkingCollapsed { rows(sections.working) }
         }
 
         if !sections.settled.isEmpty {
@@ -79,22 +101,29 @@ struct SpaceInboxSectionsView<Row: View>: View {
         ForEach(keys, id: \.self) { row($0) }
     }
 
-    private func header(_ title: String, count: Int) -> some View {
-        headerLabel(title, count: count, symbol: nil)
+    private func header(_ title: String, count: Int, isTargeted: Bool = false) -> some View {
+        headerLabel(title, count: count, symbol: nil, isTargeted: isTargeted)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func header(_ title: String, count: Int, isCollapsed: Bool, toggle: @escaping () -> Void) -> some View {
+    private func header(
+        _ title: String,
+        count: Int,
+        isCollapsed: Bool,
+        isTargeted: Bool = false,
+        toggle: @escaping () -> Void
+    ) -> some View {
         Button(action: toggle) {
-            headerLabel(title, count: count, symbol: isCollapsed ? "chevron.right" : "chevron.down")
+            headerLabel(title, count: count, symbol: isCollapsed ? "chevron.right" : "chevron.down", isTargeted: isTargeted)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title.capitalized), \(count) Spaces")
         .accessibilityHint(isCollapsed ? "Shows them" : "Hides them")
     }
 
-    private func headerLabel(_ title: String, count: Int, symbol: String?) -> some View {
+    /// `isTargeted`: a Space is held over a section that is no group, which takes it out of its own.
+    private func headerLabel(_ title: String, count: Int, symbol: String?, isTargeted: Bool) -> some View {
         HStack(spacing: 5) {
             Text(title)
                 .font(.system(size: SharedMetrics.caption, weight: .semibold))
@@ -106,6 +135,11 @@ struct SpaceInboxSectionsView<Row: View>: View {
                     .font(.system(size: SharedMetrics.caption - 2, weight: .bold))
             }
             Spacer(minLength: 0)
+            if isTargeted {
+                Text("Ungroup")
+                    .font(.system(size: SharedMetrics.caption, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+            }
         }
         .foregroundStyle(palette.inkTertiary)
         .padding(.horizontal, 10)

@@ -257,7 +257,7 @@ public final class DeskStore {
     public var reviewQueueNeedsUnlock: Bool = false
     /// Deferred approvals with a request on its way. Their buttons are off until it is answered.
     public internal(set) var approvalsInFlight: Set<String> = []
-    /// Spaces whose settle, wake or pin is on its way, by `spaceKey`.
+    /// Spaces whose settle, wake, pin or move to a group is on its way, by `spaceKey`, and changes of a group.
     public internal(set) var inboxInFlight: Set<String> = []
     /// What this device saw last on each decision card.
     @ObservationIgnored private var decisionLooks: DecisionLookStore
@@ -1484,6 +1484,7 @@ public final class DeskStore {
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
             approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             inbox: snap.inbox?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
+            spaceGroups: snap.spaceGroups?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             decisionThreads: snap.decisionThreads?.redacted(publicDecisionIds: snap.publicDecisionIds),
             security: snap.security
         )
@@ -2410,6 +2411,7 @@ public final class DeskStore {
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )
@@ -2454,6 +2456,7 @@ public final class DeskStore {
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )
@@ -2809,6 +2812,7 @@ public final class DeskStore {
                 reviewQueue: wireSnap.reviewQueue,
                 approvals: wireSnap.approvals,
                 inbox: wireSnap.inbox,
+                spaceGroups: wireSnap.spaceGroups,
                 decisionThreads: wireSnap.decisionThreads,
                 security: wireSnap.security
             )
@@ -3674,6 +3678,7 @@ public final class DeskStore {
             reviewQueue: nextQueue,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
             decisionThreads: snapshot.decisionThreads,
             security: snapshot.security
         )
