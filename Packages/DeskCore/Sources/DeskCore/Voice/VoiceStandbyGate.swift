@@ -58,7 +58,8 @@ public struct VoiceStandbyGate: Sendable, Equatable {
             || aboveFor >= Self.unvoicedOnset - slack
     }
 
-    /// Frames that Echo Guard holds back hold the reply of the agent. Nothing is learned from them.
+    /// Starts over with the next frame, and keeps what was learned. Also for frames that Echo Guard holds back:
+    /// they hold the reply of the agent, and nothing is learned from them.
     mutating func skipFrame() {
         voicedFor = 0
         loudFor = 0
@@ -81,7 +82,9 @@ public struct VoiceStandbyGate: Sendable, Equatable {
 
     private mutating func remember(_ pcm16: Data, sampleRate: Int) {
         pcm16.withUnsafeBytes { raw in
-            for sample in raw.bindMemory(to: Int16.self) { recent.append(Float(Int16(littleEndian: sample))) }
+            for offset in stride(from: 0, to: raw.count - 1, by: 2) {
+                recent.append(Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: Int16.self))))
+            }
         }
         let limit = Int(Double(sampleRate) * Self.pitchWindow)
         if recent.count > limit { recent.removeFirst(recent.count - limit) }

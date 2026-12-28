@@ -12,8 +12,9 @@ final class MacAttendanceMonitor {
     private var canAlert: @MainActor () -> Bool = { false }
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
-    private var isLocked = false
-    private var isAsleep = false
+    /// Each has its own end: a Mac can wake for a moment while its display stays asleep.
+    private enum Absence { case screenLocked, otherUser, asleep, displayAsleep }
+    private var absences: Set<Absence> = []
     private var lastReport: Bool?
 
     func start(store: DeskStore, canAlert: @escaping @MainActor () -> Bool) {
@@ -22,14 +23,14 @@ final class MacAttendanceMonitor {
         guard timer == nil else { return }
         let workspace = NSWorkspace.shared.notificationCenter
         let distributed = DistributedNotificationCenter.default()
-        observe(distributed, Notification.Name("com.apple.screenIsLocked")) { $0.isLocked = true }
-        observe(distributed, Notification.Name("com.apple.screenIsUnlocked")) { $0.isLocked = false }
-        observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { $0.isLocked = true }
-        observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { $0.isLocked = false }
-        observe(workspace, NSWorkspace.willSleepNotification) { $0.isAsleep = true }
-        observe(workspace, NSWorkspace.didWakeNotification) { $0.isAsleep = false }
-        observe(workspace, NSWorkspace.screensDidSleepNotification) { $0.isAsleep = true }
-        observe(workspace, NSWorkspace.screensDidWakeNotification) { $0.isAsleep = false }
+        observe(distributed, Notification.Name("com.apple.screenIsLocked")) { $0.absences.insert(.screenLocked) }
+        observe(distributed, Notification.Name("com.apple.screenIsUnlocked")) { $0.absences.remove(.screenLocked) }
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { $0.absences.insert(.otherUser) }
+        observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { $0.absences.remove(.otherUser) }
+        observe(workspace, NSWorkspace.willSleepNotification) { $0.absences.insert(.asleep) }
+        observe(workspace, NSWorkspace.didWakeNotification) { $0.absences.remove(.asleep) }
+        observe(workspace, NSWorkspace.screensDidSleepNotification) { $0.absences.insert(.displayAsleep) }
+        observe(workspace, NSWorkspace.screensDidWakeNotification) { $0.absences.remove(.displayAsleep) }
         let timer = Timer(timeInterval: DeskStore.presenceInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.report() }
         }
@@ -62,8 +63,8 @@ final class MacAttendanceMonitor {
         }
         let isActive = MacAttendanceSample(
             idleSeconds: idle ?? .infinity,
-            isLocked: isLocked,
-            isAsleep: isAsleep,
+            isLocked: !absences.isDisjoint(with: [.screenLocked, .otherUser]),
+            isAsleep: !absences.isDisjoint(with: [.asleep, .displayAsleep]),
             canAlert: canAlert()
         ).isActive
         // "Away" is said once. The server also forgets a Mac that says nothing.

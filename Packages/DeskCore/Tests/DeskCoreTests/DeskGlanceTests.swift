@@ -54,8 +54,18 @@ struct DeskGlanceTests {
         let file = DeskGlanceFile(folder: folder)
         file.write(glance)
         #expect(file.read() == glance)
-        let raw = try String(contentsOf: folder.appendingPathComponent("glance.json"), encoding: .utf8).lowercased()
-        for word in ["tax", "secret", "upload", "ship"] { #expect(!raw.contains(word)) }
+        func hasNoPrivateWord() throws -> Bool {
+            let raw = try String(contentsOf: folder.appendingPathComponent("glance.json"), encoding: .utf8).lowercased()
+            return !["tax", "secret", "upload", "ship"].contains { raw.contains($0) }
+        }
+        #expect(try hasNoPrivateWord())
+
+        // A blocked Space goes first, so only without one the decision itself is on top.
+        let calm = F.space("tax-2026", number: 2, feed: [], lastLine: "secret line", local: true)
+        let decision = try #require(DeskGlance(F.snapshot([calm], decisions: [F.decision("secret-id", spaceKey: "tax-2026")]), now: Self.now))
+        #expect(decision.needsYou == 1 && decision.top?.kind == .decision && decision.top?.space == "Private Space")
+        file.write(decision)
+        #expect(try hasNoPrivateWord())
         file.write(nil)
         #expect(file.read() == nil)
     }

@@ -153,6 +153,16 @@ struct VoiceStandbyTests {
         #expect(decision.framesToSend.count == 26 && decision.framesToSend.last == frame)
     }
 
+    @Test("Sound that starts at an odd place in memory, or has half a sample too much, is read all the same")
+    func oddBytes() {
+        var mic = Mic()
+        mic.play(0.002, seconds: 3)
+        let padded = Data([0]) + mic.pcm(0.2, pitch: 120, samples: 1_600) + Data([0])
+        #expect(!mic.dtx.processFrame(
+            pcm16: padded.dropFirst(), rms: 0.2, sampleRate: 16_000, nowUptime: mic.uptime + 0.1, echoGuardActive: false
+        ).framesToSend.isEmpty)
+    }
+
     // MARK: - The call
 
     /// A call with a server that takes pauses.

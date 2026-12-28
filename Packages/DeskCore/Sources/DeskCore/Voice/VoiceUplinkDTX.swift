@@ -187,6 +187,7 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
         pauseReason = nil
         silenceStartedUptime = nil
         preRollRing.removeAll(keepingCapacity: true)
+        standbyGate?.skipFrame()
     }
 
     /// Resets all state including cumulative counters for a fresh voice session.
@@ -194,6 +195,7 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
         pauseReason = nil
         silenceStartedUptime = nil
         preRollRing.removeAll(keepingCapacity: false)
+        standbyGate?.skipFrame()
         elidedFrames = 0
         bytesSaved = 0
     }

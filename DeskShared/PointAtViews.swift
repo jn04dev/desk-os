@@ -53,7 +53,6 @@ struct PointAtBar: View {
     @Bindable var tool: PointAtTool
     let onAdd: () -> Void
 
-    @FocusState private var isNoteFocused: Bool
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -75,7 +74,6 @@ struct PointAtBar: View {
                     TextField("Short note about this part", text: $tool.note)
                         .textFieldStyle(.plain)
                         .foregroundStyle(palette.inkPrimary)
-                        .focused($isNoteFocused)
                         .onSubmit(onAdd)
                 }
                 Button("Cancel") { tool.stop() }
