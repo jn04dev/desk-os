@@ -45,16 +45,31 @@ public struct DeskAlertBatch: Sendable, Equatable {
 public struct DeskAlertTracker: Sendable {
     public private(set) var activeDecisionIds: Set<String> = []
     public private(set) var activeBlockerKeys: Set<String> = []
+    /// For each blocked Space, the names of all alerts that are true about it. The general one is always
+    /// among them: it may have been shown before the prompt could be read.
+    private(set) var activeBlockerNames: [String: Set<String>] = [:]
 
     public init() {}
 
     public mutating func reset() {
         activeDecisionIds.removeAll()
         activeBlockerKeys.removeAll()
+        activeBlockerNames.removeAll()
+    }
+
+    /// Takes these alerts as not seen yet, so the next snapshot brings them again.
+    mutating func forget(_ batch: DeskAlertBatch) {
+        activeDecisionIds.subtract(batch.newDecisions.map(\.id))
+        activeBlockerKeys.subtract(batch.newBlockers.map(\.alertKey))
+    }
+
+    /// A server without Herdr sends empty lists. That does not mean that everything is answered.
+    static func saysNothing(_ snap: DeskSnapshot) -> Bool {
+        !snap.herdrOnline && snap.spaces.isEmpty && snap.decisions.isEmpty && snap.permissions.isEmpty
     }
 
     public mutating func ingest(_ snap: DeskSnapshot) -> DeskAlertBatch {
-        if !snap.herdrOnline && snap.spaces.isEmpty && snap.decisions.isEmpty && snap.permissions.isEmpty {
+        if Self.saysNothing(snap) {
             return .empty
         }
 
@@ -69,7 +84,7 @@ public struct DeskAlertTracker: Sendable {
         var emittedDecisionIds: Set<String> = []
         for card in openDecisions where newlyOpenedIds.contains(card.id) {
             guard emittedDecisionIds.insert(card.id).inserted else { continue }
-            let isPrivate = card.local || privateSpaceKeys.contains(card.spaceKey)
+            let isPrivate = snap.isPrivateCard(card, privateSpaceKeys: privateSpaceKeys)
             decisionsToNotify.append(isPrivate ? Self.privacySafeDecision(card) : card)
         }
         activeDecisionIds = currentOpenIds
@@ -123,6 +138,10 @@ public struct DeskAlertTracker: Sendable {
             return true
         }
         activeBlockerKeys = seenKeysInSnap
+        activeBlockerNames = currentEntries.reduce(into: [:]) { names, entry in
+            let key = entry.space.spaceKey
+            names[key, default: []].formUnion([entry.name, DeskAlertName.blocked(spaceKey: key)])
+        }
 
         return DeskAlertBatch(newDecisions: decisionsToNotify, newBlockers: newlyBlocked)
     }

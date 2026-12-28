@@ -1,0 +1,1 @@
+../../../MacNativeViewHarness/Tests/MacNativeViewTests/SharedViewsTests.swift

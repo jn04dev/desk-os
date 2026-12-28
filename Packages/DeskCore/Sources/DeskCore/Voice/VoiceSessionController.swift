@@ -246,6 +246,11 @@ public final class VoiceSessionController {
     public var dtxPreRollFrameCount: Int = VoiceUplinkDTX.defaultPreRollFrameCount {
         didSet { pushDTXParameters() }
     }
+    /// Quiet Standby (JND-146): this device itself keeps silence and background sound out of the call.
+    public private(set) var quietStandbyEnabled = false
+    private var isStandbyPaused = false
+    /// Nothing is sent now, because nobody speaks. Echo Guard and Mute have their own states.
+    public var isInStandby: Bool { quietStandbyEnabled && isStandbyPaused && isOpen && !isMuted && !isEchoGuardActive }
     /// Live pump reads, not observed (no view reads them).
     public var lastMicFrameAt: Date? { pump?.lastMicFrameAt }
     public var lastPlaybackReceivedAt: Date? { pump?.lastPlaybackReceivedAt }
@@ -698,6 +703,13 @@ public final class VoiceSessionController {
         }
     }
 
+    public func setQuietStandby(_ enabled: Bool) {
+        guard quietStandbyEnabled != enabled else { return }
+        quietStandbyEnabled = enabled
+        isStandbyPaused = false
+        pump?.setStandbyGate(enabled ? VoiceStandbyGate() : nil)
+    }
+
     public func resumeIfPaused() {
         guard isOpen else { return }
         let shouldForceRestart = isAudioPaused || micSilenceWarning != nil || isAutoRecoveringMic
@@ -948,6 +960,8 @@ public final class VoiceSessionController {
         dtx.silenceThreshold = dtxSilenceThreshold
         dtx.silenceHangoverInterval = dtxSilenceHangoverInterval
         dtx.preRollFrameCount = dtxPreRollFrameCount
+        dtx.standbyGate = quietStandbyEnabled ? VoiceStandbyGate() : nil
+        isStandbyPaused = false
         let link = VoiceAudioPump.Link(
             status: status,
             engineKind: engineStatus.engine,
@@ -1012,6 +1026,9 @@ public final class VoiceSessionController {
         }
         if isEchoGuardActive != telemetry.echoGuardActive {
             isEchoGuardActive = telemetry.echoGuardActive
+        }
+        if isStandbyPaused != telemetry.isInStandby {
+            isStandbyPaused = telemetry.isInStandby
         }
         if telemetry.echoGuardActive {
             ensureEchoGuardTailWatcher()

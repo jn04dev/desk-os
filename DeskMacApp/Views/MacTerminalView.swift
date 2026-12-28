@@ -577,7 +577,7 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> SwiftTerm.TerminalView {
-        let tv = SwiftTerm.TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        let tv = DeskMacTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         tv.terminalDelegate = context.coordinator
         tv.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         tv.nativeBackgroundColor = NSColor(terminalBackground)
@@ -674,9 +674,20 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
             if let str = String(data: content, encoding: .utf8) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(str, forType: .string)
+                MacCopiedPill.shared.show(from: source)
             }
         }
 
         func iTermContent(source: SwiftTerm.TerminalView, content: ArraySlice<UInt8>) {}
+    }
+}
+
+/// SwiftTerm writes Command-C and the menu's Copy to the pasteboard itself, with no delegate call, so the
+/// "Copied" pill is added here.
+private final class DeskMacTerminalView: SwiftTerm.TerminalView {
+    override func copy(_ sender: Any) {
+        let hasSelection = selectionActive && getSelection()?.isEmpty == false
+        super.copy(sender)
+        if hasSelection { MacCopiedPill.shared.show(from: self) }
     }
 }

@@ -60,9 +60,10 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             self.isLocal = isLocal
         }
 
-        func copy(_ selected: String) {
+        func copy(_ selected: String, from view: NSView?) {
             guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
             DeskMacClipboard.copy(clean, isLocal: isLocal)
+            MacCopiedPill.shared.show(from: view)
             onCopied?()
         }
 
@@ -134,8 +135,8 @@ struct MacSelectableRichTextView: NSViewRepresentable {
             container.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
         }
         view.delegate = context.coordinator
-        view.onSelectionReleased = { [weak coordinator = context.coordinator] selected in
-            coordinator?.copy(selected)
+        view.onSelectionReleased = { [weak coordinator = context.coordinator, weak view] selected in
+            coordinator?.copy(selected, from: view)
         }
         view.onReferenceCodeTapped = { [weak coordinator = context.coordinator] code in
             coordinator?.onReferenceCodeTapped?(code)

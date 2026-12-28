@@ -76,7 +76,11 @@ struct AnsweredPrompts: Equatable, Sendable {
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
             approvals: snapshot.approvals,
-            security: snapshot.security
+            inbox: snapshot.inbox,
+            spaceGroups: snapshot.spaceGroups,
+            decisionThreads: snapshot.decisionThreads,
+            security: snapshot.security,
+            attendance: snapshot.attendance
         )
     }
 }

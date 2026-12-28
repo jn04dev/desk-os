@@ -59,6 +59,7 @@ final class VoiceAudioPump: @unchecked Sendable {
         var lastSendError: String?
         var waveformBars: [Float]
         var echoGuardActive: Bool
+        var isInStandby: Bool
     }
 
     enum Outbound: Sendable {
@@ -194,13 +195,15 @@ final class VoiceAudioPump: @unchecked Sendable {
             return max(received, lastPlayoutUptime ?? received)
         }
 
-        mutating func enqueueAudio(_ packed: Data, echoGuarded: Bool) {
+        /// `burst` frames come at once, this one first: the words from before a standby ended. The queue
+        /// takes all of them.
+        mutating func enqueueAudio(_ packed: Data, echoGuarded: Bool, burst: Int = 1) {
             var audioCount = 0
             for item in outbound where item.isAudio {
                 audioCount += 1
             }
             if !isUplinkHeld, audioCount < VoiceAudioPump.maxPendingAudioFrames {
-                audioQueueLimit = VoiceAudioPump.maxPendingAudioFrames
+                audioQueueLimit = VoiceAudioPump.maxPendingAudioFrames + (burst > 1 ? audioCount + burst : 0)
             }
             while audioCount >= audioQueueLimit,
                   let oldest = outbound.firstIndex(where: \.isAudio)
@@ -210,6 +213,8 @@ final class VoiceAudioPump: @unchecked Sendable {
             }
             outbound.append(.audio(packed, echoGuarded: echoGuarded))
         }
+
+        var isInStandby: Bool { dtx.standbyGate != nil && dtx.pauseReason == .silence }
 
         /// The send loop, if it sleeps and there is something it may send.
         mutating func takeSendWaiter() -> CheckedContinuation<Void, Never>? {
@@ -354,6 +359,10 @@ final class VoiceAudioPump: @unchecked Sendable {
         }
     }
 
+    func setStandbyGate(_ gate: VoiceStandbyGate?) {
+        lock.withLock { state.dtx.standbyGate = gate }
+    }
+
     /// The main actor wants to hear about the next microphone frame at once (mic not live, paused,
     /// recovering or warning), rather than at the throttled sync rate.
     func setWantsFrameArrivalNotice(_ wants: Bool) {
@@ -374,7 +383,8 @@ final class VoiceAudioPump: @unchecked Sendable {
                 lastResponseLatencyMs: state.lastResponseLatencyMs,
                 lastSendError: state.lastSendError,
                 waveformBars: state.meter.bars,
-                echoGuardActive: guardActive
+                echoGuardActive: guardActive,
+                isInStandby: state.isInStandby
             )
         }
     }
@@ -517,6 +527,7 @@ final class VoiceAudioPump: @unchecked Sendable {
             }
 
             if state.link.serverSupportsDTX && state.link.voiceDTXEnabled {
+                let wasInStandby = state.isInStandby
                 let decision = state.dtx.processFrame(
                     pcm16: pcm16,
                     rms: rms,
@@ -524,6 +535,7 @@ final class VoiceAudioPump: @unchecked Sendable {
                     nowUptime: nowUptime,
                     echoGuardActive: echoGuardActive
                 )
+                if state.isInStandby != wasInStandby { fx.urgentSync = true }
                 var enqueued = false
                 if let command = decision.controlCommand {
                     if case .dtxPause(let reason, _) = command, reason == .echoGuard {
@@ -534,9 +546,9 @@ final class VoiceAudioPump: @unchecked Sendable {
                         enqueued = true
                     }
                 }
-                for raw in decision.framesToSend {
+                for (index, raw) in decision.framesToSend.enumerated() {
                     guard let packed = try? AudioFrameCodec.pack(pcm16: raw, sampleRate: sampleRate) else { continue }
-                    state.enqueueAudio(packed, echoGuarded: false)
+                    state.enqueueAudio(packed, echoGuarded: false, burst: decision.framesToSend.count - index)
                     enqueued = true
                 }
                 if enqueued { fx.waiter = state.takeSendWaiter() }

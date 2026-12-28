@@ -250,6 +250,8 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
         var openURL: OpenURLAction?
         var onReferenceCodeTapped: ((String) -> Void)?
         var appliedLinkColor: UIColor?
+        /// The text view whose link menu was last asked for, so Copy Link's pill appears over it.
+        private weak var linkMenuSource: UIView?
         private var contentKey: FeedTextKey?
         private var finished: FeedFinishedText?
 
@@ -282,10 +284,11 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             return CGSize(width: size.width, height: size.height)
         }
 
-        var onCopied: (String) -> Void {
-            { selected in
+        var onCopied: (String, UIView) -> Void {
+            { selected, view in
                 guard let clean = VoiceSelectionSanitizer.text(selected) else { return }
                 DeskIOSClipboard.copy(clean, isLocal: self.isLocal)
+                IOSCopiedPill.shared.show(from: view)
             }
         }
 
@@ -301,6 +304,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             guard case .link(let url) = textItem.content else {
                 return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
+            linkMenuSource = textView
             return UITextItem.MenuConfiguration(preview: nil, menu: linkMenu(for: url))
         }
 
@@ -318,6 +322,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             let copyLink = UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in
                 guard let self else { return }
                 DeskIOSClipboard.copy(url.absoluteString, isLocal: self.isLocal)
+                IOSCopiedPill.shared.show(from: self.linkMenuSource)
             }
             var actions: [UIMenuElement] = [copyLink]
             if FeedSelectableLinkRules.routableURL(fromLinkAttribute: url) != nil {
@@ -340,7 +345,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
     final class SelectableTextView: UITextView, UIGestureRecognizerDelegate {
         static let referenceCodeAttributeKey = NSAttributedString.Key(FeedReferenceCodeRules.attributeKeyName)
 
-        var onCopied: ((String) -> Void)?
+        var onCopied: ((String, UIView) -> Void)?
         var onReferenceCodeTapped: ((String) -> Void)?
         private lazy var referenceCodeTapRecognizer: UITapGestureRecognizer = {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleReferenceCodeTapGesture(_:)))
@@ -365,7 +370,7 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
             let range = selectedRange
             guard range.length > 0 else { return }
             let selected = (text as NSString).substring(with: range)
-            onCopied?(selected)
+            onCopied?(selected, self)
         }
 
         override var canBecomeFirstResponder: Bool { true }

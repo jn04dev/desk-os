@@ -364,9 +364,11 @@ struct MacPDFKitView: NSViewRepresentable {
 
 struct MacZoomableImageDataView: View {
     let data: Data?
+    let onPointAt: (PointAtTool) -> Void
     @Environment(\.deskPalette) private var palette
     @State private var decodedImage: NSImage?
     @State private var scale: CGFloat = 1.0
+    @State private var pointAt = PointAtTool()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -407,8 +409,7 @@ struct MacZoomableImageDataView: View {
                 ScrollView([.horizontal, .vertical]) {
                     if let nsImage = decodedImage {
                         Image(nsImage: nsImage)
-                            .resizable()
-                            .scaledToFit()
+                            .pointable(with: pointAt)
                             .frame(
                                 width: max(200, (geo.size.width - 40) * scale),
                                 height: max(200, (geo.size.height - 40) * scale)
@@ -420,8 +421,13 @@ struct MacZoomableImageDataView: View {
                     }
                 }
             }
+
+            if decodedImage != nil {
+                PointAtBar(tool: pointAt) { onPointAt(pointAt) }
+            }
         }
         .task(id: data) {
+            pointAt.stop()
             decodedImage = data.flatMap(NSImage.init(data:))
         }
     }

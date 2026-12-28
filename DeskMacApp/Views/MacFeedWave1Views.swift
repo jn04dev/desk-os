@@ -717,7 +717,7 @@ struct MacBookmarksSheet: View {
             HStack(spacing: 10) {
                 Button {
                     DeskMacClipboard.copy(bookmark.text, isLocal: bookmark.local)
-                    store.showToast(bookmark.local ? "Copied privately (concealed)" : "Copied output")
+                    MacCopiedPill.shared.show()
                 } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                         .font(.system(size: 11.5, weight: .medium))

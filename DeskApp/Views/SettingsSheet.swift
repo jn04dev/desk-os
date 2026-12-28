@@ -175,6 +175,7 @@ struct SettingsSheet: View {
                         }
                         .accessibilityLabel("Open iOS Microphone Mode Picker. Current mode: \(activeMicModeName)")
                     }
+                    QuietStandbyToggle(store: store)
                 }
 
                 SpeakerGateSettingsSection(store: store, recorder: enrollmentRecorder)
@@ -211,6 +212,12 @@ struct SettingsSheet: View {
 
                 if let failover {
                     CompanionHostSettingsSection(failover: failover)
+                }
+
+                Section("Agent Memory") {
+                    NavigationLink("Search History & Storage") {
+                        AgentMemoryView(store: store)
+                    }
                 }
 
                 Section("Sideloading & Build") {

@@ -58,7 +58,11 @@ public struct ShelfFleetContent: Sendable {
             telemetry: store.telemetrySnapshot,
             reviewQueue: base.reviewQueue,
             approvals: base.approvals,
-            security: base.security
+            inbox: base.inbox,
+            spaceGroups: base.spaceGroups,
+            decisionThreads: base.decisionThreads,
+            security: base.security,
+            attendance: base.attendance
         )
         telemetry = store.telemetrySnapshot
         healthStrip = FleetDashboardFormatter.healthStrip(snapshot: live)

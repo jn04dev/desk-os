@@ -40,6 +40,8 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
     public var silenceThreshold: Float
     public var silenceHangoverInterval: TimeInterval
     public var preRollFrameCount: Int
+    /// Quiet Standby (JND-146): decides about speech in place of `silenceThreshold`. Nil is off.
+    public var standbyGate: VoiceStandbyGate?
 
     public private(set) var pauseReason: VoiceDTXReason?
     public private(set) var elidedFrames: Int = 0
@@ -74,6 +76,7 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
 
         // 1. Echo Guard active -> elide ALL zero-filled uplink frames immediately!
         if echoGuardActive {
+            standbyGate?.skipFrame()
             silenceStartedUptime = nil
             preRollRing.removeAll(keepingCapacity: true)
             let command: VoiceCommand?
@@ -88,7 +91,12 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
             return VoiceUplinkDTXDecision(controlCommand: command, framesToSend: [], elided: true)
         }
 
-        let isSpeech = rms >= silenceThreshold
+        let isOpen = !isPaused
+        let isSpeech = standbyGate?.isSpeech(pcm16: pcm16, rms: rms, sampleRate: sampleRate, isOpen: isOpen)
+            ?? (rms >= silenceThreshold)
+        let preRollLimit = standbyGate == nil ? preRollFrameCount : Int(
+            (VoiceStandbyGate.preRoll / max(0.001, VoiceStandbyGate.duration(ofBytes: pcm16.count, sampleRate: sampleRate))).rounded(.up)
+        )
 
         // 2. Active speech -> immediately flush any pre-roll + live speech frame in FIFO order!
         if isSpeech {
@@ -115,7 +123,7 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
         // 3. Quiet frame while previously paused for Echo Guard -> stay suppressed as `.silence` and buffer pre-roll
         if pauseReason == .echoGuard {
             pauseReason = .silence
-            appendPreRoll(pcm16)
+            appendPreRoll(pcm16, limit: preRollLimit)
             elidedFrames += 1
             bytesSaved += wireFrameBytes
             return VoiceUplinkDTXDecision(
@@ -127,18 +135,18 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
 
         // 4. Quiet frame while already paused for `.silence` -> elide and keep bounded pre-roll ring fresh
         if pauseReason == .silence {
-            appendPreRoll(pcm16)
+            appendPreRoll(pcm16, limit: preRollLimit)
             elidedFrames += 1
             bytesSaved += wireFrameBytes
             return VoiceUplinkDTXDecision(controlCommand: nil, framesToSend: [], elided: true)
         }
 
         // 5. Quiet frame while actively transmitting -> enforce hangover window before pausing
-        let hangover = max(0, silenceHangoverInterval)
+        let hangover = max(standbyGate == nil ? 0 : VoiceStandbyGate.hangover, silenceHangoverInterval)
         if hangover == 0 {
             pauseReason = .silence
             silenceStartedUptime = nil
-            appendPreRoll(pcm16)
+            appendPreRoll(pcm16, limit: preRollLimit)
             elidedFrames += 1
             bytesSaved += wireFrameBytes
             return VoiceUplinkDTXDecision(
@@ -158,7 +166,7 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
             if elapsed + 1e-9 >= hangover {
                 pauseReason = .silence
                 silenceStartedUptime = nil
-                appendPreRoll(pcm16)
+                appendPreRoll(pcm16, limit: preRollLimit)
                 elidedFrames += 1
                 bytesSaved += wireFrameBytes
                 return VoiceUplinkDTXDecision(
@@ -179,6 +187,7 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
         pauseReason = nil
         silenceStartedUptime = nil
         preRollRing.removeAll(keepingCapacity: true)
+        standbyGate?.skipFrame()
     }
 
     /// Resets all state including cumulative counters for a fresh voice session.
@@ -186,12 +195,12 @@ public struct VoiceUplinkDTX: Sendable, Equatable {
         pauseReason = nil
         silenceStartedUptime = nil
         preRollRing.removeAll(keepingCapacity: false)
+        standbyGate?.skipFrame()
         elidedFrames = 0
         bytesSaved = 0
     }
 
-    private mutating func appendPreRoll(_ pcm16: Data) {
-        let limit = max(0, preRollFrameCount)
+    private mutating func appendPreRoll(_ pcm16: Data, limit: Int) {
         guard limit > 0 else {
             if !preRollRing.isEmpty {
                 preRollRing.removeAll(keepingCapacity: true)
