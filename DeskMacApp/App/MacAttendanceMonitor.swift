@@ -16,6 +16,7 @@ final class MacAttendanceMonitor {
     private enum Absence { case screenLocked, otherUser, asleep, displayAsleep }
     private var absences: Set<Absence> = []
     private var lastReport: Bool?
+    private var sending: Task<Void, Never>?
 
     func start(store: DeskStore, canAlert: @escaping @MainActor () -> Bool) {
         self.store = store
@@ -70,6 +71,12 @@ final class MacAttendanceMonitor {
         // "Away" is said once. The server also forgets a Mac that says nothing.
         guard isActive || lastReport != false else { return }
         lastReport = isActive
-        Task { await store.reportPresence(active: isActive) }
+        // One after the other, so that an old "active" never arrives after "away".
+        let previous = sending
+        previous?.cancel()
+        sending = Task {
+            await previous?.value
+            await store.reportPresence(active: isActive)
+        }
     }
 }

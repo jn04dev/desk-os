@@ -97,7 +97,8 @@ public struct DeskAlertDelivery: Sendable {
             new = new.split { held.alerts[$0] == nil }.0
         }
         guard holds, snap.attendance?.macActive == true, !new.isEmpty else {
-            if held != nil { step.ringLater = .empty }
+            // Once the time is up iOS shows them, maybe a moment late. Taking them back now could lose one.
+            if isHolding(at: now) { step.ringLater = .empty }
             held = nil
             step.ring = new
             return step

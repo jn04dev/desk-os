@@ -70,7 +70,8 @@ public final class DeskStore {
     /// The Files destination: the cross-project Master File Index (JND-148).
     public let masterFiles: MasterFileIndexStore
     public weak var notifier: DeskAlertNotifier?
-    /// Gets what the widget of the iPhone should show, or nil once there is nothing to show any more.
+    /// Gets what the widget of the iPhone should show, and nil once this device is unpaired. When nothing needs
+    /// the person, that is a glance with a count of 0.
     @ObservationIgnored public var onGlance: ((DeskGlance?) -> Void)?
     @ObservationIgnored private var lastGlance: DeskGlance?
     /// Set on a companion host's store (`CompanionFailover`): being forgotten there drops only that pairing,
@@ -3109,6 +3110,8 @@ public final class DeskStore {
         var overlay = needsYouOverlay
         overlay.ingest(batch, snapshot: snap, tracker: alertTracker)
         if overlay != needsYouOverlay { needsYouOverlay = overlay }
+        // No glance means a server without Herdr, which says nothing about any Space. The last one stays, with its
+        // time. A Space that closes or turns private always brings a new one.
         if let onGlance, let glance = DeskGlance(snap, now: nowProvider()), glance.isWorthShowing(after: lastGlance) {
             lastGlance = glance
             onGlance(glance)

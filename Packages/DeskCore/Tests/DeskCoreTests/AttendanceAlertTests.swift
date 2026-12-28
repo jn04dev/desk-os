@@ -112,6 +112,16 @@ struct AttendanceAlertTests {
         #expect(delivery.ingest(Self.fleet(macActive: false, prompt: "p2"), holds: true, now: late + 5).ring.names == ["blocked.beta.p2"])
     }
 
+    @Test("An alert whose time is up is left to iOS, which may show it a moment late")
+    func timeIsUp() {
+        for macActive in [true, false] {
+            var delivery = DeskAlertDelivery()
+            _ = delivery.ingest(Self.fleet(macActive: true), holds: true, now: Self.start)
+            let step = delivery.ingest(Self.fleet(macActive: macActive), holds: true, now: Self.start + DeskAlertDelivery.failOpenDelay)
+            #expect(step.ringLater == nil && step.ring.isEmpty)
+        }
+    }
+
     @Test("A Space that turned private while its alert waited is announced without a word of it")
     func privateWhileHeld() throws {
         var delivery = DeskAlertDelivery()

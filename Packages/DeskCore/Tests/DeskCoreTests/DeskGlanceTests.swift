@@ -87,6 +87,25 @@ struct DeskGlanceTests {
         #expect(DeskGlanceFile.appGroup(info: ["DeskAppGroup": own, "ALTAppGroups": ["group.other", "\(own).TEAM"]]) == "\(own).TEAM")
     }
 
+    @Test("The widget loses a Space at once when it turns private or closes; a server that says nothing changes nothing")
+    func storeClears() async throws {
+        let store = try await SpaceInboxTests.store(.empty)
+        var seen: [DeskGlance?] = []
+        store.onGlance = { seen.append($0) }
+        func show(_ spaces: [Space], herdrOnline: Bool = true, at time: Double) {
+            store.handleSnapshotEvent(.snapshot(F.snapshot(spaces, generatedAt: time, herdrOnline: herdrOnline)))
+        }
+        func tax(local: Bool) -> Space { F.space("tax", number: 1, status: .blocked, feed: [], blockedCount: 1, local: local) }
+        show([tax(local: false)], at: 1_100)
+        #expect(seen.last??.top?.space == "TAX")
+        show([tax(local: true)], at: 1_200)
+        #expect(seen.last??.needsYou == 1 && seen.last??.top?.space == "Private Space")
+        show([], at: 1_300)
+        #expect(seen.last??.needsYou == 0 && seen.last??.top == nil && seen.count == 3)
+        show([], herdrOnline: false, at: 1_400)
+        #expect(seen.count == 3)
+    }
+
     @Test("The store hands on each new glance, and nil once the phone is unpaired")
     func store() async throws {
         let store = try await SpaceInboxTests.store(.empty)
