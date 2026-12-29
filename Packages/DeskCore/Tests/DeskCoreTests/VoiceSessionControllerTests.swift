@@ -271,6 +271,20 @@ final class MockWebSocketFactory: DeskWebSocketFactory, @unchecked Sendable {
 @Suite("VoiceSessionController & DeskStore")
 @MainActor
 struct VoiceSessionControllerTests {
+    /// Waits for `condition` and fails at the caller if it never holds. The budget is counted in
+    /// attempts, not wall-clock time, so a stalled test process cannot use it up.
+    private func settle(
+        sourceLocation: SourceLocation = #_sourceLocation,
+        _ condition: () -> Bool
+    ) async throws {
+        var remaining = 1_000
+        while !condition(), remaining > 0 {
+            remaining -= 1
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition(), sourceLocation: sourceLocation)
+    }
+
     private func makeSpace(key: String, label: String, local: Bool) -> Space {
         Space(
             spaceKey: key,
@@ -1119,22 +1133,29 @@ struct VoiceSessionControllerTests {
         }
         let ws = MockWebSocketTask()
         let audio = MockAudioDuplexEngine()
+        // The echo tail runs on this clock, so a slow test host cannot use it up between two lines.
+        final class FakeMonotonicClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: TimeInterval
+            init(_ initial: TimeInterval) { self.value = initial }
+            func now() -> TimeInterval { lock.withLock { value } }
+            func advance(by delta: TimeInterval) { lock.withLock { value += delta } }
+        }
+        let clock = FakeMonotonicClock(1_000.0)
         let controller = VoiceSessionController(
             api: DeskAPIClient(auth: auth, transport: transport),
             wsFactory: MockWebSocketFactory(task: ws),
-            audioEngine: audio
+            audioEngine: audio,
+            monotonicClock: { clock.now() }
         )
-        controller.echoGuardTailInterval = 0.25 // 250ms for deterministic test under remote host load
+        controller.echoGuardTailInterval = 0.25
         controller.deadMicWatchdogInterval = .milliseconds(400)
 
         await controller.start(space: makeSpace(key: "athena", label: "ATHENA", local: false))
         ws.pushIncoming(
             .text(#"{"type":"ready","sessionId":"s1","mode":"live","muted":false,"speakReplies":true,"targetSpaceKey":"athena","targetLabel":"ATHENA","targetPaneId":"w1:p1","idleResetS":120,"engine":{"engine":"native_cli","label":"Live CLI Voice","ready":true,"isCloud":false,"audioOut":"pcm16","hint":""}}"#)
         )
-        for _ in 0..<20 {
-            if controller.status == .listening { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle { controller.status == .listening }
         #expect(controller.echoGuardEnabled)
 
         let liveMicPCM = Data([0x34, 0x12, 0x78, 0x56] + Array(repeating: UInt8(0x22), count: 60))
@@ -1144,15 +1165,9 @@ struct VoiceSessionControllerTests {
         // 1) Speaking + inbound playback -> Echo Guard sends clean digital silence (same byte length)
         ws.pushIncoming(.text(#"{"type":"state","state":"speaking"}"#))
         ws.pushIncoming(.data(inboundPlayback))
-        for _ in 0..<30 {
-            if controller.status == .speaking && controller.lastPlaybackReceivedAt != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle { controller.status == .speaking && controller.lastPlaybackReceivedAt != nil }
         audio.emitMicFrame(liveMicPCM, rms: 0.72)
-        for _ in 0..<40 {
-            if controller.micFramesSent == 1 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle { controller.micFramesSent == 1 }
         #expect(controller.isEchoGuardActive)
         #expect(controller.micFramesCaptured == 1)
         #expect(controller.micSilenceWarning == nil)
@@ -1160,39 +1175,34 @@ struct VoiceSessionControllerTests {
         #expect(firstSent.pcm16 == silencePCM)
 
         // 2) Refresh playback timestamp right before transitioning to listening -> inside 250ms echo tail, STILL silence
+        clock.advance(by: 0.30) // step 1's frame is now too old: only this new one can keep the guard on
         ws.pushIncoming(.data(inboundPlayback))
         ws.pushIncoming(.text(#"{"type":"state","state":"listening"}"#))
-        for _ in 0..<30 {
-            if controller.status == .listening { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await settle { controller.status == .listening }
+        clock.advance(by: 0.24)
         audio.emitMicFrame(liveMicPCM, rms: 0.65)
-        for _ in 0..<40 {
-            if controller.micFramesSent == 2 { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await settle { controller.micFramesSent == 2 }
         #expect(controller.isEchoGuardActive)
         let tailSent = try AudioFrameCodec.unpack(try #require(ws.sentDataSnapshot().last))
         #expect(tailSent.pcm16 == silencePCM)
 
-        // 3) Wait past 250ms echo tail -> live mic PCM16 restores cleanly (and watchdog stays clear)
-        try await Task.sleep(for: .milliseconds(310))
+        // 3) Move past the 250ms echo tail -> live mic PCM16 restores cleanly (and watchdog stays clear)
+        clock.advance(by: 0.02)
         audio.emitMicFrame(liveMicPCM, rms: 0.45)
-        for _ in 0..<40 {
-            if controller.micFramesSent == 3 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle { controller.micFramesSent == 3 }
         #expect(!controller.isEchoGuardActive)
         #expect(controller.micSilenceWarning == nil)
         let restoredSent = try AudioFrameCodec.unpack(try #require(ws.sentDataSnapshot().last))
         #expect(restoredSent.pcm16 == liveMicPCM)
 
         // 4) New playback turn -> tapping Interrupt (triggerBargeIn) ends guard, drops trailing playback, & restores live mic immediately
+        let playedBeforeNewTurn = audio.playedFrames.count
         ws.pushIncoming(.text(#"{"type":"state","state":"speaking"}"#))
         ws.pushIncoming(.data(inboundPlayback))
-        for _ in 0..<30 {
-            if controller.status == .speaking && controller.isEchoGuardActive { break }
-            try await Task.sleep(for: .milliseconds(10))
+        // `speaking` alone turns the guard on, so also wait for the frame before counting what was played.
+        try await settle {
+            controller.status == .speaking && controller.isEchoGuardActive
+                && audio.playedFrames.count > playedBeforeNewTurn
         }
         #expect(controller.isEchoGuardActive)
         let playedBeforeInterrupt = audio.playedFrames.count
@@ -1202,15 +1212,14 @@ struct VoiceSessionControllerTests {
         #expect(controller.status == .listening)
         #expect(audio.bargeInFlushCount == 1)
 
-        // Trailing in-flight playback frame right after Interrupt is dropped (no re-echo), and live mic passes through
+        // Trailing in-flight playback frame right after Interrupt is dropped (no re-echo), and live mic passes through.
+        // The socket is read in order, so once the marker behind the frame shows, the frame has been handled.
         ws.pushIncoming(.data(inboundPlayback))
-        try await Task.sleep(for: .milliseconds(25))
+        ws.pushIncoming(.text(#"{"type":"state","state":"listening","detail":"after trailing frame"}"#))
+        try await settle { controller.detail == "after trailing frame" }
         #expect(audio.playedFrames.count == playedBeforeInterrupt)
         audio.emitMicFrame(liveMicPCM, rms: 0.60)
-        for _ in 0..<40 {
-            if controller.micFramesSent == 4 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle { controller.micFramesSent == 4 }
         let afterInterruptSent = try AudioFrameCodec.unpack(try #require(ws.sentDataSnapshot().last))
         #expect(afterInterruptSent.pcm16 == liveMicPCM)
 
