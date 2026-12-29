@@ -58,6 +58,69 @@ struct ReleaseChangelogTests {
         ])
     }
 
+    // MARK: - Areas inside a category (JND-200)
+
+    private typealias Group = ReleaseChangelogSection.Group
+
+    @Test("A bold line, or a smaller heading, names the area of the bullets under it", arguments: [
+        "**Spaces & Sidebar**", "**Spaces & Sidebar:**", "**Spaces & Sidebar**:", "** Spaces & Sidebar **  ", "#### Spaces & Sidebar",
+    ])
+    func areas(heading: String) {
+        let notes = "### New Features\n\(heading)\n- One\n- Two\n\n**Files**\n\n- Three\n  goes on\n### Bug Fixes\n\(heading)\n- Four"
+        #expect(ReleaseChangelogParser.sections(from: notes) == [
+            Section(title: "New Features", groups: [
+                Group(area: "Spaces & Sidebar", items: ["One", "Two"]), Group(area: "Files", items: ["Three goes on"]),
+            ]),
+            Section(title: "Bug Fixes", groups: [Group(area: "Spaces & Sidebar", items: ["Four"])]),
+        ])
+    }
+
+    @Test("Flat and grouped bullets mix, and the ones without an area come first")
+    func flatAndGrouped() {
+        let notes = "## New Features\n- Flat\n**Files**\n- One\n## Bug Fixes\n- Flat fix\n## Features\n- Late\n**Alerts**\n- Two\n**Files**\n- Three"
+        let sections = ReleaseChangelogParser.sections(from: notes)
+        #expect(sections == [
+            Section(title: "New Features", groups: [
+                Group(items: ["Flat", "Late"]), Group(area: "Files", items: ["One", "Three"]), Group(area: "Alerts", items: ["Two"]),
+            ]),
+            Section(title: "Bug Fixes", items: ["Flat fix"]),
+        ])
+        #expect(sections.first?.items == ["Flat", "Late", "One", "Three", "Two"])
+        // Late bullets still stand above the area that came before them.
+        #expect(ReleaseChangelogParser.sections(from: "## Fixes\n**Files**\n- One\n## Fixes\n- Late").first?.groups.map(\.area) == [nil, "Files"])
+    }
+
+    @Test("Text that only looks like an area stays a change, word for word", arguments: [
+        "**Files", "Files**", "**Files** and **Alerts**", "**Files** are faster", "***Files***", "** **", "*Files*", "- **Files**", "####Files",
+    ])
+    func notAnArea(line: String) {
+        let text = line.hasPrefix("- ") ? String(line.dropFirst(2)) : line
+        #expect(ReleaseChangelogParser.sections(from: "### Bug Fixes\n\(line)\n- One") == [Section(title: "Bug Fixes", items: [text, "One"])])
+    }
+
+    @Test("A bold line that goes on with a bullet is part of that bullet")
+    func boldContinuation() {
+        #expect(ReleaseChangelogParser.sections(from: "## Fixes\n- One\n  **two**\n- Three") == [
+            Section(title: "Bug Fixes", items: ["One **two**", "Three"]),
+        ])
+    }
+
+    @Test("An area without bullets keeps its name on screen, so no text is lost")
+    func emptyArea() {
+        #expect(ReleaseChangelogParser.sections(from: "**Restart Desk after this update.**") == [
+            Section(title: "Changes", groups: [Group(area: "Restart Desk after this update.", items: [])]),
+        ])
+        #expect(ReleaseChangelogParser.sections(from: "## Fixes\n**Files**\n## Improvements\n- One").first?.groups == [Group(area: "Files", items: [])])
+    }
+
+    @Test("Only a heading smaller than New Features, Bug Fixes or Improvements is an area")
+    func headingLevels() {
+        #expect(ReleaseChangelogParser.sections(from: "# Desk 2\n## Security\n- One\n#### Fixes\n- Two\n#### Keys\n- Three\n##### Files\n- Four") == [
+            Section(title: "Security", items: ["One"]), Section(title: "Bug Fixes", items: ["Two"]), Section(title: "Keys", items: ["Three"]),
+            Section(title: "Files", items: ["Four"]),
+        ])
+    }
+
     // MARK: - Notes without categories
 
     @Test("Plain notes of older releases become one list named Changes")
@@ -109,24 +172,44 @@ struct ReleaseChangelogTests {
         #expect(ReleaseChangelogCatalog.markdown == file)
     }
 
-    @Test("The catalog starts at 1.6.0, goes back in order, and every version has readable changes")
+    @Test("The catalog goes back in order, and every version has readable changes")
     func catalog() throws {
         let entries = ReleaseChangelogCatalog.entries
-        #expect(entries.first?.version == "1.6.0")
-        #expect(Set(["1.5.7", "1.5.6", "1.5.5"]).isSubset(of: Set(entries.map(\.version))))
+        #expect(entries.map(\.version).prefix(4) == ["1.6.1", "1.6.0", "1.5.7", "1.5.6"])
         for (newer, older) in zip(entries, entries.dropFirst()) {
             #expect(MacReleaseInfo.compareVersions(newer.version, older.version) == 1, "\(newer.version) above \(older.version)")
         }
-        let first = try #require(entries.first)
-        #expect(first.sections.map(\.category) == [.newFeatures, .bugFixes, .improvements])
         for entry in entries {
             #expect(!entry.sections.isEmpty, "\(entry.version)")
             for section in entry.sections {
                 #expect(section.category != .other, "\(entry.version): \(section.title)")
-                #expect(!section.items.isEmpty, "\(entry.version): \(section.title)")
+                #expect(!section.groups.isEmpty && section.groups.allSatisfy { !$0.items.isEmpty }, "\(entry.version): \(section.title)")
                 #expect(section.items.allSatisfy { $0.count > 10 && !$0.hasPrefix("-") && !$0.contains("#") }, "\(entry.version)")
             }
         }
+    }
+
+    @Test("1.6.0 and 1.6.1 group short changes by area; every version before them is a flat list")
+    func catalogAreas() throws {
+        for entry in ReleaseChangelogCatalog.entries {
+            let grouped = MacReleaseInfo.compareVersions(entry.version, "1.6.0") != -1
+            for section in entry.sections {
+                if grouped {
+                    #expect(section.groups.allSatisfy { $0.area != nil }, "\(entry.version): \(section.title)")
+                    for item in section.items { #expect(item.split(separator: " ").count <= 10, "\(entry.version): \(item)") }
+                } else {
+                    #expect(section.groups == [.init(items: section.items)], "\(entry.version): \(section.title)")
+                }
+            }
+        }
+        let release = try #require(ReleaseChangelogCatalog.entries.first { $0.version == "1.6.0" })
+        #expect(release.sections.map(\.category) == [.newFeatures, .bugFixes, .improvements])
+        #expect(release.sections.map { $0.groups.map(\.area) } == [
+            ["Spaces & Sidebar", "Agenda & Approvals", "Files & Previews", "Alerts & Widgets", "Voice, Memory & Settings"],
+            ["Feed & Previews", "Agenda & Approvals", "Voice, Memory & Security"],
+            ["Feed & Tables", "Alerts & Updates"],
+        ])
+        #expect(release.sections.map(\.items.count) == [15, 7, 4])
     }
 
     @Test("The full changelog also shows the update on offer, in its place")
@@ -135,7 +218,7 @@ struct ReleaseChangelogTests {
         let newer = ReleaseChangelogCatalog.entries(including: Self.release("99.0", notes: "## Bug Fixes\n- One"))
         #expect(newer.first == ReleaseChangelogEntry(version: "99.0", sections: [Section(title: "Bug Fixes", items: ["One"])]))
         #expect(Array(newer.dropFirst()) == known)
-        #expect(ReleaseChangelogCatalog.entries(including: Self.release("1.5.6.1", notes: "One")).map(\.version).prefix(3) == ["1.6.0", "1.5.7", "1.5.6.1"])
+        #expect(ReleaseChangelogCatalog.entries(including: Self.release("1.5.6.1", notes: "One")).map(\.version).prefix(4) == ["1.6.1", "1.6.0", "1.5.7", "1.5.6.1"])
         #expect(ReleaseChangelogCatalog.entries(including: Self.release("1.6", notes: "Other words")) == known)
         #expect(ReleaseChangelogCatalog.entries(including: Self.release("99.0", notes: " ")) == known)
         #expect(ReleaseChangelogCatalog.entries(including: nil) == known)
@@ -192,6 +275,24 @@ struct ReleaseNotesScriptTests {
         let missing = try Self.run(["python3", Self.script("release_notes.py"), "notes", "--version", "0.0.1"])
         #expect(missing.status != 0)
         #expect(missing.text.isEmpty)
+    }
+
+    @Test("Sync writes the very file that the apps hold")
+    func syncedCopy() throws {
+        try Self.inTemporaryFolder { folder in
+            let copy = "Packages/DeskCore/Sources/DeskCore/Models/ReleaseChangelogText.swift"
+            for path in ["scripts/release_notes.py", "CHANGELOG.md"] {
+                let target = folder.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: MacSourceGuard.repoRoot.appendingPathComponent(path), to: target)
+            }
+            let written = folder.appendingPathComponent(copy)
+            try FileManager.default.createDirectory(at: written.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let output = try Self.run(["python3", folder.appendingPathComponent("scripts/release_notes.py").path, "sync"])
+            #expect(output.status == 0, "\(output.errors)")
+            let committed = MacSourceGuard.repoRoot.appendingPathComponent(copy)
+            #expect(try String(contentsOf: written, encoding: .utf8) == String(contentsOf: committed, encoding: .utf8))
+        }
     }
 
     @Test("Staging signs a manifest that verifies and holds the notes line for line", .enabled(if: canSign))

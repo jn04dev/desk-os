@@ -4,43 +4,68 @@ What changed in each release of Desk for Mac and iPhone, newest first.
 
 After an edit, run `python3 scripts/release_notes.py sync`, which copies this file into the apps.
 
+## 1.6.1
+
+### Bug Fixes
+**Updates & Changelog**
+- Changelog in Mac Settings follows Desk's light or dark theme.
+
+### Improvements
+**Updates & Changelog**
+- Mac update window is wider, taller and easier to read.
+- Release notes group changes by area inside each category.
+- Update window buttons stay visible on small laptop screens.
+
 ## 1.6.0
 
 ### New Features
+**Spaces & Sidebar**
+- Inbox sidebar sorts Spaces into Pinned, Needs You, Working.
+- One-tap settle Spaces as Finished, Paused, or Dropped.
+- Custom sidebar groups keep Needs You Spaces surfaced.
 
-- Inbox sidebar: Spaces are sorted into Pinned, Needs You and Working. A Flat List switch brings back the single list.
-- Settle a Space as Finished, Paused or Dropped with one tap. Its agent is not touched, and the Space comes back by itself.
-- Calendar: a month view of settled Spaces in the agenda, with a jump to each one.
-- Sidebar groups: drag Spaces into groups that you name. A Space that waits for you still shows under Needs You.
-- Needs You panel on the Mac: floats over other apps while Desk is in the background, and never takes the keyboard.
-- Decision cards show checked facts and what changed since you last looked. You can write to the agent without deciding yet, and Mac and iPhone share the draft.
-- Approvals in the agenda: commands that wait for your approval, each with its own Approve and Dismiss buttons.
-- File Map: the Files page is now a map of every project, with an Index that you can search beside it. Changes to the map never change a file.
-- Tables can be copied or shared as a PNG picture.
-- Alerts that follow you: the iPhone stays quiet while you use the Mac, and rings when you leave it.
-- Needs You widget for the iPhone Home Screen and Lock Screen. The text of private Spaces never reaches it.
-- Quiet Standby: during a Live Voice call, Desk sends no microphone sound until somebody speaks close by. Off by default.
-- Point At: draw a box on an image in the preview and add the file, the place and a note to your message.
-- Agent Memory: search past agent sessions and set storage limits in Settings. Off by default.
-- Full Changelog: read what changed in every version, in Settings on Mac and iPhone.
+**Agenda & Approvals**
+- Calendar month view jumps straight to settled Spaces.
+- Agenda lists pending command approvals with Approve and Dismiss.
+- Decision cards show checked facts and shared comment drafts.
+
+**Files & Previews**
+- File Map visualizes every project alongside a searchable Index.
+- Point At marks image preview regions inside your message.
+- Copy or share rendered Markdown tables as PNG images.
+
+**Alerts & Widgets**
+- Floating Mac Needs You panel never steals keyboard focus.
+- Smart alerts quiet iPhone when Mac is active.
+- iPhone Needs You widget keeps private Space text hidden.
+
+**Voice, Memory & Settings**
+- Quiet Standby mutes call mic until nearby speech starts.
+- Agent Memory searches past sessions with storage limits (off default).
+- Full version changelog now lives inside Mac and iPhone Settings.
 
 ### Bug Fixes
+**Feed & Previews**
+- Mac Feed no longer flashes older messages or jumps back.
+- HTML previews now load responsive and script-generated images.
 
-- The Mac Feed no longer flashes older messages for a moment and jumps back.
-- Permission requests in the agenda are shown word for word, so a table or a link can no longer hide part of a request.
-- Long permission requests in the Mac agenda show Review in place of Allow, so you see the whole request first.
-- HTML previews load responsive images and images that a page adds by script.
-- Agent Memory leaves out Codex sessions that changed files in private folders.
-- Unpair erases the sign-ins on the device at once, also while the iPhone switches hosts.
-- Confirm cards for Live Voice tasks show the whole text, and wait their turn in place of replacing each other.
+**Agenda & Approvals**
+- Agenda shows permission requests verbatim, including tables and links.
+- Long Mac permission requests show Review instead of Allow.
+
+**Voice, Memory & Security**
+- Live Voice confirm cards show full text without overwriting.
+- Agent Memory excludes Codex patches touching private folders.
+- Unpair immediately clears device sign-ins across host switches.
 
 ### Improvements
+**Feed & Tables**
+- Tables render natively with wrapped lines and horizontal scroll.
+- Brief Copied pill confirms clipboard actions on Mac and iPhone.
 
-- The Mac update window is larger and lists the changes by category.
-- Tables show as real tables in the agenda, the Decision Queue, the Roadmap, bookmarks and the artifact viewers.
-- Tables keep line breaks in their cells, have clearer headers and rows, and scroll sideways when they are wide.
-- A short "Copied" sign confirms a copy on Mac and iPhone.
-- An alert goes away on every device where Desk runs once its question is answered.
+**Alerts & Updates**
+- Larger Mac update window shows changes in clean categories.
+- Answered alerts clear automatically across every connected Desk device.
 
 ## 1.5.7 (2026-12-27)
 

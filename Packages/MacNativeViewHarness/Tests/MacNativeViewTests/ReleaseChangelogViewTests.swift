@@ -40,15 +40,41 @@ final class ReleaseChangelogViewTests: XCTestCase {
         XCTAssertNotEqual(try notes("- [the docs](https://example.com/safe)"), try notes("- [the docs](https://example.org/evil)"))
     }
 
-    func testThePanelIsAsTallAsShortNotesAndStopsAtItsLimit() throws {
-        let short = try hosted(ReleaseNotesPanel(notes: "## Bug Fixes\n- One"))
-        XCTAssertGreaterThan(short, 40)
-        XCTAssertLessThan(short, 120)
-        let empty = try hosted(ReleaseNotesPanel(notes: " \n"))
-        XCTAssertGreaterThan(empty, 30, "an update without notes says so")
-        XCTAssertLessThan(empty, short)
+    /// Areas inside a category (JND-200).
+    func testAnAreaAddsALineOfItsOwnAboveItsBullets() throws {
+        func height(_ notes: String) throws -> CGFloat {
+            try self.height(ReleaseChangelogSectionsView(sections: ReleaseChangelogParser.sections(from: notes)))
+        }
+        let flat = try height("### New Features\n- One\n- Two")
+        let oneArea = try height("### New Features\n**Files**\n- One\n- Two")
+        let twoAreas = try height("### New Features\n**Files**\n- One\n\n**Alerts**\n- Two")
+        XCTAssertGreaterThan(oneArea, flat + 12)
+        XCTAssertGreaterThan(twoAreas, oneArea + 12)
+        XCTAssertGreaterThan(try height("### New Features\n**Files**"), 30, "an area without bullets still shows its name")
+        let long = try height("### New Features\n**\(Self.long)**\n- One\n- Two")
+        XCTAssertGreaterThan(long, oneArea + 30, "a long area name must wrap, not be cut off")
+    }
+
+    func testAnAreaLooksDifferentFromABulletAndFromAnotherArea() throws {
+        func picture(_ notes: String) throws -> Data {
+            let view = ReleaseChangelogSectionsView(sections: ReleaseChangelogParser.sections(from: notes))
+            return try XCTUnwrap(image(view, width: 520).dataProvider?.data) as Data
+        }
+        let area = try picture("### New Features\n**Files**\n- One")
+        XCTAssertNotEqual(area, try picture("### New Features\n- Files\n- One"))
+        XCTAssertNotEqual(area, try picture("### New Features\n**Alerts**\n- One"))
+    }
+
+    func testThePanelStaysBetweenItsLimitsAndGivesWayInAShortWindow() throws {
+        XCTAssertEqual(try hosted(ReleaseNotesPanel(notes: "## Bug Fixes\n- One")), 340, accuracy: 1)
+        XCTAssertEqual(try hosted(ReleaseNotesPanel(notes: " \n")), 340, accuracy: 1, "an update without notes says so")
+        let some = "## New Features\n" + (1...16).map { "- Change \($0)" }.joined(separator: "\n")
+        let between = try hosted(ReleaseNotesPanel(notes: some))
+        XCTAssertGreaterThan(between, 350)
+        XCTAssertLessThan(between, 510)
         let full = "## New Features\n" + (1...60).map { "- Change \($0)" }.joined(separator: "\n")
-        XCTAssertEqual(try hosted(ReleaseNotesPanel(notes: full)), 340, accuracy: 1)
+        XCTAssertEqual(try hosted(ReleaseNotesPanel(notes: full)), 520, accuracy: 1)
+        XCTAssertEqual(try hosted(ReleaseNotesPanel(notes: full).frame(height: 200)), 200, accuracy: 1)
     }
 
     #if os(macOS)
@@ -69,31 +95,49 @@ final class ReleaseChangelogViewTests: XCTestCase {
     func testTheUpdateWindowGrowsWithTheNotesAndKeepsItsWidth() async throws {
         let store = try await FileMapFixture.store(FileMapServer())
         let updater = MacUpdateManager(store: store)
-        func size(_ state: MacUpdateState) -> CGSize {
+        /// The size the window asks for on a screen with this much room, and the height its notes then get.
+        func measure(_ state: MacUpdateState, screen: CGFloat) throws -> (size: CGSize, notes: CGFloat) {
             updater.state = state
-            return NSHostingView(rootView: MacUpdateSheet(updater: updater).environment(\.deskPalette, .warmLight)).fittingSize
+            let view = MacUpdateSheet(updater: updater, screenHeight: screen).environment(\.deskPalette, .warmLight)
+            let size = NSHostingView(rootView: view).fittingSize
+            return (size, try Self.inWindow(view, size: size) { host in Self.scrollView(in: host)?.frame.height ?? 0 })
         }
-        MacHarness.bootstrap()
-        let notes = try XCTUnwrap(ReleaseChangelogCatalog.entries.first).sections
-            .map { "### \($0.title)\n" + $0.items.map { "- \($0)" }.joined(separator: "\n") }.joined(separator: "\n")
-        let short = size(.available(Self.release(notes: "- One")))
-        let full = size(.available(Self.release(notes: notes)))
-        XCTAssertEqual(short.width, 560, accuracy: 0.5)
-        XCTAssertGreaterThan(full.height, short.height + 200)
-        // A window taller than this no longer fits the smallest Desk window (540) and its title bar on a laptop.
-        XCTAssertLessThan(full.height, 640)
-        for state in [MacUpdateState.upToDate, .downloading(Self.release(notes: notes), progress: 0.4), .verifying(Self.release(notes: notes)), .failed("No")] {
-            XCTAssertEqual(size(state).width, 560, accuracy: 0.5)
+        let notes = try XCTUnwrap(ReleaseChangelogCatalog.entries.first { $0.version == "1.6.0" }).sections.map { section in
+            "### \(section.title)\n" + section.groups.map { group in
+                (group.area.map { "**\($0)**\n" } ?? "") + group.items.map { "- \($0)" }.joined(separator: "\n")
+            }.joined(separator: "\n\n")
+        }.joined(separator: "\n\n")
+        let available = MacUpdateState.available(Self.release(notes: notes))
+        let downloading = MacUpdateState.downloading(Self.release(notes: notes), progress: 0.4)
+        let short = try measure(.available(Self.release(notes: "- One")), screen: 1_000)
+        let full = try measure(available, screen: 1_000)
+        XCTAssertEqual(short.size.width, 680, accuracy: 0.5)
+        XCTAssertEqual(short.notes, 340, accuracy: 1)
+        XCTAssertEqual(full.notes, 520, accuracy: 1)
+        for state in [MacUpdateState.idle, .upToDate, downloading, .verifying(Self.release(notes: notes)), .failed("No")] {
+            XCTAssertEqual(try measure(state, screen: 1_000).size.width, 680, accuracy: 0.5)
+        }
+
+        // On a short laptop screen only the notes give way: everything else keeps its height, so the buttons stay in view.
+        for (state, tall) in [(available, full), (downloading, try measure(downloading, screen: 1_000))] {
+            let rest = tall.size.height - tall.notes
+            for screen in [CGFloat(780), 640, 560] {
+                let small = try measure(state, screen: screen)
+                XCTAssertLessThan(small.size.height, screen, "the window must fit a screen of \(screen)")
+                XCTAssertEqual(small.size.height - small.notes, rest, accuracy: 1, "screen \(screen)")
+                XCTAssertGreaterThan(small.notes, 150, "screen \(screen)")
+            }
         }
 
         // For a look at the result: CHANGELOG_PICTURES=<folder> writes the windows as PNG files.
         guard let folder = ProcessInfo.processInfo.environment["CHANGELOG_PICTURES"] else { return }
-        updater.state = .available(Self.release(notes: notes))
+        try Self.write(Self.picture(of: MacUpdateSheet(updater: updater, screenHeight: 640), size: measure(downloading, screen: 640).size), to: "\(folder)/update-short.png")
+        updater.state = available
         for (name, palette) in [("light", DeskPalette.warmLight), ("dark", .studioDark)] {
             let scheme: ColorScheme = palette.isDark ? .dark : .light
-            let update = MacUpdateSheet(updater: updater).environment(\.deskPalette, palette).environment(\.colorScheme, scheme)
+            let update = MacUpdateSheet(updater: updater, screenHeight: 1_000).environment(\.deskPalette, palette).environment(\.colorScheme, scheme)
             let changelog = MacChangelogSheet(installedVersion: "1.5.7").environment(\.deskPalette, palette).environment(\.colorScheme, scheme)
-            try Self.write(Self.picture(of: update, size: full), to: "\(folder)/update-\(name).png")
+            try Self.write(Self.picture(of: update, size: full.size), to: "\(folder)/update-\(name).png")
             try Self.write(Self.picture(of: changelog, size: CGSize(width: 580, height: 660)), to: "\(folder)/changelog-\(name).png")
         }
     }
@@ -112,6 +156,18 @@ final class ReleaseChangelogViewTests: XCTestCase {
 
     /// Drawn in a window, because `ImageRenderer` leaves the inside of a scroll view empty.
     private static func picture(of view: some View, size: CGSize) throws -> NSBitmapImageRep {
+        try inWindow(view, size: size) { host in
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return bitmap
+        }
+    }
+
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+        view as? NSScrollView ?? view.subviews.lazy.compactMap(scrollView(in:)).first
+    }
+
+    private static func inWindow<Result>(_ view: some View, size: CGSize, _ body: (NSView) throws -> Result) throws -> Result {
         MacHarness.bootstrap()
         let host = NSHostingView(rootView: view.environment(\.deskPalette, .warmLight).frame(width: size.width, height: size.height))
         let window = HarnessWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -123,9 +179,7 @@ final class ReleaseChangelogViewTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             host.layoutSubtreeIfNeeded()
         }
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        return bitmap
+        return try body(host)
     }
     #endif
 

@@ -237,6 +237,7 @@ struct MacSettingsSheet: View {
                     .sheet(isPresented: $showChangelog) {
                         MacChangelogSheet(installedVersion: updater.currentVersion, incoming: updater.activeRelease)
                             .environment(\.deskPalette, palette)
+                            .preferredColorScheme(palette.isDark ? .dark : .light)
                     }
                     HStack {
                         switch updater.state {
