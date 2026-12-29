@@ -222,6 +222,11 @@ struct SettingsSheet: View {
 
                 Section("Sideloading & Build") {
                     LabeledContent("App Version", value: appVersionLabel)
+                    NavigationLink("Full Changelog") {
+                        ReleaseChangelogList(installedVersion: appVersion)
+                            .navigationTitle("Full Changelog")
+                            .navigationBarTitleDisplayMode(.inline)
+                    }
                     Text("Use Xcode Run (USB/Wi-Fi) or scripts/build-ipa.sh with SideStore/AltStore for automatic 7-day refresh.")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.inkSecondary)
@@ -275,9 +280,12 @@ struct SettingsSheet: View {
         }
     }
 
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    }
+
     private var appVersionLabel: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        return "\(short) (\(build))"
+        return "\(appVersion) (\(build))"
     }
 }

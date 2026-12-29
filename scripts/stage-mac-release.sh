@@ -5,6 +5,9 @@ set -euo pipefail
 # + `latest.json`) from `build/mac-dist/` (or `DESK_MAC_OUT_DIR`) into `~/.desk-v2/releases/mac/` (0700) so Desk v2
 # serves authenticated, cryptographically verified in-app updates without ever exposing a half-written
 # zip or manifest.
+#
+# Release notes, first match wins: `--notes` or `--notes-file`, the notes already in the built manifest
+# (DESK_MAC_RELEASE_NOTES at build time), the section of the built version in CHANGELOG.md.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_DIR="${DESK_MAC_OUT_DIR:-${ROOT_DIR}/build/mac-dist}"
@@ -13,6 +16,8 @@ SIGNING_KEY="${DESK_MAC_SIGNING_KEY:-${HOME}/.desk-v2/keys/mac-update-ed25519.ke
 EXPECTED_BUNDLE_ID="${DESK_MAC_BUNDLE_ID:-dev.jn04.desk.mac}"
 NOTES_OVERRIDE=""
 HAS_NOTES_OVERRIDE="0"
+NOTES_FILE=""
+CHANGELOG_NOTES=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -23,6 +28,14 @@ while [[ $# -gt 0 ]]; do
       fi
       NOTES_OVERRIDE="$2"
       HAS_NOTES_OVERRIDE="1"
+      shift 2
+      ;;
+    --notes-file)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "[stage-mac] ERROR: --notes-file requires a value" >&2
+        exit 1
+      fi
+      NOTES_FILE="$2"
       shift 2
       ;;
     --src-dir)
@@ -50,7 +63,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--notes \"Release notes...\"] [--src-dir <dir>] [--dest-dir <dir>] [--signing-key <ed25519-pem>]"
+      echo "Usage: $0 [--notes \"Release notes...\" | --notes-file <path>] [--src-dir <dir>] [--dest-dir <dir>] [--signing-key <ed25519-pem>]"
       exit 0
       ;;
     *)
@@ -59,6 +72,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "${NOTES_FILE}" && "${HAS_NOTES_OVERRIDE}" == "1" ]]; then
+  echo "[stage-mac] ERROR: Use either --notes or --notes-file, not both" >&2
+  exit 1
+fi
 
 if [[ -z "${DEST_DIR}" || "${DEST_DIR}" == "/" || "${DEST_DIR}" == "${HOME}" ]]; then
   echo "[stage-mac] ERROR: Unsafe DEST_DIR: '${DEST_DIR}'" >&2
@@ -82,6 +100,17 @@ if [[ ! -f "${SIGNING_KEY}" || -L "${SIGNING_KEY}" ]]; then
   exit 1
 fi
 
+if [[ "${HAS_NOTES_OVERRIDE}" == "0" ]]; then
+  VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version") or "")' "${SRC_MANIFEST}")"
+  if [[ -n "${NOTES_FILE}" ]]; then
+    # Assign first: under `set -e` a failed command substitution only aborts the script in an assignment.
+    NOTES_OVERRIDE="$(python3 "${ROOT_DIR}/scripts/release_notes.py" notes --version "${VERSION}" --file "${NOTES_FILE}")"
+    HAS_NOTES_OVERRIDE="1"
+  else
+    CHANGELOG_NOTES="$(python3 "${ROOT_DIR}/scripts/release_notes.py" notes --version "${VERSION}" || true)"
+  fi
+fi
+
 mkdir -p "${DEST_DIR}"
 chmod 0700 "${DEST_DIR}"
 
@@ -95,7 +124,7 @@ trap cleanup EXIT
 cp -p "${SRC_ZIP}" "${TMP_ZIP}"
 chmod 0600 "${TMP_ZIP}"
 
-python3 - "${SRC_MANIFEST}" "${TMP_ZIP}" "${TMP_MANIFEST}" "${HAS_NOTES_OVERRIDE}" "${NOTES_OVERRIDE}" "${SIGNING_KEY}" "${EXPECTED_BUNDLE_ID}" <<'PY'
+python3 - "${SRC_MANIFEST}" "${TMP_ZIP}" "${TMP_MANIFEST}" "${HAS_NOTES_OVERRIDE}" "${NOTES_OVERRIDE}" "${SIGNING_KEY}" "${EXPECTED_BUNDLE_ID}" "${CHANGELOG_NOTES}" <<'PY'
 import base64
 import datetime
 import hashlib
@@ -114,6 +143,7 @@ has_notes_override = sys.argv[4] == "1"
 notes_override = sys.argv[5]
 signing_key_path = pathlib.Path(sys.argv[6])
 expected_bundle_id = sys.argv[7].strip()
+changelog_notes = sys.argv[8]
 
 key_stat = os.lstat(signing_key_path)
 if not stat.S_ISREG(key_stat.st_mode):
@@ -171,6 +201,8 @@ manifest["minOsVersion"] = min_os_version
 if has_notes_override:
     manifest["notes"] = notes_override.strip()
     manifest["publishedAt"] = now_utc
+elif changelog_notes and not str(manifest.get("notes") or "").strip():
+    manifest["notes"] = changelog_notes
 
 
 def sign_with_ed25519(key_path: pathlib.Path, signed_at: str) -> tuple[str, str, bytes]:

@@ -15,7 +15,9 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/publish-mac-release.sh --repo <owner/repo> [--signing-key <pem>] [--bundle-id <id>]
-#       [--src-dir <dir>] [--notes "<text>"] [--skip-build] [--dry-run]
+#       [--src-dir <dir>] [--notes "<text>" | --notes-file <path>] [--skip-build] [--dry-run]
+#
+# Without --notes or --notes-file, the notes are the section of the built version in CHANGELOG.md.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAC_RELEASE_REPO="${MAC_RELEASE_REPO:-}"
@@ -23,6 +25,7 @@ SIGNING_KEY="${DESK_MAC_SIGNING_KEY:-${HOME}/.desk-v2/keys/mac-update-ed25519.ke
 EXPECTED_BUNDLE_ID="${DESK_MAC_BUNDLE_ID:-dev.jn04.desk.mac}"
 SRC_DIR="${DESK_MAC_OUT_DIR:-${ROOT_DIR}/build/mac-dist}"
 RELEASE_NOTES=""
+NOTES_FILE=""
 SKIP_BUILD=0
 DRY_RUN=0
 ROLLING_TAG="desk-mac-latest"
@@ -41,6 +44,9 @@ Options:
   --bundle-id <id>           Expected CFBundleIdentifier (default: $DESK_MAC_BUNDLE_ID or dev.jn04.desk.mac)
   --src-dir <dir>            Directory with Desk-macOS-universal.zip and .dmg (default: build/mac-dist)
   --notes "<text>"           Release notes shown in the in-app update sheet (signed)
+  --notes-file <path>        Read the notes from a file. When it has "## <version>" headings, such as
+                             CHANGELOG.md, only the section of the built version is used.
+                             (default: that section of CHANGELOG.md)
   --skip-build               Reuse the existing build instead of running ./scripts/build-mac-app.sh
   --dry-run                  Validate and sign locally; never upload
   -h, --help                 Show this help text
@@ -69,6 +75,7 @@ while [[ $# -gt 0 ]]; do
     --bundle-id) require_value "$@"; EXPECTED_BUNDLE_ID="$2"; shift 2 ;;
     --src-dir) require_value "$@"; SRC_DIR="$2"; shift 2 ;;
     --notes) require_value "$@"; RELEASE_NOTES="$2"; shift 2 ;;
+    --notes-file) require_value "$@"; NOTES_FILE="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -87,6 +94,11 @@ if [[ -z "${MAC_RELEASE_REPO}" || ! "${MAC_RELEASE_REPO}" =~ ^[A-Za-z0-9._-]+/[A
 fi
 if [[ ! "${EXPECTED_BUNDLE_ID}" =~ ^[A-Za-z0-9.-]+$ ]]; then
   die "Invalid bundle ID: ${EXPECTED_BUNDLE_ID}"
+fi
+
+if [[ -n "${NOTES_FILE}" ]]; then
+  [[ -z "${RELEASE_NOTES}" ]] || die "Use either --notes or --notes-file, not both"
+  [[ -f "${NOTES_FILE}" ]] || die "Missing notes file: ${NOTES_FILE}"
 fi
 
 for tool in python3 ditto hdiutil lipo codesign strings shasum /usr/libexec/PlistBuddy; do
@@ -190,6 +202,11 @@ ASSET_ZIP="Desk-${VERSION}-macOS-universal.zip"
 ASSET_DMG="Desk-${VERSION}-macOS-universal.dmg"
 DOWNLOAD_URL="https://github.com/${MAC_RELEASE_REPO}/releases/download/${TAG}/${ASSET_ZIP}"
 FEED_URL="https://github.com/${MAC_RELEASE_REPO}/releases/download/${ROLLING_TAG}/${MANIFEST_NAME}"
+if [[ -n "${NOTES_FILE}" ]]; then
+  RELEASE_NOTES="$(python3 "${ROOT_DIR}/scripts/release_notes.py" notes --version "${VERSION}" --file "${NOTES_FILE}")"
+elif [[ -z "${RELEASE_NOTES}" ]]; then
+  RELEASE_NOTES="$(python3 "${ROOT_DIR}/scripts/release_notes.py" notes --version "${VERSION}" || true)"
+fi
 if [[ -z "${RELEASE_NOTES}" ]]; then
   RELEASE_NOTES="Desk ${VERSION} (${BUILD}) for macOS: Universal build for Apple silicon and Intel Macs."
 fi

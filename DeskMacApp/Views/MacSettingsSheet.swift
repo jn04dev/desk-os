@@ -12,6 +12,7 @@ struct MacSettingsSheet: View {
 
     @AppStorage(AutoHideSidebarsSetting.key) private var autoHideSidebars = AutoHideSidebarsSetting.defaultValue
     @State private var confirmUnpair = false
+    @State private var showChangelog = false
     @State private var pairingDeviceLabel: String = "My iPhone"
     @State private var pendingForgetDevice: PairedDeviceSummary?
     @State private var renderedQRImage: NSImage?
@@ -230,6 +231,13 @@ struct MacSettingsSheet: View {
 
                 Section("Updates") {
                     LabeledContent("Installed Version", value: updater.currentDisplayVersion)
+                    LabeledContent("What Changed") {
+                        Button("Full Changelog...") { showChangelog = true }
+                    }
+                    .sheet(isPresented: $showChangelog) {
+                        MacChangelogSheet(installedVersion: updater.currentVersion, incoming: updater.activeRelease)
+                            .environment(\.deskPalette, palette)
+                    }
                     HStack {
                         switch updater.state {
                         case .idle:

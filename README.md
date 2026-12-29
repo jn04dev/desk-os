@@ -59,15 +59,17 @@ Set `DESK_MAC_BUNDLE_ID` if you overrode `BUNDLE_ID_PREFIX` in `Config/Local.xcc
 ### Stage an Ed25519-Signed macOS In-App Update
 
 ```bash
-./scripts/stage-mac-release.sh --notes "Release notes"
+./scripts/stage-mac-release.sh
 ```
+
+Both release scripts take the notes from the section of the built version in [CHANGELOG.md](CHANGELOG.md). Use `--notes "<text>"` or `--notes-file <path>` for other notes. After an edit to `CHANGELOG.md`, run `python3 scripts/release_notes.py sync` so that the Full Changelog in the apps matches it.
 
 ### Publish a Signed macOS Release to GitHub Releases
 
 Desk on Mac also checks a public signed feed, so updates work before pairing or while Desk Server is offline:
 
 ```bash
-./scripts/publish-mac-release.sh --repo <owner/repo> --notes "Release notes" [--skip-build] [--dry-run]
+./scripts/publish-mac-release.sh --repo <owner/repo> [--notes-file <path>] [--skip-build] [--dry-run]
 ```
 
 This uploads `Desk-<version>-macOS-universal.zip`, `.dmg`, and the signed `desk-mac-latest.json` to tag `desk-<version>`, then the manifest to the rolling tag `desk-mac-latest`. Forks point the app at their own feed with the `Info.plist` keys `DeskMacUpdateFeedURL` and `DeskMacUpdateAllowedDownloadPrefix` (an empty feed URL disables the remote feed).
