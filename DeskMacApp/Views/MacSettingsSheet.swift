@@ -7,6 +7,8 @@ struct MacSettingsSheet: View {
     @Bindable var store: DeskStore
     @Bindable var updater: MacUpdateManager
     let notificationManager: MacNotificationManager
+    /// The tour opens when this window has closed.
+    let onReplayHelpTour: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
 
@@ -328,6 +330,16 @@ struct MacSettingsSheet: View {
                     Button(store.isLocalLoopbackSession ? "Disconnect Local Session" : "Unpair This Mac", role: .destructive) {
                         confirmUnpair = true
                     }
+                }
+
+                Section("Help") {
+                    Button("Replay Help Tour") {
+                        onReplayHelpTour()
+                        dismiss()
+                    }
+                    Text(HelpWizardContent.replayNote)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkSecondary)
                 }
 
                 Section("Keyboard Shortcuts") {

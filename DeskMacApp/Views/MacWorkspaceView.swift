@@ -98,8 +98,14 @@ struct MacWorkspaceView: View {
             }
             .modifier(MacClosedPanel(isClosed: !router.isSidebarExpanded))
         }
-        .sheet(isPresented: $router.showSettings) {
-            MacSettingsSheet(store: store, updater: updater, notificationManager: notificationManager)
+        .modifier(HelpWizardSheet(store: store, wizard: router.helpWizard, palette: palette))
+        .sheet(isPresented: $router.showSettings, onDismiss: { router.helpWizard.settingsDidClose() }) {
+            MacSettingsSheet(
+                store: store,
+                updater: updater,
+                notificationManager: notificationManager,
+                onReplayHelpTour: { router.helpWizard.replayAfterSettings() }
+            )
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
@@ -699,6 +705,19 @@ private struct MacOperationsTopHeaderBar: View {
                 }
                 .buttonStyle(.plain)
                 .help("Bookmarks (⌘⇧B)")
+
+                Button {
+                    router.helpWizard.open()
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Help Tour")
+                .accessibilityLabel("Help Tour")
             }
             // The action buttons never compress or clip; the telemetry strip gives way first.
             .fixedSize(horizontal: true, vertical: false)

@@ -19,6 +19,7 @@ final class DeskMacRouter {
     var showSettings: Bool = false
     var showBookmarks: Bool = false
     var showCreateSpace: Bool = false
+    let helpWizard = HelpWizardState(steps: HelpWizardContent.steps(for: .mac), store: UserDefaultsHelpWizardStore())
     private(set) var sidebars = WorkspaceSidebars()
     var isAgendaNeedsYouExpanded: Bool = true
 
