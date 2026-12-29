@@ -1337,7 +1337,11 @@ public final class DeskAPIClient: Sendable {
             body: payload,
             timeoutInterval: 60
         )
-        return try await execute(built, decode: StopAllAgentsResponse.self)
+        let (data, http) = try await executeRaw(built)
+        // The counts come with an error status too, when some agents did not stop.
+        if let answer = try? decoder.decode(StopAllAgentsResponse.self, from: data) { return answer }
+        guard (200...299).contains(http.statusCode) else { throw apiError(status: http.statusCode, data: data) }
+        throw DeskAPIError.invalidResponse
     }
 
     // MARK: - Deferred Approvals

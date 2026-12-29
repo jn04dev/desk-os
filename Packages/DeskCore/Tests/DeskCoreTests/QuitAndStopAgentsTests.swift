@@ -83,8 +83,10 @@ struct StopAllAgentsTests {
     func answers() async throws {
         #expect(try await outcome(status: 200, body: #"{"ok":true,"stopped":2,"forced":1,"protected":1,"skipped":3,"errors":[]}"#) == .stopped)
         #expect(try await outcome(status: 200, body: #"{"ok":true,"stopped":0,"forced":0,"protected":0,"skipped":0,"errors":[]}"#) == .stopped)
-        #expect(try await outcome(status: 200, body: #"{"ok":false,"stopped":2,"forced":0,"protected":0,"skipped":0,"errors":[{"paneId":"p1","error":"busy"}]}"#) == .partlyStopped(stopped: 2, failed: 1))
-        #expect(try await outcome(status: 200, body: #"{"ok":false,"stopped":0,"forced":0,"protected":0,"skipped":0,"errors":[],"error":"Herdr is offline."}"#) == .refused("Herdr is offline."))
+        // The server sends these with an error status.
+        #expect(try await outcome(status: 500, body: #"{"ok":false,"stopped":2,"forced":0,"protected":0,"skipped":0,"errors":[{"paneId":"p1","error":"busy"}]}"#) == .partlyStopped(stopped: 2, failed: 1))
+        #expect(try await outcome(status: 503, body: #"{"ok":false,"stopped":0,"forced":0,"protected":0,"skipped":0,"errors":[],"error":"Herdr is offline."}"#) == .refused("Herdr is offline."))
+        #expect(try await outcome(status: 400, body: #"{"ok":false,"error":"confirmed: true and a requestId are required"}"#) == .refused("confirmed: true and a requestId are required"))
         #expect(try await outcome(status: 503, body: #"{"error":"Desk Server is stopping"}"#) == .refused("Desk Server is stopping"))
         #expect(try await outcome(status: 200, body: "{}") == .unconfirmed)
         #expect(try await outcome(status: 200, body: "<html></html>") == .unconfirmed)
