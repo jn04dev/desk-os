@@ -161,7 +161,14 @@ public enum MachOArchitectureReader {
             guard offset >= tableEnd else { throw MachOReadError.malformed("a slice overlaps the header") }
             guard offset <= source.size, size <= source.size - offset else { throw MachOReadError.truncated }
             // The table alone is a claim. The slice must hold a program for that same processor.
-            guard try thinCPU(in: source, offset: offset, size: size) == cpu else {
+            let found: CPU
+            do {
+                found = try thinCPU(in: source, offset: offset, size: size)
+            } catch MachOReadError.notMachO {
+                // The file as a whole claims to be a program, so a caller must not skip it as something else.
+                throw MachOReadError.malformed("a slice is not a program")
+            }
+            guard found == cpu else {
                 throw MachOReadError.malformed("a slice is not for the processor the header names")
             }
             guard cpus.insert(cpu).inserted else { throw MachOReadError.malformed("two slices for one processor") }

@@ -41,10 +41,13 @@ public final class MacSetupChecker {
         guard !isChecking else { return }
         isChecking = true
         defer { isChecking = false }
-        switch role {
-        case .hub: report = MacSetupReport(hub: await hubFacts())
-        case .remoteClient: report = MacSetupReport(remote: await remoteFacts())
+        let result = switch role {
+        case .hub: MacSetupReport(hub: await hubFacts())
+        case .remoteClient: MacSetupReport(remote: await remoteFacts())
         }
+        // A closed window ends its requests, which then look like a server that does not answer.
+        guard !Task.isCancelled else { return }
+        report = result
     }
 
     private func hubFacts() async -> MacHubFacts {

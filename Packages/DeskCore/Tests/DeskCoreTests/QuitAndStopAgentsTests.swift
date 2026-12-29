@@ -88,6 +88,9 @@ struct StopAllAgentsTests {
         #expect(try await outcome(status: 503, body: #"{"ok":false,"stopped":0,"forced":0,"protected":0,"skipped":0,"errors":[],"error":"Herdr is offline."}"#) == .refused("Herdr is offline."))
         #expect(try await outcome(status: 400, body: #"{"ok":false,"error":"confirmed: true and a requestId are required"}"#) == .refused("confirmed: true and a requestId are required"))
         #expect(try await outcome(status: 503, body: #"{"error":"Desk Server is stopping"}"#) == .refused("Desk Server is stopping"))
+        // A yes with an error status is no yes.
+        #expect(try await outcome(status: 500, body: #"{"ok":true,"stopped":2,"errors":[]}"#) != .stopped)
+        #expect(try await outcome(status: 404, body: #"{"ok":true,"stopped":0,"errors":[]}"#) == .serverTooOld)
         #expect(try await outcome(status: 200, body: "{}") == .unconfirmed)
         #expect(try await outcome(status: 200, body: "<html></html>") == .unconfirmed)
     }

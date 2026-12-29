@@ -99,6 +99,7 @@ struct MachOArchitectureReaderTests {
         let corrupt = [
             MachOFixture.fat([]),
             MachOFixture.fat([(MachOFixture.x86_64, thinARM)]),
+            MachOFixture.fat([(MachOFixture.arm64, Data(count: 64))]),
             MachOFixture.fat([(MachOFixture.arm64, thinARM), (MachOFixture.arm64, thinARM)]),
             // The slice starts inside the table.
             MachOFixture.words([0xCAFE_BABE, 1, MachOFixture.arm64.0, 0, 8, 40, 0], bigEndian: true) + thinARM,

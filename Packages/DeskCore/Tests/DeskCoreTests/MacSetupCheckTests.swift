@@ -231,6 +231,21 @@ struct MacSetupCheckerTests {
         await store.unpair()
     }
 
+    @Test("A check that is cancelled leaves the last result alone")
+    func cancelled() async throws {
+        let (store, transport) = try await SetupFixture.store(pairedWith: nil) { _ in (Self.localHealth, 200) }
+        let checker = MacSetupChecker(store: store, probe: RecordingProbe(programs: ["herdr", "codex"]), host: .arm64)
+        await checker.check()
+        let before = checker.report
+        #expect(before?.isReady == true)
+        transport.handler = { _ in throw DeskAPIError.network("cancelled") }
+        let task = Task { await checker.check() }
+        task.cancel()
+        await task.value
+        #expect(checker.report == before)
+        #expect(!checker.isChecking)
+    }
+
     @Test("By itself it runs once, and never on a Mac that is paired")
     func firstRunOnly() async throws {
         let probe = RecordingProbe()
