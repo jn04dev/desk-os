@@ -5,6 +5,7 @@ struct MacUpdateSheet: View {
     @Bindable var updater: MacUpdateManager
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
+    @State private var showChangelog = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,9 +19,21 @@ struct MacUpdateSheet: View {
 
             footerBar
         }
-        .frame(width: 430)
+        .frame(width: 560)
         .background(palette.canvas)
         .interactiveDismissDisabled(updater.isBusyInstalling)
+        .sheet(isPresented: $showChangelog) {
+            MacChangelogSheet(installedVersion: updater.currentVersion, incoming: updater.activeRelease)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+    }
+
+    private var changelogButton: some View {
+        Button("View Full Changelog") { showChangelog = true }
+            .buttonStyle(.link)
+            .font(.system(size: 12))
+            .disabled(updater.isBusyInstalling)
     }
 
     private var headerBar: some View {
@@ -72,6 +85,7 @@ struct MacUpdateSheet: View {
                 }
             }
             .padding(.vertical, 6)
+            changelogButton
 
         case .available(let release):
             releaseDetailsView(release)
@@ -166,23 +180,8 @@ struct MacUpdateSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.inkTertiary)
 
-            let trimmedNotes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedNotes.isEmpty {
-                ScrollView {
-                    Text(trimmedNotes)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.inkPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .frame(maxHeight: 130)
-                .padding(11)
-                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(palette.hairline, lineWidth: 1)
-                )
-            }
+            ReleaseNotesPanel(notes: release.notes)
+            changelogButton
         }
     }
 
