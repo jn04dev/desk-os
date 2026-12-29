@@ -12,6 +12,11 @@ final class WorkspaceState {
     /// Stands in for `DeskStore.activeFilePreviewRequest != nil`.
     var hasPreviewRequest = false
     var isFeedVisible = true
+    /// The widths the user chose; the Spaces panel is these 244 pt and its divider.
+    var widths = SidebarWidths(spaces: 244)
+    var isDividerMoving = false
+    /// The sidebars whose width was saved, in order.
+    @ObservationIgnored var saved: [WorkspaceSidebars.Sidebar] = []
     /// Set: the slides stand still at these steps instead of animating.
     var progress: [Panel: CGFloat]?
     let scrollController = FeedScrollController()
@@ -25,21 +30,29 @@ final class WorkspaceState {
     }
 }
 
-/// The three slides of `MacWorkspaceView`, nested as there around the real width hold and text views. Each panel
-/// and the workspace column carry a marker view, so tests can read where they are.
+/// The three slides of `MacWorkspaceView`, nested as there around the real width hold, dividers and text views. Each
+/// panel and the workspace column carry a marker view, so tests can read where they are.
 struct SlidingWorkspaceView: View {
-    static let sidebarWidth: CGFloat = 250
-
     let messages: [String]
-    let state: WorkspaceState
+    @Bindable var state: WorkspaceState
 
     var body: some View {
-        slide(.spaces, edge: .leading, width: Self.sidebarWidth) {
+        MacSidebarFitReader(chosen: state.widths, sidebars: state.sidebars, previewFraction: 0.5) { fit in
+            workspace(fit)
+        }
+        // As `MacRootView` does with the store's preview request.
+        .onChange(of: state.hasPreviewRequest) { _, isOpen in
+            state.sidebars.filePreviewChanged(isOpen: isOpen, autoHides: true)
+        }
+    }
+
+    private func workspace(_ fit: SidebarFit) -> some View {
+        slide(.spaces, edge: .leading, width: CGFloat(fit.spaces) + MacEdgeResizeDivider.hitWidth, fit: fit) {
             GeometryReader { geo in
                 let split = SplitPreviewWidths(containerWidth: Double(geo.size.width), fraction: 0.5, dividerWidth: 6)
-                slide(.preview, edge: .trailing, width: CGFloat(split.preview) + 6) {
-                    slide(.agenda, edge: .trailing, width: CGFloat(SidebarSlidePolicy.agendaRailWidth)) {
-                        MacFeedWidthHold(isDividerMoving: false, isVisible: state.isFeedVisible) {
+                slide(.preview, edge: .trailing, width: CGFloat(split.preview) + 6, fit: fit) {
+                    slide(.agenda, edge: .trailing, width: CGFloat(fit.agenda), fit: fit) {
+                        MacFeedWidthHold(isDividerMoving: state.isDividerMoving, isVisible: state.isFeedVisible) {
                             SlidingFeedList(messages: messages, scrollController: state.scrollController)
                         }
                         .background(MarkerView(name: "column"))
@@ -48,10 +61,24 @@ struct SlidingWorkspaceView: View {
                 }
             }
         }
-        // As `MacRootView` does with the store's preview request.
-        .onChange(of: state.hasPreviewRequest) { _, isOpen in
-            state.sidebars.filePreviewChanged(isOpen: isOpen, autoHides: true)
+    }
+
+    /// A panel's marker, with the divider on the edge where the app has it.
+    @ViewBuilder
+    private func panelView(_ panel: WorkspaceState.Panel, _ fit: SidebarFit) -> some View {
+        switch panel {
+        case .spaces: MarkerView(name: panel.rawValue).overlay(alignment: .trailing) { divider(.spaces, fit) }
+        case .agenda: MarkerView(name: panel.rawValue).overlay(alignment: .leading) { divider(.agenda, fit) }
+        case .preview: MarkerView(name: panel.rawValue)
         }
+    }
+
+    /// Off while its sidebar is closed, as `MacClosedPanel` does it.
+    private func divider(_ sidebar: WorkspaceSidebars.Sidebar, _ fit: SidebarFit) -> some View {
+        MacEdgeResizeDivider(sidebar: sidebar, fit: fit, widths: $state.widths, isMoving: $state.isDividerMoving) {
+            state.saved.append($0)
+        }
+        .disabled(!state.sidebars.isExpanded(sidebar))
     }
 
     @ViewBuilder
@@ -59,16 +86,17 @@ struct SlidingWorkspaceView: View {
         _ panel: WorkspaceState.Panel,
         edge: EdgeSlideGeometry.Edge,
         width: CGFloat,
+        fit: SidebarFit,
         @ViewBuilder content: () -> some View
     ) -> some View {
         if let progress = state.progress {
             MacEdgeSlideLayout(edge: edge, panelWidth: width, progress: progress[panel] ?? 0) {
                 ZStack { content() }
-                MarkerView(name: panel.rawValue)
+                panelView(panel, fit)
             }
         } else {
             MacEdgeSlide(edge: edge, panelWidth: width, isOpen: state.isOpen(panel), content: content) {
-                MarkerView(name: panel.rawValue)
+                panelView(panel, fit)
             }
         }
     }

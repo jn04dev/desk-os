@@ -19,6 +19,44 @@ struct MacRailActionButton: View {
     }
 }
 
+/// Approve, Deny and Open under a decision. Approve names the answer it sends; where that does not fit beside
+/// the others, it gets a line of its own instead of being cut short.
+struct MacDecisionAnswerButtons: View {
+    let approveTitle: String
+    let canApprove: Bool
+    let canDeny: Bool
+    let onApprove: () -> Void
+    let onDeny: () -> Void
+    let onOpen: () -> Void
+    @Environment(\.deskPalette) private var palette
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                approve
+                others
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                approve
+                HStack(spacing: 8) { others }
+            }
+        }
+    }
+
+    private var approve: some View {
+        MacRailActionButton(title: approveTitle, tint: palette.accent, prominent: true, action: onApprove)
+            .disabled(!canApprove)
+    }
+
+    @ViewBuilder
+    private var others: some View {
+        MacRailActionButton(title: "Deny", tint: palette.blocked, action: onDeny)
+            .disabled(!canDeny)
+        Spacer(minLength: 4)
+        MacRailActionButton(title: "Open", tint: palette.inkSecondary, action: onOpen)
+    }
+}
+
 /// Comfortable hit target (24 pt tall, padded) for rail actions; dims when disabled.
 struct MacRailActionButtonStyle: ButtonStyle {
     let tint: Color

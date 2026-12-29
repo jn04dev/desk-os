@@ -77,8 +77,8 @@ enum FeedFixtures {
     }
 }
 
-/// The Feed column: message bubbles in a scroll view, beside the Agenda rail's 305 pt lane while the rail is
-/// open, placed by the app's own `MacEdgeSlideLayout`.
+/// The Feed column: message bubbles in a scroll view, beside the Agenda rail's lane while the rail is open,
+/// placed by the app's own `MacEdgeSlideLayout`.
 struct FeedColumnView: View {
     let messages: [String]
     let rail: RailState
@@ -87,7 +87,7 @@ struct FeedColumnView: View {
     var body: some View {
         MacEdgeSlideLayout(
             edge: .trailing,
-            panelWidth: CGFloat(SidebarSlidePolicy.agendaRailWidth),
+            panelWidth: rail.width,
             progress: rail.reservesLane ? 1 : 0
         ) {
             ScrollView {
@@ -109,6 +109,7 @@ struct FeedColumnView: View {
 @MainActor @Observable
 final class RailState {
     var reservesLane = true
+    var width = CGFloat(SidebarSlidePolicy.agendaRailWidth)
 }
 
 /// The Feed column inside the app's width hold, nested as in `MacWorkspaceView`, with the rail closed.

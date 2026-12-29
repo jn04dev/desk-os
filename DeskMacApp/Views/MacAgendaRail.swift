@@ -402,22 +402,22 @@ struct MacAgendaRail: View {
                 if isPending {
                     pendingRowNote
                 } else {
-                    HStack(spacing: 8) {
-                        railActionButton("Approve: \(card.yesDefault ?? "Yes")", tint: palette.accent, prominent: true) {
+                    MacDecisionAnswerButtons(
+                        approveTitle: "Approve: \(card.yesDefault ?? "Yes")",
+                        canApprove: canApprove && !isBusy,
+                        canDeny: canAnswer && !isBusy,
+                        onApprove: {
                             scheduleDecisive(id: actionID, label: "Approve · \(card.space)", failure: "Could not send that answer.") {
                                 await store.answerDecision(card, yes: true)
                             }
-                        }
-                        .disabled(!canApprove || isBusy)
-                        railActionButton("Deny", tint: palette.blocked) {
+                        },
+                        onDeny: {
                             scheduleDecisive(id: actionID, label: "Deny · \(card.space)", failure: "Could not send that answer.") {
                                 await store.answerDecision(card, yes: false, customAnswer: "No")
                             }
-                        }
-                        .disabled(!canAnswer || isBusy)
-                        Spacer(minLength: 4)
-                        railActionButton("Open", tint: palette.inkSecondary) { openSpace(card.spaceKey) }
-                    }
+                        },
+                        onOpen: { openSpace(card.spaceKey) }
+                    )
                     replyField(
                         actionID: actionID,
                         placeholder: "Written answer",
@@ -822,46 +822,20 @@ private struct MacAgendaUndoToast: View {
     @State private var keyMonitor: Any?
 
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(pending.label)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(palette.inkPrimary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 6)
-            Button(action: onSendNow) {
-                Text("Send now")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 24)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.hairlineStrong, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
+        // A long label gets a line of its own in a narrow rail.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                status
+                Spacer(minLength: 6)
+                buttons
             }
-            .buttonStyle(.plain)
-            Button(action: onUndo) {
-                HStack(spacing: 4) {
-                    Text("Undo")
-                    Text("Esc")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) { status }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    buttons
                 }
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 24)
-                .background(palette.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Cancel this answer (Esc)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -871,6 +845,52 @@ private struct MacAgendaUndoToast: View {
         }
         .onAppear(perform: installKeyMonitor)
         .onDisappear(perform: removeKeyMonitor)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        ProgressView().controlSize(.small)
+        Text(pending.label)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(palette.inkPrimary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button(action: onSendNow) {
+            Text("Send now")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 24)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.hairlineStrong, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        Button(action: onUndo) {
+            HStack(spacing: 4) {
+                Text("Undo")
+                Text("Esc")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+            }
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 24)
+            .background(palette.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Cancel this answer (Esc)")
     }
 
     private func installKeyMonitor() {
