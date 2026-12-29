@@ -132,7 +132,7 @@ expect_problem "Node without the Hardened Runtime" "node has no Hardened Runtime
 
 # --- The path with a certificate --------------------------------------------------------------------------------------
 
-expect_problem "a notary profile without a certificate" "NOTARY_PROFILE needs a Developer ID" env NOTARY_PROFILE=test "${ROOT_DIR}/scripts/build-mac-app.sh"
+expect_problem "a notary profile without a certificate" "NOTARY_PROFILE needs a Developer ID" env -u CODESIGN_IDENTITY -u DESK_MAC_SIGN_IDENTITY NOTARY_PROFILE=test "${ROOT_DIR}/scripts/build-mac-app.sh"
 
 STANDINS="${WORK_DIR}/bin"
 export CALLS="${WORK_DIR}/calls"

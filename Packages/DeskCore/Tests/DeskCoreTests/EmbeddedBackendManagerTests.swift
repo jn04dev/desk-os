@@ -343,6 +343,21 @@ struct BackendOwnershipTests {
         #expect(mac.servers.isEmpty && mac.savedRecord == nil && mac.brokenPromises.isEmpty)
     }
 
+    @Test("A stop while an old server makes way leaves none, and says so")
+    func stopWhileUpdating() async throws {
+        let mac = FakeBackendMac()
+        let (_, old) = try await running(mac)
+        mac.update(old.pid) { $0.ignoresFinish = true }
+        mac.build = "b2"
+        let next = EmbeddedBackendManager(system: mac, host: .arm64)
+        let start = Task { await next.ensureRunning() }
+        for _ in 0..<1000 where mac.signals.isEmpty { await Task.yield() }
+        #expect(next.status == .starting)
+        #expect(await next.stopOwnedServer() == .nothingToStop)
+        _ = await start.value
+        #expect(next.status == .stopped && mac.servers.isEmpty && mac.launches.count == 1 && mac.savedRecord == nil)
+    }
+
     @Test("After an update the old server makes way for the new one, once")
     func updated() async throws {
         let mac = FakeBackendMac()

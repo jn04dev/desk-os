@@ -341,7 +341,14 @@ public final class EmbeddedBackendManager {
         retry?.cancel()
         retry = nil
         while let work { await work.value }
-        guard let record = liveRecord() else { return .nothingToStop }
+        guard let record = liveRecord() else {
+            // The stop came between the end of an old server and the start of the new one.
+            if status == .starting {
+                port = nil
+                status = .stopped
+            }
+            return .nothingToStop
+        }
         guard await end(record.process) else { return .stillRunning }
         system.removeRecord()
         port = nil

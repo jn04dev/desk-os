@@ -66,6 +66,7 @@ final class MacBackendTests: XCTestCase {
             pid = $0.pid
             throw CocoaError(.fileWriteNoPermission)
         })
+        XCTAssertGreaterThan(pid, 0) // 0 would ask about this test itself
         let gone = await wait { kill(pid, 0) == -1 && errno == ESRCH }
         XCTAssertTrue(gone)
         XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path))
@@ -312,7 +313,14 @@ final class MacBackendTests: XCTestCase {
         XCTAssertEqual(try MacCodeSignature.signer(of: copy), .adHoc)
 
         var data = try Data(contentsOf: copy)
-        data[data.count / 3] ^= 0xFF
+        // The unused last field of each program header: the signature covers it, unlike the space between two slices.
+        var from = data.startIndex, changed = 0
+        while let header = data.range(of: Data([0xCF, 0xFA, 0xED, 0xFE]), in: from..<data.endIndex) {
+            data[header.lowerBound + 28] ^= 0xFF
+            changed += 1
+            from = header.upperBound
+        }
+        XCTAssertGreaterThan(changed, 0)
         try data.write(to: copy)
         XCTAssertThrowsError(try MacCodeSignature.signer(of: copy), "a changed program has no valid signature")
     }
@@ -362,7 +370,7 @@ final class MacBackendTests: XCTestCase {
         }
         func printed() -> String { (try? String(contentsOf: log, encoding: .utf8)) ?? "no log" }
         let kept = files(folder)
-        var stopped = false
+        let stopped = Flag()
         addTeardownBlock { if let left = kept.record() { MacBackendProcess.signal(.kill, to: left.process) } }
 
         // A launch alone starts nothing on a new Mac. The person's choice does.
@@ -390,7 +398,7 @@ final class MacBackendTests: XCTestCase {
 
         // A copy of Desk that did not start it uses it and leaves it alone.
         try FileManager.default.moveItem(at: files(folder).recordFile, to: folder.appendingPathComponent("aside"))
-        addTeardownBlock { if !stopped { MacBackendProcess.signal(.kill, to: process) } }
+        addTeardownBlock { if !stopped.isSet { MacBackendProcess.signal(.kill, to: process) } }
         let other = manager(payload)
         await other.ensureRunning(port: port)
         XCTAssertFalse(other.ownsRunningServer)
@@ -406,7 +414,7 @@ final class MacBackendTests: XCTestCase {
         guard case .running(let second) = reopened.status, let secondProcess = second.ownProcess else { return XCTFail("\(reopened.status)") }
 
         let outcome = await reopened.stopOwnedServer()
-        stopped = outcome == .stopped
+        if outcome == .stopped { stopped.set() }
         XCTAssertEqual(outcome, .stopped)
         XCTAssertNil(MacBackendProcess.identity(of: secondProcess.pid))
         XCTAssertNil(system(nil).record())

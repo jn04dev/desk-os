@@ -254,6 +254,12 @@ final class FakeBackendMac: BackendSystem, @unchecked Sendable {
     }
 
     func whenItEnds(_ process: BackendProcessIdentity, _ handler: @escaping @Sendable () -> Void) {
-        with { $0.watchers.append((process, handler)) }
+        let isThere = with { state in
+            advance(&state)
+            guard state.servers.contains(where: { $0.process == process }) else { return false }
+            state.watchers.append((process, handler))
+            return true
+        }
+        if !isThere { handler() }
     }
 }

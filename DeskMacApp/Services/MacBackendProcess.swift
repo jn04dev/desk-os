@@ -106,7 +106,7 @@ enum MacBackendProcess {
 
     /// Without this an ended child would stay in the process list until Desk quits.
     private static func clearAwayWhenEnded(_ pid: pid_t) {
-        watch(pid, isGone: { false }) {
+        watch(pid, isGone: { identity(of: pid) == nil }) {
             var status: Int32 = 0
             while waitpid(pid, &status, 0) == -1, errno == EINTR {}
         }
