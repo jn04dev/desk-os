@@ -1,0 +1,136 @@
+import AppKit
+import DeskCore
+@testable import MacNativeViews
+import SwiftUI
+import XCTest
+
+/// Allow never stands beside a permission request the Agenda rail row cuts off (JND-194): the row offers
+/// Review, which opens the details, unless the layout shows every line.
+@MainActor
+final class PermissionPreviewTests: XCTestCase {
+    /// The request's column in the 305 pt rail.
+    private static let column: CGFloat = 242
+    private static let shortRow: Set<String> = ["allow", "deny", "open"]
+    private static let longRow: Set<String> = ["review", "deny", "open"]
+
+    /// Four words that each need a line of their own, few enough characters that counting them says three.
+    private static let wastefulWrap = Array(repeating: String(repeating: "m", count: 20), count: 4).joined(separator: " ")
+
+    @MainActor @Observable
+    final class Model {
+        var text: String
+        var width: CGFloat
+        @ObservationIgnored var pressed: [String] = []
+        @ObservationIgnored var buttons = CGRect.zero
+
+        init(_ text: String, width: CGFloat) {
+            self.text = text
+            self.width = width
+        }
+    }
+
+    private struct Row: View {
+        let model: Model
+
+        var body: some View {
+            ScrollView {
+                MacPermissionPreview(prompt: PermissionPreviewTests.prompt(model.text)) { needsReview in
+                    MacPermissionAnswerButtons(
+                        needsReview: needsReview,
+                        isBusy: false,
+                        onAllow: { model.pressed.append("allow") },
+                        onReview: { model.pressed.append("review") },
+                        onDeny: { model.pressed.append("deny") },
+                        onOpen: { model.pressed.append("open") }
+                    )
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.buttons = $0 }
+                }
+                .frame(width: model.width)
+            }
+        }
+    }
+
+    private static func prompt(_ text: String) -> PermissionPrompt {
+        PermissionPrompt(
+            id: "perm-1", spaceKey: "beta", spaceLabel: "BETA", paneId: "w1:p1", agent: .claude,
+            promptText: text, kind: .approval, detectedAt: 0, local: false
+        )
+    }
+
+    private static let windowSize = NSSize(width: 320, height: 400)
+
+    private func host(_ model: Model) -> HostedWindow<Row> {
+        HostedWindow(Row(model: model), size: Self.windowSize, settleTimeout: 0.3)
+    }
+
+    private func spin(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Clicks all the way along the button row and returns what answered: what the user can press.
+    private func pressable(_ model: Model, in hosted: HostedWindow<Row>) -> Set<String> {
+        MacHarness.settle(hosted.host, timeout: 0.3)
+        model.pressed = []
+        let row = model.buttons
+        XCTAssertGreaterThan(row.height, 0, "the buttons are not on screen")
+        for x in stride(from: row.minX + 3, to: row.maxX, by: 6) {
+            let point = NSPoint(x: x, y: Self.windowSize.height - row.midY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                hosted.window.sendEvent(MacHarness.mouseEvent(type, at: point, in: hosted.window))
+            }
+            spin(0.01)
+        }
+        spin(0.1)
+        return Set(model.pressed)
+    }
+
+    private func pressable(_ text: String, width: CGFloat = PermissionPreviewTests.column) -> Set<String> {
+        let model = Model(text, width: width)
+        let hosted = host(model)
+        defer { hosted.close() }
+        return pressable(model, in: hosted)
+    }
+
+    func testAShortCommandOffersAllow() {
+        XCTAssertEqual(pressable("Run `git status`?"), Self.shortRow)
+    }
+
+    func testThreeShortLinesOfferAllow() {
+        XCTAssertEqual(pressable("Run these?\ngit fetch\ngit status"), Self.shortRow)
+    }
+
+    func testFourLinesOfferReviewInsteadOfAllow() {
+        XCTAssertEqual(pressable("Run these?\ngit fetch\ngit status\nrm -rf build"), Self.longRow)
+    }
+
+    func testALongLineThatWrapsPastThreeOffersReview() {
+        let command = "rsync -a --delete " + String(repeating: "packages/very-long-folder-name/", count: 6)
+        XCTAssertEqual(pressable(command), Self.longRow)
+    }
+
+    func testWhatTheLayoutCutsOffOffersReviewEvenWhenCountingSaysItFits() {
+        XCTAssertFalse(
+            PermissionPreviewBudget.exceeds(Self.wastefulWrap, width: Double(Self.column)),
+            "counting catches this one, so it proves nothing about the layout"
+        )
+        XCTAssertEqual(pressable(Self.wastefulWrap), Self.longRow)
+    }
+
+    func testANarrowColumnOffersReview() {
+        let command = "git push --force-with-lease origin main:release-candidate"
+        XCTAssertEqual(pressable(command), Self.shortRow)
+        XCTAssertEqual(pressable(command, width: 100), Self.longRow)
+    }
+
+    /// The same prompt can come back with new words, and the old measurement must not speak for them.
+    func testNewWordsUnderTheSameIDAreMeasuredAgain() {
+        let model = Model("Run `ls`?", width: Self.column)
+        let hosted = host(model)
+        defer { hosted.close() }
+        XCTAssertEqual(pressable(model, in: hosted), Self.shortRow)
+        model.text = Self.wastefulWrap
+        XCTAssertEqual(pressable(model, in: hosted), Self.longRow)
+        model.text = "Run `ls`?"
+        XCTAssertEqual(pressable(model, in: hosted), Self.shortRow)
+    }
+}

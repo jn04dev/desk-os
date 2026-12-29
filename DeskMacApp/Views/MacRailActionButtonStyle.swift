@@ -1,5 +1,24 @@
 import SwiftUI
 
+/// One action in the agenda rail: a one-line title that is also its tooltip, unless `help` says more.
+struct MacRailActionButton: View {
+    let title: String
+    let tint: Color
+    var prominent = false
+    var help: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .buttonStyle(MacRailActionButtonStyle(tint: tint, prominent: prominent))
+        .help(help ?? title)
+    }
+}
+
 /// Comfortable hit target (24 pt tall, padded) for rail actions; dims when disabled.
 struct MacRailActionButtonStyle: ButtonStyle {
     let tint: Color
