@@ -65,8 +65,11 @@ struct MacEdgeResizeDivider: View {
             if !pressed { endDrag() }
         }
         .onTapGesture(count: 2) {
+            let movesAway = fit[sidebar] != SidebarWidthPolicy.defaultWidth(sidebar)
             widths.reset(sidebar)
             onCommit(sidebar)
+            // The end of the hover is only reported once the mouse moves.
+            if movesAway { release() }
         }
         .accessibilityElement()
         .accessibilityLabel(sidebar == .spaces ? "Resize Spaces sidebar" : "Resize Agenda sidebar")

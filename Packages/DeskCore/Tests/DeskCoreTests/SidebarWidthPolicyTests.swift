@@ -206,6 +206,23 @@ struct SidebarWidthPolicyTests {
         #expect(Self.fit(1180, SidebarWidths(spaces: 400, agenda: 305), open: [.agenda]).limit(.agenda) == 520)
     }
 
+    @Test("A drag in a window too small for the minimums moves nothing, so it never replaces the chosen width")
+    func dragBelowTheMinimum() {
+        let chosen = SidebarWidths(spaces: 420, agenda: 500)
+        #expect(Self.fit(820, chosen).spaces < 200 && Self.fit(820, chosen).agenda < 260)
+        for container in stride(from: 700.0, through: 1300, by: 0.5) {
+            let fit = Self.fit(container, chosen)
+            for sidebar in Sidebar.allCases {
+                #expect(fit.limit(sidebar) == fit.limit(sidebar).rounded(), "whole points at \(container)")
+                guard fit[sidebar] < SidebarWidthPolicy.range(sidebar).lowerBound else { continue }
+                for translation in [-80.0, -1, 1, 80] {
+                    let width = SidebarWidthPolicy.dragged(sidebar, from: fit[sidebar], translation: translation, limit: fit.limit(sidebar))
+                    #expect(width == fit[sidebar], "\(sidebar) by \(translation) at \(container)")
+                }
+            }
+        }
+    }
+
     @Test("Before the first layout the chosen widths stand", arguments: [0.0, -10, .infinity, .nan])
     func noContainerYet(container: Double) {
         let fit = Self.fit(container, SidebarWidths(spaces: 300, agenda: 400))

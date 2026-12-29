@@ -192,15 +192,22 @@ public struct SidebarFit: Equatable, Sendable {
             let split = SplitPreviewWidths(
                 containerWidth: besideSpaces, fraction: previewFraction, dividerWidth: SidebarWidthPolicy.dividerWidth
             )
-            agendaRoom = (split.content - SidebarWidthPolicy.minimumCenter).rounded(.down)
-            agenda = min(agenda, max(SidebarWidthPolicy.range(.agenda).lowerBound, agendaRoom))
+            agendaRoom = split.content - SidebarWidthPolicy.minimumCenter
+            agenda = min(agenda, max(SidebarWidthPolicy.range(.agenda).lowerBound, agendaRoom.rounded(.down)))
         }
         let spacesRoom = containerWidth - SidebarWidthPolicy.minimumCenter - SidebarWidthPolicy.dividerWidth
             - (open.contains(.agenda) ? agenda : 0)
         self.spaces = spaces
         self.agenda = agenda
-        spacesLimit = min(SidebarWidthPolicy.range(.spaces).upperBound, max(spaces, spacesRoom))
-        agendaLimit = min(SidebarWidthPolicy.range(.agenda).upperBound, max(agenda, agendaRoom))
+        spacesLimit = Self.limit(.spaces, at: spaces, room: spacesRoom)
+        agendaLimit = Self.limit(.agenda, at: agenda, room: agendaRoom)
+    }
+
+    /// A sidebar the window holds below its minimum does not move at all: the points lost to rounding would
+    /// otherwise let a drag replace the chosen width with the minimum.
+    private static func limit(_ sidebar: WorkspaceSidebars.Sidebar, at width: Double, room: Double) -> Double {
+        let range = SidebarWidthPolicy.range(sidebar)
+        return width < range.lowerBound ? width : min(range.upperBound, max(width, room.rounded(.down)))
     }
 
     public subscript(sidebar: WorkspaceSidebars.Sidebar) -> Double {
