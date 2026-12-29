@@ -72,12 +72,14 @@ struct FeedScrollDeferredRepinTests {
         #expect(!reset.hasDeferredRepin)
     }
 
-    /// Polls `condition` (main actor) until it holds or `timeout` passes, so a loaded test machine
-    /// cannot turn the settle timers into flaky failures.
+    /// Polls `condition` (main actor) every 5 ms until it holds or `attempts` run out. The budget is
+    /// counted in attempts, not wall-clock time: a stall of the whole test process costs one attempt,
+    /// so the wait cannot give up while the scroll task it waits for is still queued behind it.
     @MainActor
-    static func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition(), ContinuousClock.now < deadline {
+    static func waitUntil(attempts: Int = 1_000, _ condition: () -> Bool) async {
+        var remaining = attempts
+        while !condition(), remaining > 0 {
+            remaining -= 1
             try? await Task.sleep(for: .milliseconds(5))
         }
     }
