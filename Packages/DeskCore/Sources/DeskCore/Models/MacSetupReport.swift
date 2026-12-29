@@ -41,12 +41,15 @@ public struct MacHubFacts: Sendable, Equatable {
     public var hasServerFolder: Bool
     public var hasHerdr: Bool
     public var agents: Set<AgentCLI>
+    /// Desk runs Desk Server on this Mac itself, or will once the person connects to this Mac.
+    public var hasBuiltInServer: Bool
 
-    public init(server: Server, hasServerFolder: Bool, hasHerdr: Bool, agents: Set<AgentCLI>) {
+    public init(server: Server, hasServerFolder: Bool, hasHerdr: Bool, agents: Set<AgentCLI>, hasBuiltInServer: Bool = false) {
         self.server = server
         self.hasServerFolder = hasServerFolder
         self.hasHerdr = hasHerdr
         self.agents = agents
+        self.hasBuiltInServer = hasBuiltInServer
     }
 }
 
@@ -110,6 +113,8 @@ public struct MacSetupReport: Sendable, Equatable {
             return item(.ready, Copy.ready)
         case .otherProgram:
             return item(.needsAttention, Copy.otherProgram, [MacSetupStep(Copy.otherProgramStep)])
+        case .silent where facts.hasBuiltInServer:
+            return item(.needsAttention, Copy.builtIn, [MacSetupStep(Copy.builtInStep)])
         case .silent where facts.hasServerFolder:
             return item(.needsAttention, Copy.stopped, [MacSetupStep(Copy.stoppedStep, command: MacSetupCommand.startServer)])
         case .silent:

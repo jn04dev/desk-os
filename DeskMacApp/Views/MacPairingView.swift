@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MacPairingView: View {
     @Bindable var store: DeskStore
+    let backend: EmbeddedBackendManager
     let setupChecker: MacSetupChecker
     @Environment(\.deskPalette) private var palette
 
@@ -316,6 +317,9 @@ struct MacPairingView: View {
                     deviceLabel: deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Desk Mac" : deviceLabel
                 )
             case .localLoopback:
+                try await backend.prepareToConnect(
+                    to: DeskURLPolicy.validateBaseURL(localURLText, allowLoopbackHTTP: true)
+                )
                 try await store.connectLocalLoopback(
                     serverURLText: localURLText,
                     deviceLabel: deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Local Mac" : deviceLabel

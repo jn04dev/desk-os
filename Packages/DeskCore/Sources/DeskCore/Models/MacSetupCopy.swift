@@ -40,6 +40,8 @@ public enum MacSetupCopy {
             "Open Terminal, then download and build Desk Server:",
             "Start Desk Server, and leave that Terminal window open:",
         ]
+        static let builtIn = "Connects Desk to your agents. Built in, not running yet. Desk starts it when you connect to this Mac."
+        static let builtInStep = "Choose Local Mac (127.0.0.1) in the form above, then click Connect to Local Desk v2."
         static let otherProgram = "Another program answers at port 8765, the address Desk Server uses."
         static let otherProgramStep = "Quit that program, start Desk Server, then click Check Again."
     }

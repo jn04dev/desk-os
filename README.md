@@ -15,7 +15,7 @@ Native SwiftUI iOS and Universal macOS client (`v1.4.3`) for [`desk-server`](htt
 
 ## Pairing with `desk-server`
 
-1. Start `desk-server` on your host Mac and expose it over Tailscale HTTPS (for example `https://desk.example.ts.net/`), or connect locally on the same Mac via `http://127.0.0.1:8765`.
+1. On a new Mac with Apple silicon, Desk brings its own `desk-server`: choose Local Mac and connect, and Desk starts it. A `desk-server` that you run yourself is always used as it is, and Desk never stops or replaces it. In that case start it on your host Mac first. Either way you can expose it over Tailscale HTTPS (for example `https://desk.example.ts.net/`), or connect locally on the same Mac via `http://127.0.0.1:8765`.
 2. Open Desk on Mac (loopback auto-connects) or generate a one-time pairing QR code in Settings.
 3. On iOS or a remote Mac, scan the QR code or paste your server URL and pairing code to exchange it for a device bearer token stored in Keychain.
 
@@ -52,6 +52,15 @@ swift test
 
 ```bash
 ./scripts/build-mac-app.sh
+```
+
+The script also puts `desk-server` and the Node that runs it into the app (`scripts/embed-backend.sh`), which needs Node 24 or newer, `pnpm` and, for the first build, the internet. `Config/backend-pins.json` pins both exactly. `DESK_MAC_EMBED_BACKEND=0` leaves them out. `scripts/verify-bundle.sh` checks the finished app, and `scripts/test-bundle.sh` tests these scripts without Xcode or a certificate.
+
+A build is signed ad-hoc unless you name a certificate. With a Developer ID and stored notary credentials the same command makes a notarized release:
+
+```bash
+xcrun notarytool store-credentials desk-notary   # once
+CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=desk-notary ./scripts/build-mac-app.sh
 ```
 
 Set `DESK_MAC_BUNDLE_ID` if you overrode `BUNDLE_ID_PREFIX` in `Config/Local.xcconfig`. Set `DESK_MAC_USE_XCODE_SIGNING=1` to build with Xcode Automatic Signing for Data Protection Keychain support.

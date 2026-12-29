@@ -45,7 +45,7 @@ public enum DeskBackendArchitecture {
             throw DeskUpdateArchitectureError.appCannotRun(host)
         }
         guard role(of: host) == .hub else { return }
-        for helper in try helperFiles(in: contentsFolder.appendingPathComponent(helpersFolderName, isDirectory: true)) {
+        for helper in try helperFiles(in: contentsFolder) {
             let architectures: Set<MacCPUArchitecture>
             do {
                 architectures = try MachOArchitectureReader.architectures(ofFileAt: helper)
@@ -58,7 +58,9 @@ public enum DeskBackendArchitecture {
         }
     }
 
-    private static func helperFiles(in folder: URL) throws -> [URL] {
+    /// Every file in the helpers folder of the bundle's `Contents` folder.
+    static func helperFiles(in contentsFolder: URL) throws -> [URL] {
+        let folder = contentsFolder.appendingPathComponent(helpersFolderName, isDirectory: true)
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
         var unreadable: Error?
         let enumerator = FileManager.default.enumerator(

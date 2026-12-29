@@ -3,6 +3,8 @@ public enum QuitCopy {
     public enum Reminder {
         public static let title = "Quitting Desk does not stop your agents"
         public static let body = "Your agents keep working and are still there when you open Desk again. To stop them too, choose Quit and Stop All Agents in the Desk menu."
+        /// When Desk runs Desk Server on this Mac itself.
+        public static let bodyBuiltInServer = "Your agents keep working and Desk Server keeps running, so an iPhone paired with this Mac stays connected. To stop them all, choose Quit and Stop All Agents in the Desk menu."
         public static let quit = "Quit Desk"
         public static let cancel = "Cancel"
         public static let checkbox = "Don't remind me again"
@@ -17,9 +19,13 @@ public enum QuitCopy {
         public static let cancel = "Cancel"
         public static let progress = "Stopping agents..."
 
-        /// `hub` is the Mac the agents run on, or nil for this one.
-        public static func body(hub: String?) -> String {
+        /// `hub` is the Mac the agents run on, or nil for this one. `stopsServer`: Desk runs Desk Server on this Mac
+        /// itself, so that ends too.
+        public static func body(hub: String?, stopsServer: Bool = false) -> String {
             guard let hub else {
+                if stopsServer {
+                    return "This stops the agents Desk manages on this Mac, including agents working now. A stopped agent does not finish its task. Files it already saved stay. Desk Server stops too, so an iPhone cannot connect to this Mac until you open Desk again."
+                }
                 return "This stops the agents Desk manages on this Mac, including agents working now. A stopped agent does not finish its task. Files it already saved stay. If one of your Spaces runs Desk Server itself, that Space keeps running."
             }
             return "This stops the agents Desk manages on \(hub), including agents working now. They stop on that Mac, for every device that uses them. A stopped agent does not finish its task. Files it already saved stay. The Space that runs Desk Server keeps running, and private Spaces may too."
@@ -33,6 +39,17 @@ public enum QuitCopy {
 
         public let title: String
         public let body: String
+
+        /// The agents stopped, but Desk's own Desk Server did not.
+        public static let serverStillRunning = StopFailure(
+            title: "Desk Server did not stop",
+            body: "Your agents stopped. Desk is still open. Stay in Desk to try again, or quit and leave Desk Server running. Leaving it running does no harm. Desk connects to it when you open Desk again."
+        )
+
+        private init(title: String, body: String) {
+            self.title = title
+            self.body = body
+        }
 
         /// Nil when the agents stopped, so Desk has nothing to explain and quits.
         public init?(_ outcome: StopAllAgentsOutcome) {

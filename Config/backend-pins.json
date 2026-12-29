@@ -1,0 +1,11 @@
+{
+  "node": {
+    "version": "24.24.0",
+    "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
+    "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+  },
+  "server": {
+    "repository": "https://github.com/jn04dev/desk-server.git",
+    "commit": "76b85ba65b8819004c2a37fd24f31da513c2b549"
+  }
+}

@@ -31,6 +31,7 @@ struct DeskMacApp: App {
     @State private var store: DeskStore
     @State private var router: DeskMacRouter
     @State private var updater: MacUpdateManager
+    @State private var backend: EmbeddedBackendManager
     @State private var setupChecker: MacSetupChecker
     @State private var quitController: MacQuitController
     @State private var showSetupCheck = false
@@ -71,8 +72,14 @@ struct DeskMacApp: App {
         _router = State(initialValue: deskRouter)
         let updateManager = MacUpdateManager(store: deskStore)
         _updater = State(initialValue: updateManager)
-        _setupChecker = State(initialValue: MacSetupChecker(store: deskStore, probe: MacSetupProbe()))
-        _quitController = State(initialValue: MacQuitController(store: deskStore, updater: updateManager))
+        let backendManager = EmbeddedBackendManager(system: MacBackendSystem.current())
+        _backend = State(initialValue: backendManager)
+        _setupChecker = State(initialValue: MacSetupChecker(
+            store: deskStore, probe: MacSetupProbe(), hasBuiltInServer: { backendManager.startsServerItself }
+        ))
+        _quitController = State(initialValue: MacQuitController(
+            store: deskStore, updater: updateManager, backend: backendManager
+        ))
     }
 
     var body: some Scene {
@@ -82,6 +89,7 @@ struct DeskMacApp: App {
                 router: router,
                 updater: updater,
                 notificationManager: notificationManager,
+                backend: backend,
                 setupChecker: setupChecker,
                 showSetupCheck: $showSetupCheck
             )
@@ -89,7 +97,7 @@ struct DeskMacApp: App {
                 store.voice.remoteControlBridge = nowPlayingController
                 store.notifier = notificationManager
                 appDelegate.attach(store: store, updater: updater, quitController: quitController)
-                presentationMonitor.start(store: store)
+                presentationMonitor.start(store: store, backend: backend)
                 powerStateMonitor.start(store: store)
                 networkPathMonitor.start(store: store)
                 needsYouPanel.start(store: store)

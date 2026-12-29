@@ -23,6 +23,13 @@ Do not open public issues for suspected security bugs. Include reproduction step
 - Device pairing uses short-lived single-use codes issued by `desk-server` (`POST /api/claim`).
 - Private `local: true` Spaces remain gated on the server. The client never attaches `X-Desk-Local-Unlock` to `/api/voice`, `/api/voicews`, `/api/speaker-gate`, or release-update endpoints.
 
+### The Desk Server Inside the Mac App
+
+- Desk uses a Desk Server that already runs on the Mac and starts its own only when nobody has the port or the state folder. Who runs it is saved once as `backendMode` in `~/.desk-v2/config.json`, and Desk never changes that value.
+- Desk stops or restarts only the exact process it started. It writes down process ID and start time before that process runs its first instruction, compares both before every signal, and never looks for processes by name.
+- The bundled Node is an unmodified release from nodejs.org, pinned by version and SHA-256 and signed again with the Hardened Runtime and one entitlement, `com.apple.security.cs.allow-jit`. The bundled server is built from one pinned `desk-server` commit, and package install scripts do not run.
+- The server gets a fixed environment, so variables such as `NODE_OPTIONS` from the place Desk was opened from do not reach it.
+
 ### Microphone and Audio Privacy
 
 - Live Voice streams PCM16 audio strictly to your paired `desk-server` instance while an active voice call is open.
@@ -34,5 +41,6 @@ Do not open public issues for suspected security bugs. Include reproduction step
 - `DeskMacApp` verifies an Ed25519 signature over the canonical release manifest (`latest.json`) and validates SHA-256 and bundle ID before staging or replacing `Desk.app`.
 - Two sources, one verification pipeline: the paired Desk Server serves schema `desk-mac-release-v1` (authenticated `downloadPath`), and the public feed serves `desk-mac-release-v2`, which signs the absolute HTTPS `downloadUrl` and the SHA-256 of the release notes. Each source accepts only its own schema, and the schema name opens the signed payload, so a signature can never be replayed across schemas.
 - The public feed uses a separate ephemeral `URLSession` with no cookies, cache, or credentials, and never sends `Authorization`, Bearer, or `X-Desk-*` headers. Download URLs must start with the configured release prefix; redirects are followed only over HTTPS to allow-listed release hosts, and anything else fails closed. Downloads abort once they exceed the signed `sizeBytes`.
+- On Apple silicon the updater also checks the backend inside the new app: every file against the checksums in its manifest, every helper for an `arm64` processor type, and that the signer of Desk signed the helpers too.
 - Private signing keys live strictly outside the repository (`~/.desk-v2/keys/mac-update-ed25519.key`, mode `0600`).
 - Builders shipping their own signed releases can configure `DeskMacUpdateKeyId` and `DeskMacUpdatePublicKey` in `DeskMacApp/Info.plist` or `Config/LocalMac.xcconfig`.
