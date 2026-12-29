@@ -326,11 +326,7 @@ struct MacAgendaRail: View {
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(palette.blocked)
                 .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 5) {
-                PermissionRequestText(prompt: prompt)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.inkPrimary)
-                    .lineLimit(3)
+            MacPermissionPreview(prompt: prompt) { needsReview in
                 Text("\(prompt.spaceLabel) · \(prompt.agent.rawValue.uppercased())")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.inkTertiary)
@@ -338,22 +334,22 @@ struct MacAgendaRail: View {
                 if isPending {
                     pendingRowNote
                 } else if prompt.offersAllowDeny {
-                    HStack(spacing: 8) {
-                        railActionButton("Allow", tint: palette.working, prominent: true) {
+                    MacPermissionAnswerButtons(
+                        needsReview: needsReview,
+                        isBusy: isBusy,
+                        onAllow: {
                             scheduleDecisive(id: actionID, label: "Allow · \(prompt.spaceLabel)", failure: "Could not allow that request.") {
                                 await store.respondToPermission(prompt, responseText: "allow_once")
                             }
-                        }
-                        .disabled(isBusy)
-                        railActionButton("Deny", tint: palette.blocked) {
+                        },
+                        onReview: { selectedRow = .permission(prompt) },
+                        onDeny: {
                             scheduleDecisive(id: actionID, label: "Deny · \(prompt.spaceLabel)", failure: "Could not deny that request.") {
                                 await store.respondToPermission(prompt, responseText: "deny")
                             }
-                        }
-                        .disabled(isBusy)
-                        Spacer(minLength: 4)
-                        railActionButton("Open", tint: palette.inkSecondary) { openSpace(prompt.spaceKey) }
-                    }
+                        },
+                        onOpen: { openSpace(prompt.spaceKey) }
+                    )
                 } else {
                     replyField(
                         actionID: actionID,
@@ -531,13 +527,7 @@ struct MacAgendaRail: View {
         prominent: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .buttonStyle(MacRailActionButtonStyle(tint: tint, prominent: prominent))
-        .help(title)
+        MacRailActionButton(title: title, tint: tint, prominent: prominent, action: action)
     }
 
     // MARK: Actions

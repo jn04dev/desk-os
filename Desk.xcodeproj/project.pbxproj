@@ -98,6 +98,7 @@
 		6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */; };
 		C8925734E8B8BD19FD016D74 /* MacNeedsYouPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */; };
 		B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3EEF345A29740989D3B877B /* MacPairingView.swift */; };
+		1FA6A9A5916E8F8B4123D112 /* MacPermissionPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */; };
 		03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */; };
 		3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */; };
 		D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */; };
@@ -267,6 +268,7 @@
 		65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMotionDecorationView.swift"; path = "DeskMacApp/Views/MacMotionDecorationView.swift"; sourceTree = "<group>"; };
 		A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNeedsYouPanel.swift"; path = "DeskMacApp/Views/MacNeedsYouPanel.swift"; sourceTree = "<group>"; };
 		E3EEF345A29740989D3B877B /* MacPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPairingView.swift"; path = "DeskMacApp/Views/MacPairingView.swift"; sourceTree = "<group>"; };
+		8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPermissionPreview.swift"; path = "DeskMacApp/Views/MacPermissionPreview.swift"; sourceTree = "<group>"; };
 		C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuickJumpOverlay.swift"; path = "DeskMacApp/Views/MacQuickJumpOverlay.swift"; sourceTree = "<group>"; };
 		86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRailActionButtonStyle.swift"; path = "DeskMacApp/Views/MacRailActionButtonStyle.swift"; sourceTree = "<group>"; };
 		1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapInspectorSheet.swift"; path = "DeskMacApp/Views/MacRoadmapInspectorSheet.swift"; sourceTree = "<group>"; };
@@ -566,6 +568,7 @@
 				65A957BDC995C4018D893B43 /* MacMotionDecorationView.swift */,
 				A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */,
 				E3EEF345A29740989D3B877B /* MacPairingView.swift */,
+				8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */,
 				C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */,
 				86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */,
 				1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */,
@@ -828,6 +831,7 @@
 				6064F5F77CE8A67039DE991E /* MacMotionDecorationView.swift in Sources */,
 				C8925734E8B8BD19FD016D74 /* MacNeedsYouPanel.swift in Sources */,
 				B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */,
+				1FA6A9A5916E8F8B4123D112 /* MacPermissionPreview.swift in Sources */,
 				03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */,
 				3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */,
 				D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */,
