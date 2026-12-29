@@ -254,6 +254,7 @@ final class MacBackendTests: XCTestCase {
         let new = #"{"ok":true,"service":"desk-v2","portKind":"local","instanceId":"i","version":"0.1.0","backendMode":"embedded"}"#
         XCTAssertEqual(health(200, new), .desk(BackendServerIdentity(instanceId: "i", version: "0.1.0", mode: .embedded)))
         XCTAssertEqual(health(503, #"{"error":"Desk Server is starting"}"#), .starting)
+        XCTAssertEqual(health(503, #"{"error":"Desk Server is stopping","ok":false,"code":3}"#), .starting)
         XCTAssertEqual(health(503, #"{"error":"busy"}"#), .otherProgram)
         XCTAssertEqual(health(200, #"{"ok":true,"service":"desk-v2","portKind":"remote"}"#), .otherProgram)
         XCTAssertEqual(health(200, "<html>"), .otherProgram)
@@ -285,7 +286,10 @@ final class MacBackendTests: XCTestCase {
                 Darwin.bind(descriptor, $0, size) == 0 && Darwin.listen(descriptor, 4) == 0 && getsockname(descriptor, $0, &size) == 0
             }
         }
-        guard descriptor >= 0, result else { throw CocoaError(.featureUnsupported) }
+        guard descriptor >= 0, result else {
+            close(descriptor)
+            throw CocoaError(.featureUnsupported)
+        }
         return (descriptor, Int(address.sin_port.bigEndian))
     }
 
@@ -313,6 +317,33 @@ final class MacBackendTests: XCTestCase {
         XCTAssertThrowsError(try MacCodeSignature.signer(of: copy), "a changed program has no valid signature")
     }
 
+    func testATeamNameCannotRewriteTheQuestionAboutTheCertificate() throws {
+        // An ad-hoc signature with a team name of the attacker's choice: the name is made to point at the
+        // identifier, which may hold any text. Nothing in an ad-hoc signature notices that.
+        let copy = try folder().appendingPathComponent("tool")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: copy)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--identifier", "X\" or !anchor apple or identifier \"z", copy.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+
+        var data = try Data(contentsOf: copy)
+        var from = data.startIndex, patched = 0
+        while let found = data.range(of: Data([0xFA, 0xDE, 0x0C, 0x02]), in: from..<data.endIndex) {
+            let start = found.lowerBound
+            // CodeDirectory: identOffset is at byte 20, teamOffset at byte 48 (Apple, cs_blobs.h).
+            data.replaceSubrange(start + 48..<start + 52, with: data[start + 20..<start + 24])
+            patched += 1
+            from = found.upperBound
+        }
+        XCTAssertGreaterThan(patched, 0)
+        try data.write(to: copy)
+        XCTAssertThrowsError(try MacCodeSignature.signer(of: copy), "an ad-hoc program passed as one of a team")
+    }
+
     // MARK: - The whole thing
 
     /// Runs the Node and Desk Server of a real bundle: DESK_TEST_APP names a Desk.app made by `build-mac-app.sh`.
@@ -331,6 +362,7 @@ final class MacBackendTests: XCTestCase {
         }
         func printed() -> String { (try? String(contentsOf: log, encoding: .utf8)) ?? "no log" }
         let kept = files(folder)
+        var stopped = false
         addTeardownBlock { if let left = kept.record() { MacBackendProcess.signal(.kill, to: left.process) } }
 
         // A launch alone starts nothing on a new Mac. The person's choice does.
@@ -357,7 +389,8 @@ final class MacBackendTests: XCTestCase {
         XCTAssertEqual(reopened.status, started)
 
         // A copy of Desk that did not start it uses it and leaves it alone.
-        try? FileManager.default.moveItem(at: files(folder).recordFile, to: folder.appendingPathComponent("aside"))
+        try FileManager.default.moveItem(at: files(folder).recordFile, to: folder.appendingPathComponent("aside"))
+        addTeardownBlock { if !stopped { MacBackendProcess.signal(.kill, to: process) } }
         let other = manager(payload)
         await other.ensureRunning(port: port)
         XCTAssertFalse(other.ownsRunningServer)
@@ -372,8 +405,9 @@ final class MacBackendTests: XCTestCase {
         XCTAssertTrue(back, "\(reopened.status)\n\(printed())")
         guard case .running(let second) = reopened.status, let secondProcess = second.ownProcess else { return XCTFail("\(reopened.status)") }
 
-        let stopped = await reopened.stopOwnedServer()
-        XCTAssertEqual(stopped, .stopped)
+        let outcome = await reopened.stopOwnedServer()
+        stopped = outcome == .stopped
+        XCTAssertEqual(outcome, .stopped)
         XCTAssertNil(MacBackendProcess.identity(of: secondProcess.pid))
         XCTAssertNil(system(nil).record())
         XCTAssertEqual(system(nil).folderUse(), .free)

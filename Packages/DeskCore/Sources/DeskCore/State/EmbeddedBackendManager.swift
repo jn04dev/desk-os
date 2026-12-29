@@ -115,11 +115,11 @@ public final class EmbeddedBackendManager {
         status = result
         switch result {
         case .running(let instance):
+            if before != result { runningSince = system.now }
             // Its end may have been reported while the work was still under way.
             if let own = instance.ownProcess, system.process(own.pid) != own {
                 ownServerEnded(own)
             } else if before != result {
-                runningSince = system.now
                 onServerReady?()
             }
         case .waitingToRestart:
@@ -176,6 +176,8 @@ public final class EmbeddedBackendManager {
         defer { hold.release() }
         finding = await look(at: port)
         guard case .nobody = finding else { return await use(finding, port: port) }
+        // The wait for the hold can be long enough for somebody to choose the mode.
+        if let answer = reasonNotToStart(at: port, mayChooseEmbedded: mayChooseEmbedded) { return answer }
 
         if let record = liveRecord(), record.port == port {
             // Desk's own server runs but has no port yet: an earlier run of Desk ended while it was starting.

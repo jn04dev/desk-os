@@ -41,6 +41,7 @@ final class FakeBackendMac: BackendSystem, @unchecked Sendable {
         var launchFails = false
         var holdIsTaken = false
         var parksRetries = false
+        var diesWhenAdopted = false
         var healthLooks = 0
         var duringNextHold: (@Sendable () -> Void)?
     }
@@ -63,6 +64,8 @@ final class FakeBackendMac: BackendSystem, @unchecked Sendable {
     var holdIsTaken: Bool { get { with { $0.holdIsTaken } } set { with { $0.holdIsTaken = newValue } } }
     /// Waits of a second or more last until this is false again or their task is cancelled.
     var parksRetries: Bool { get { with { $0.parksRetries } } set { with { $0.parksRetries = newValue } } }
+    /// A server ends at the moment Desk writes down its first answer.
+    var diesWhenAdopted: Bool { get { with { $0.diesWhenAdopted } } set { with { $0.diesWhenAdopted = newValue } } }
     var launches: [Double] { with { $0.launches } }
     var signals: [(BackendStopSignal, BackendProcessIdentity)] { with { $0.signals } }
     var savedModes: [DeskBackendMode] { with { $0.savedModes } }
@@ -188,6 +191,7 @@ final class FakeBackendMac: BackendSystem, @unchecked Sendable {
     func saveRecord(_ record: DeskBackendRecord) throws {
         guard canSave else { throw CocoaError(.fileWriteNoPermission) }
         savedRecord = record
+        if diesWhenAdopted, record.instanceId != nil { crash(record.process) }
     }
     func removeRecord() { savedRecord = nil }
 

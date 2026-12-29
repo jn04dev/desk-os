@@ -79,8 +79,8 @@ struct MacBackendSystem: BackendSystem {
            health.ok, health.service == "desk-v2", health.portKind == .local {
             return .desk(BackendServerIdentity(instanceId: health.instanceId, version: health.version, mode: health.backendMode))
         }
-        if status == 503, let note = try? JSONDecoder().decode([String: String].self, from: body),
-           note["error"]?.hasPrefix("Desk Server is ") == true {
+        struct Note: Decodable { let error: String }
+        if status == 503, let note = try? JSONDecoder().decode(Note.self, from: body), note.error.hasPrefix("Desk Server is ") {
             return .starting
         }
         return .otherProgram

@@ -221,6 +221,21 @@ struct BackendModeDecisionTests {
     }
 }
 
+@Suite("The mode while Desk waits for its turn (JND-207)")
+@MainActor
+struct BackendModeWhileWaitingTests {
+    @Test("A mode that somebody saved in the meantime counts")
+    func changed() async {
+        for setting in [BackendModeSetting.set(.external), .unset] {
+            let mac = FakeBackendMac()
+            mac.duringNextHold { mac.setting = setting }
+            let manager = EmbeddedBackendManager(system: mac, host: .arm64)
+            #expect(await problem(manager) == .externalStopped)
+            #expect(mac.launches.isEmpty && mac.savedModes.isEmpty && mac.setting == setting)
+        }
+    }
+}
+
 @Suite("Desk's own server (JND-207)")
 @MainActor
 struct BackendOwnershipTests {
@@ -284,8 +299,6 @@ struct BackendOwnershipTests {
         let mac = FakeBackendMac()
         mac.setting = .set(.embedded)
         mac.bootSeconds = 3
-        let process = BackendProcessIdentity(pid: 77, startTime: 5)
-        try mac.saveRecord(DeskBackendRecord(process: process, port: 8765, socket: "s", build: "b1"))
         try mac.launchServer(port: 8765) { try mac.saveRecord(DeskBackendRecord(process: $0, port: 8765, socket: "s", build: "b1")) }
         let manager = EmbeddedBackendManager(system: mac, host: .arm64)
         await manager.ensureRunning()
@@ -322,7 +335,9 @@ struct BackendOwnershipTests {
         mac.bootSeconds = 25
         let manager = EmbeddedBackendManager(system: mac, host: .arm64)
         let start = Task { await manager.ensureRunning() }
-        await until("a launch") { !mac.launches.isEmpty }
+        // Without a real wait, in which the start could finish.
+        for _ in 0..<1000 where mac.launches.isEmpty { await Task.yield() }
+        #expect(manager.status == .starting)
         #expect(await manager.stopOwnedServer() == .stopped)
         _ = await start.value
         #expect(mac.servers.isEmpty && mac.savedRecord == nil && mac.brokenPromises.isEmpty)
@@ -448,6 +463,19 @@ struct BackendRestartTests {
         await manager.macDidWake()
         #expect(manager.ownsRunningServer && mac.launches.count == 1)
         mac.parksRetries = false
+    }
+
+    @Test("A server that ends as soon as it answers counts as a failure each time")
+    func diesWhenAdopted() async {
+        let mac = FakeBackendMac()
+        mac.setting = .set(.embedded)
+        mac.diesWhenAdopted = true
+        let manager = EmbeddedBackendManager(system: mac, host: .arm64)
+        await manager.ensureRunning()
+        #expect(manager.status == .waitingToRestart(failures: 1))
+        await until("giving up") { manager.status == .unavailable(.gaveUp) || mac.launches.count > 20 }
+        #expect(manager.status == .unavailable(.gaveUp) && mac.launches.count == 7)
+        mac.canSave = false // ends the tries if they still go on
     }
 
     @Test("Waking up asks a running server at once, and tries again after giving up")
