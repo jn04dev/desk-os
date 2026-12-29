@@ -118,6 +118,31 @@ public struct HealthResponse: Codable, Sendable, Equatable {
     public let herdrOnline: Bool?
     public let spaces: Int?
     public let protocolVersion: String?
+    /// Names this run of the server. Nil from 1.6.0 and older, like the two below.
+    public let instanceId: String?
+    public let version: String?
+    public let backendMode: DeskBackendMode?
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try container.decode(Bool.self, forKey: .ok)
+        service = try container.decode(String.self, forKey: .service)
+        portKind = try container.decodeIfPresent(PortKind.self, forKey: .portKind)
+        port = try container.decodeIfPresent(Int.self, forKey: .port)
+        herdrOnline = try container.decodeIfPresent(Bool.self, forKey: .herdrOnline)
+        spaces = try container.decodeIfPresent(Int.self, forKey: .spaces)
+        protocolVersion = try container.decodeIfPresent(String.self, forKey: .protocolVersion)
+        // Pairing depends on this answer, so a form of the new fields that Desk does not know yet is no error.
+        instanceId = try? container.decode(String.self, forKey: .instanceId)
+        version = try? container.decode(String.self, forKey: .version)
+        backendMode = try? container.decode(DeskBackendMode.self, forKey: .backendMode)
+    }
+}
+
+/// Who runs Herdr behind Desk Server: the person (`external`) or Desk itself (`embedded`).
+public enum DeskBackendMode: String, Codable, Sendable, Equatable {
+    case external
+    case embedded
 }
 
 public struct PairedDeviceSummary: Codable, Sendable, Equatable, Identifiable {

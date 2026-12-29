@@ -211,6 +211,7 @@ struct MacSettingsSheet: View {
                             .font(.system(size: 11))
                             .foregroundStyle(palette.inkSecondary)
                     }
+                    MacQuitReminderToggle()
                     if notificationManager.authorizationStatus == .authorized {
                         Label("Decision & Blocked Space alerts enabled", systemImage: "bell.badge.fill")
                             .foregroundStyle(palette.working)

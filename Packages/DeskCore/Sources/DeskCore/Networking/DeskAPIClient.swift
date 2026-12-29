@@ -1325,6 +1325,27 @@ public final class DeskAPIClient: Sendable {
         return try await execute(built, decode: SpaceLifecycleResult.self)
     }
 
+    // MARK: - System
+
+    /// Ends every agent Desk Server manages. A server without this endpoint (1.6.0 and older) answers 404.
+    /// The server lets the agents exit in order, so it may take longer than a normal request.
+    func stopAllAgents() async throws -> StopAllAgentsResponse {
+        let payload = try encoder.encode(StopAllAgentsRequest(requestId: UUID().uuidString))
+        let built = try await buildRequest(
+            method: "POST",
+            path: "/api/system/stop-all-agents",
+            body: payload,
+            timeoutInterval: 60
+        )
+        let (data, http) = try await executeRaw(built)
+        let succeeded = (200...299).contains(http.statusCode)
+        // The counts come with an error status too, when some agents did not stop. A yes needs a good status.
+        if let answer = try? decoder.decode(StopAllAgentsResponse.self, from: data), succeeded || !answer.ok {
+            return answer
+        }
+        throw succeeded ? DeskAPIError.invalidResponse : apiError(status: http.statusCode, data: data)
+    }
+
     // MARK: - Deferred Approvals
 
     /// `reviewedStaleAt` forces an item that the server marked stale. It is the `updatedAt` of the item that the

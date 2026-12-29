@@ -6,6 +6,8 @@ struct MacRootView: View {
     @Bindable var router: DeskMacRouter
     @Bindable var updater: MacUpdateManager
     let notificationManager: MacNotificationManager
+    let setupChecker: MacSetupChecker
+    @Binding var showSetupCheck: Bool
 
     private var palette: DeskPalette {
         DeskPalette.forAppearance(store.appearance)
@@ -24,7 +26,7 @@ struct MacRootView: View {
                     notificationManager: notificationManager
                 )
             } else {
-                MacPairingView(store: store)
+                MacPairingView(store: store, setupChecker: setupChecker)
             }
 
             if router.showQuickJump && store.isPaired {
@@ -55,6 +57,11 @@ struct MacRootView: View {
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
+        .sheet(isPresented: $showSetupCheck) {
+            MacSetupCheckSheet(checker: setupChecker)
+                .environment(\.deskPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
         .task {
             await notificationManager.refreshStatus()
             await store.bootstrap()
@@ -64,6 +71,12 @@ struct MacRootView: View {
             }
             // Calm, silent check: Desk Server when connected, plus the public signed feed.
             updater.scheduleStartupCheckIfNeeded()
+            // Only now is it known whether this Mac is paired.
+            await setupChecker.checkOnFirstRun()
+        }
+        .onChange(of: store.isPaired) { _, paired in
+            // The first screen is back, and what the check said about the connection is out of date.
+            if !paired { Task { await setupChecker.check() } }
         }
         .onChange(of: store.spaceKeys) { _, _ in
             router.syncSelectionFromStore(store)

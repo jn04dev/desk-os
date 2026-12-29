@@ -205,16 +205,6 @@ final class MacUpdateManager {
         return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
     }
 
-    static var requiredHostArchitecture: String {
-        #if arch(arm64)
-        return "arm64"
-        #elseif arch(x86_64)
-        return "x86_64"
-        #else
-        return "unknown"
-        #endif
-    }
-
     var isBusy: Bool {
         switch state {
         case .checking, .downloading, .verifying, .installing:
@@ -451,7 +441,7 @@ final class MacUpdateManager {
 
         state = .downloading(release, progress: 0)
         let hostOS = Self.currentHostOSVersion
-        let requiredArch = Self.requiredHostArchitecture
+        let host = DeskBackendArchitecture.currentHost
 
         taskGeneration &+= 1
         let gen = taskGeneration
@@ -504,7 +494,7 @@ final class MacUpdateManager {
                         release: release,
                         expectedSHA256: expectedSHA256,
                         hostOSVersion: hostOS,
-                        requiredArch: requiredArch
+                        host: host
                     )
                 }.value
                 try Task.checkCancellation()
@@ -622,7 +612,7 @@ final class MacUpdateManager {
         release: MacReleaseInfo,
         expectedSHA256: String,
         hostOSVersion: String,
-        requiredArch: String
+        host: MacCPUArchitecture
     ) throws -> URL {
         // 1) Verify zip is a regular file with exact byte size match.
         var zipStat = stat()
@@ -706,21 +696,19 @@ final class MacUpdateManager {
             )
         }
 
-        // 6) Verify Contents/MacOS/Desk contains the current host CPU slice via /usr/bin/lipo -archs.
+        // 6) Verify that Desk, and on Apple silicon its helpers, run on this Mac's processor. Read from the file
+        // headers in Swift: /usr/bin/lipo does not work without Apple's Command Line Tools (JND-203).
         let macOSDir = contentsDir.appendingPathComponent("MacOS", isDirectory: true)
         let execURL = macOSDir.appendingPathComponent(Self.expectedExecutableName, isDirectory: false)
         guard isRealDirectory(macOSDir), isRealRegularFile(execURL) else {
             throw MacUpdateError.verificationFailed("Extracted Desk.app is missing its Mach-O executable.")
         }
-        let lipoResult = try runTool(executable: "/usr/bin/lipo", arguments: ["-archs", execURL.path])
-        guard lipoResult.exitCode == 0 else {
-            throw MacUpdateError.verificationFailed("Could not inspect binary architectures: \(lipoResult.briefError)")
-        }
-        let slices = Set(lipoResult.stdout.split(whereSeparator: \.isWhitespace).map(String.init))
-        guard slices.contains(requiredArch) else {
-            throw MacUpdateError.verificationFailed(
-                "Update binary does not contain the \(requiredArch) slice required by this Mac."
-            )
+        do {
+            try DeskBackendArchitecture.validateUpdate(contentsFolder: contentsDir, executable: execURL, host: host)
+        } catch let error as DeskUpdateArchitectureError {
+            throw MacUpdateError.verificationFailed(error.localizedDescription)
+        } catch {
+            throw MacUpdateError.verificationFailed("Could not inspect binary architectures: \(error.localizedDescription)")
         }
 
         // 7) Verify code signature strictly (passes for both ad-hoc Hardened Runtime and Developer ID).
