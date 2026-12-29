@@ -39,6 +39,8 @@ private struct MacMeasuredPermissionPreview<Footer: View>: View {
                 // An unseen copy at full length, laid out in the same width.
                 .background(alignment: .topLeading) {
                     PermissionRequestText(prompt: prompt)
+                        // A limit set higher up would clip this copy too, and the cut would not show.
+                        .lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
                         .hidden()
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }

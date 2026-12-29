@@ -20,6 +20,8 @@ final class PermissionPreviewTests: XCTestCase {
     final class Model {
         var text: String
         var width: CGFloat
+        /// A line limit set above the row.
+        var outerLineLimit: Int?
         @ObservationIgnored var pressed: [String] = []
         @ObservationIgnored var buttons = CGRect.zero
 
@@ -46,6 +48,7 @@ final class PermissionPreviewTests: XCTestCase {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.buttons = $0 }
                 }
                 .frame(width: model.width)
+                .lineLimit(model.outerLineLimit)
             }
         }
     }
@@ -120,6 +123,15 @@ final class PermissionPreviewTests: XCTestCase {
         let command = "git push --force-with-lease origin main:release-candidate"
         XCTAssertEqual(pressable(command), Self.shortRow)
         XCTAssertEqual(pressable(command, width: 100), Self.longRow)
+    }
+
+    /// Were the unseen full-length copy clipped too, a cut-off request would seem to fit.
+    func testALineLimitAboveTheRowNeverMakesACutOffRequestFit() {
+        let model = Model(Self.wastefulWrap, width: Self.column)
+        model.outerLineLimit = 1
+        let hosted = host(model)
+        defer { hosted.close() }
+        XCTAssertEqual(pressable(model, in: hosted), Self.longRow)
     }
 
     /// The same prompt can come back with new words, and the old measurement must not speak for them.
