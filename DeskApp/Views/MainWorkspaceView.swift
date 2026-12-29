@@ -13,6 +13,7 @@ struct MainWorkspaceView: View {
     @State private var shelf = NavigationShelfState()
 
     // Action & document sheets
+    @State private var helpWizard = HelpWizardState(steps: HelpWizardContent.steps(for: .phone), store: UserDefaultsHelpWizardStore())
     @State private var showSettings = false
     @State private var showBookmarks = false
     @State private var showAgenda = false
@@ -187,8 +188,13 @@ struct MainWorkspaceView: View {
             offlineBannerDebounceTask?.cancel()
             offlineBannerDebounceTask = nil
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsSheet(store: store, notificationManager: notificationManager)
+        .modifier(HelpWizardSheet(store: store, wizard: helpWizard, palette: palette))
+        .sheet(isPresented: $showSettings, onDismiss: { helpWizard.settingsDidClose() }) {
+            SettingsSheet(
+                store: store,
+                notificationManager: notificationManager,
+                onReplayHelpTour: { helpWizard.replayAfterSettings() }
+            )
         }
         .sheet(isPresented: $showBookmarks) {
             BookmarksSheet(store: store)
@@ -327,7 +333,7 @@ struct MainWorkspaceView: View {
         let currentSpace = store.chrome.currentSpace
         let isWorking = currentSpace?.isActivelyWorking == true
         let hasSpaceMenu = (currentSpace?.canRollOver == true) || (currentSpace != nil && currentSpace?.isProtectedSystemSpace == false) || !store.visibleBookmarks.isEmpty
-        let rightReserve: CGFloat = hasSpaceMenu ? 52 : 24
+        let rightReserve: CGFloat = hasSpaceMenu ? 80 : 40
         let waitingCount = store.chrome.waitingSpaces.count
         let nextWaiting = store.chrome.nextWaitingSpace(excluding: store.selectedSpaceKey)
 
@@ -483,6 +489,20 @@ struct MainWorkspaceView: View {
                 .accessibilityLabel("Open Agenda\(store.chrome.agenda.needsYouCount > 0 ? ", \(store.chrome.agenda.needsYouCount) need your attention" : "")")
 
                 Spacer()
+
+                Button {
+                    DeskHaptics.light()
+                    helpWizard.open()
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                        .frame(width: 34, height: 34)
+                        .background(palette.surfaceElevated, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+                }
+                .buttonStyle(ScalePressButtonStyle())
+                .accessibilityLabel("Help Tour")
 
                 if let space = currentSpace, hasSpaceMenu {
                     Menu {

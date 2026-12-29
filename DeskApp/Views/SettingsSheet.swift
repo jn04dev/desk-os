@@ -4,6 +4,8 @@ import SwiftUI
 struct SettingsSheet: View {
     @Bindable var store: DeskStore
     let notificationManager: DeskNotificationManager
+    /// The tour opens when this sheet has closed.
+    let onReplayHelpTour: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
@@ -218,6 +220,16 @@ struct SettingsSheet: View {
                     NavigationLink("Search History & Storage") {
                         AgentMemoryView(store: store)
                     }
+                }
+
+                Section("Help") {
+                    Button("Replay Help Tour") {
+                        onReplayHelpTour()
+                        dismiss()
+                    }
+                    Text(HelpWizardContent.replayNote)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.inkSecondary)
                 }
 
                 Section("Sideloading & Build") {

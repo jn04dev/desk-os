@@ -104,6 +104,7 @@ struct MacRootView: View {
                 router.destination = nil
                 router.showQuickJump = false
                 router.showSettings = false
+                router.helpWizard.close()
                 updater.resetForUnpair()
                 updater.scheduleStartupCheckIfNeeded()
             }
