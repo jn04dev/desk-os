@@ -1175,6 +1175,7 @@ struct VoiceSessionControllerTests {
         #expect(firstSent.pcm16 == silencePCM)
 
         // 2) Refresh playback timestamp right before transitioning to listening -> inside 250ms echo tail, STILL silence
+        clock.advance(by: 0.30) // step 1's frame is now too old: only this new one can keep the guard on
         ws.pushIncoming(.data(inboundPlayback))
         ws.pushIncoming(.text(#"{"type":"state","state":"listening"}"#))
         try await settle { controller.status == .listening }
@@ -1195,9 +1196,14 @@ struct VoiceSessionControllerTests {
         #expect(restoredSent.pcm16 == liveMicPCM)
 
         // 4) New playback turn -> tapping Interrupt (triggerBargeIn) ends guard, drops trailing playback, & restores live mic immediately
+        let playedBeforeNewTurn = audio.playedFrames.count
         ws.pushIncoming(.text(#"{"type":"state","state":"speaking"}"#))
         ws.pushIncoming(.data(inboundPlayback))
-        try await settle { controller.status == .speaking && controller.isEchoGuardActive }
+        // `speaking` alone turns the guard on, so also wait for the frame before counting what was played.
+        try await settle {
+            controller.status == .speaking && controller.isEchoGuardActive
+                && audio.playedFrames.count > playedBeforeNewTurn
+        }
         #expect(controller.isEchoGuardActive)
         let playedBeforeInterrupt = audio.playedFrames.count
 
