@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MacPairingView: View {
     @Bindable var store: DeskStore
+    let setupChecker: MacSetupChecker
     @Environment(\.deskPalette) private var palette
 
     private enum ConnectionMode: String, CaseIterable, Identifiable {
@@ -144,6 +145,9 @@ struct MacPairingView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.inkSecondary)
                     .padding(.horizontal, 2)
+
+                    // Below the form, so it never stands between the person and pairing.
+                    MacSetupCheckView(checker: setupChecker)
                 }
                 .frame(maxWidth: 500)
                 .padding(28)

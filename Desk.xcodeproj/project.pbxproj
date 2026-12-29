@@ -62,6 +62,7 @@
 		F1C616AD88C82A260A5CDCE4 /* DeskMacRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7475198AB442BB2025F00142 /* DeskMacRouter.swift */; };
 		40E15AA3B7AD8A497C61A234 /* MacAppPresentationMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9283CBCBEF7590442CED8E81 /* MacAppPresentationMonitor.swift */; };
 		5C42CD4C79315D65BEA1DE1A /* MacAttendanceMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 358BD3CCA4EDA2EAB3E88AAF /* MacAttendanceMonitor.swift */; };
+		AB4D3D5F7E6289A579E01CEB /* MacQuitController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DDE33FDA72F6DB916299201 /* MacQuitController.swift */; };
 		2C2B6611ADD63D3EA06B53DE /* MacRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 793DF22AA7E753AFE6A44F44 /* MacRootView.swift */; };
 		E82ACC040DAE496B6E8B7C47 /* MacAudioDuplexEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99D6A8A3A4CE4FFC2E69E0EA /* MacAudioDuplexEngine.swift */; };
 		CBE31320D5E2C18C82A3035A /* MacNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B1ED879E8CDE4F61244158B /* MacNotificationManager.swift */; };
@@ -69,6 +70,7 @@
 		9D9A769D4D79DE7A21D94E90 /* MacVoiceEnrollmentRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1249FBFA9D0774668A329684 /* MacVoiceEnrollmentRecorder.swift */; };
 		AFF00DE8CD44C05D71EAE59D /* MacKeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51D78A8AE0B25BAB56331AB5 /* MacKeychainSecretStore.swift */; };
 		39638C17347074EC9A769BA9 /* MacNeedsYouPanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB92A42A37AEB3E71BF7BF9F /* MacNeedsYouPanelController.swift */; };
+		CD566692FA8F8D531859FD1E /* MacSetupProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 505E2A48BF17420946A36E7D /* MacSetupProbe.swift */; };
 		23068A56DE23DB600D41CCC9 /* MacUpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED548D8B68BFBEB8551F09F0 /* MacUpdateManager.swift */; };
 		3C010A482EA818C2EDF06AAC /* MacTerminalFrameNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1130095CD187C8C94FB9D86C /* MacTerminalFrameNormalizer.swift */; };
 		C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */; };
@@ -101,12 +103,14 @@
 		B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3EEF345A29740989D3B877B /* MacPairingView.swift */; };
 		1FA6A9A5916E8F8B4123D112 /* MacPermissionPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */; };
 		03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */; };
+		693CA1BE985D7BC2913E5EFC /* MacQuitReminderToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBD793BE38024FB30A665544 /* MacQuitReminderToggle.swift */; };
 		3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */; };
 		D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */; };
 		330A8C98CBE4E4F6ECDAEE8C /* MacRoadmapLanesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */; };
 		12ADAF691B8D33B8FF6DC563 /* MacRoadmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 226846E52B5FDF1839338357 /* MacRoadmapView.swift */; };
 		B9EEF921A3F7AEDD6B1EED11 /* MacSelectableRichTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A28515E4881BF91D91595BE /* MacSelectableRichTextView.swift */; };
 		4102586E806CB776588609D8 /* MacSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176F01A9F108BF12B31674FB /* MacSettingsSheet.swift */; };
+		F76E19302B91BC5D7E2CB925 /* MacSetupCheckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCDEDF231E3FCB23A5EC51BF /* MacSetupCheckView.swift */; };
 		2A53D56E15BFF09288A11B61 /* MacSpaceLifecycleSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B3694468A14F362E068899 /* MacSpaceLifecycleSheets.swift */; };
 		064FB1F80D9B50F962078E49 /* MacSpeakerGateSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D580C958CDD43A22151D8B9B /* MacSpeakerGateSection.swift */; };
 		6ECA59E816C477B1B67D1C79 /* MacSplitFilePreviewPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC09D09E4D630D287649B241 /* MacSplitFilePreviewPane.swift */; };
@@ -235,6 +239,7 @@
 		7475198AB442BB2025F00142 /* DeskMacRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskMacRouter.swift"; path = "DeskMacApp/App/DeskMacRouter.swift"; sourceTree = "<group>"; };
 		9283CBCBEF7590442CED8E81 /* MacAppPresentationMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAppPresentationMonitor.swift"; path = "DeskMacApp/App/MacAppPresentationMonitor.swift"; sourceTree = "<group>"; };
 		358BD3CCA4EDA2EAB3E88AAF /* MacAttendanceMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAttendanceMonitor.swift"; path = "DeskMacApp/App/MacAttendanceMonitor.swift"; sourceTree = "<group>"; };
+		6DDE33FDA72F6DB916299201 /* MacQuitController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuitController.swift"; path = "DeskMacApp/App/MacQuitController.swift"; sourceTree = "<group>"; };
 		793DF22AA7E753AFE6A44F44 /* MacRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRootView.swift"; path = "DeskMacApp/App/MacRootView.swift"; sourceTree = "<group>"; };
 		99D6A8A3A4CE4FFC2E69E0EA /* MacAudioDuplexEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAudioDuplexEngine.swift"; path = "DeskMacApp/Audio/MacAudioDuplexEngine.swift"; sourceTree = "<group>"; };
 		2B1ED879E8CDE4F61244158B /* MacNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNotificationManager.swift"; path = "DeskMacApp/Audio/MacNotificationManager.swift"; sourceTree = "<group>"; };
@@ -242,6 +247,7 @@
 		1249FBFA9D0774668A329684 /* MacVoiceEnrollmentRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacVoiceEnrollmentRecorder.swift"; path = "DeskMacApp/Audio/MacVoiceEnrollmentRecorder.swift"; sourceTree = "<group>"; };
 		51D78A8AE0B25BAB56331AB5 /* MacKeychainSecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacKeychainSecretStore.swift"; path = "DeskMacApp/Services/MacKeychainSecretStore.swift"; sourceTree = "<group>"; };
 		EB92A42A37AEB3E71BF7BF9F /* MacNeedsYouPanelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNeedsYouPanelController.swift"; path = "DeskMacApp/Services/MacNeedsYouPanelController.swift"; sourceTree = "<group>"; };
+		505E2A48BF17420946A36E7D /* MacSetupProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSetupProbe.swift"; path = "DeskMacApp/Services/MacSetupProbe.swift"; sourceTree = "<group>"; };
 		ED548D8B68BFBEB8551F09F0 /* MacUpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacUpdateManager.swift"; path = "DeskMacApp/Services/MacUpdateManager.swift"; sourceTree = "<group>"; };
 		1130095CD187C8C94FB9D86C /* MacTerminalFrameNormalizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacTerminalFrameNormalizer.swift"; path = "DeskMacApp/Terminal/MacTerminalFrameNormalizer.swift"; sourceTree = "<group>"; };
 		5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDeskTheme.swift"; path = "DeskMacApp/Theme/MacDeskTheme.swift"; sourceTree = "<group>"; };
@@ -274,12 +280,14 @@
 		E3EEF345A29740989D3B877B /* MacPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPairingView.swift"; path = "DeskMacApp/Views/MacPairingView.swift"; sourceTree = "<group>"; };
 		8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPermissionPreview.swift"; path = "DeskMacApp/Views/MacPermissionPreview.swift"; sourceTree = "<group>"; };
 		C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuickJumpOverlay.swift"; path = "DeskMacApp/Views/MacQuickJumpOverlay.swift"; sourceTree = "<group>"; };
+		EBD793BE38024FB30A665544 /* MacQuitReminderToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuitReminderToggle.swift"; path = "DeskMacApp/Views/MacQuitReminderToggle.swift"; sourceTree = "<group>"; };
 		86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRailActionButtonStyle.swift"; path = "DeskMacApp/Views/MacRailActionButtonStyle.swift"; sourceTree = "<group>"; };
 		1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapInspectorSheet.swift"; path = "DeskMacApp/Views/MacRoadmapInspectorSheet.swift"; sourceTree = "<group>"; };
 		1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapLanesView.swift"; path = "DeskMacApp/Views/MacRoadmapLanesView.swift"; sourceTree = "<group>"; };
 		226846E52B5FDF1839338357 /* MacRoadmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRoadmapView.swift"; path = "DeskMacApp/Views/MacRoadmapView.swift"; sourceTree = "<group>"; };
 		6A28515E4881BF91D91595BE /* MacSelectableRichTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSelectableRichTextView.swift"; path = "DeskMacApp/Views/MacSelectableRichTextView.swift"; sourceTree = "<group>"; };
 		176F01A9F108BF12B31674FB /* MacSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSettingsSheet.swift"; path = "DeskMacApp/Views/MacSettingsSheet.swift"; sourceTree = "<group>"; };
+		FCDEDF231E3FCB23A5EC51BF /* MacSetupCheckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSetupCheckView.swift"; path = "DeskMacApp/Views/MacSetupCheckView.swift"; sourceTree = "<group>"; };
 		F0B3694468A14F362E068899 /* MacSpaceLifecycleSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSpaceLifecycleSheets.swift"; path = "DeskMacApp/Views/MacSpaceLifecycleSheets.swift"; sourceTree = "<group>"; };
 		D580C958CDD43A22151D8B9B /* MacSpeakerGateSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSpeakerGateSection.swift"; path = "DeskMacApp/Views/MacSpeakerGateSection.swift"; sourceTree = "<group>"; };
 		DC09D09E4D630D287649B241 /* MacSplitFilePreviewPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacSplitFilePreviewPane.swift"; path = "DeskMacApp/Views/MacSplitFilePreviewPane.swift"; sourceTree = "<group>"; };
@@ -503,6 +511,7 @@
 				7475198AB442BB2025F00142 /* DeskMacRouter.swift */,
 				9283CBCBEF7590442CED8E81 /* MacAppPresentationMonitor.swift */,
 				358BD3CCA4EDA2EAB3E88AAF /* MacAttendanceMonitor.swift */,
+				6DDE33FDA72F6DB916299201 /* MacQuitController.swift */,
 				793DF22AA7E753AFE6A44F44 /* MacRootView.swift */,
 			);
 			name = "App";
@@ -524,6 +533,7 @@
 			children = (
 				51D78A8AE0B25BAB56331AB5 /* MacKeychainSecretStore.swift */,
 				EB92A42A37AEB3E71BF7BF9F /* MacNeedsYouPanelController.swift */,
+				505E2A48BF17420946A36E7D /* MacSetupProbe.swift */,
 				ED548D8B68BFBEB8551F09F0 /* MacUpdateManager.swift */,
 			);
 			name = "Services";
@@ -577,12 +587,14 @@
 				E3EEF345A29740989D3B877B /* MacPairingView.swift */,
 				8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */,
 				C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */,
+				EBD793BE38024FB30A665544 /* MacQuitReminderToggle.swift */,
 				86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */,
 				1F59C1C48C1EBB515A3572D4 /* MacRoadmapInspectorSheet.swift */,
 				1FB1CE508A14AF34BEDE250D /* MacRoadmapLanesView.swift */,
 				226846E52B5FDF1839338357 /* MacRoadmapView.swift */,
 				6A28515E4881BF91D91595BE /* MacSelectableRichTextView.swift */,
 				176F01A9F108BF12B31674FB /* MacSettingsSheet.swift */,
+				FCDEDF231E3FCB23A5EC51BF /* MacSetupCheckView.swift */,
 				F0B3694468A14F362E068899 /* MacSpaceLifecycleSheets.swift */,
 				D580C958CDD43A22151D8B9B /* MacSpeakerGateSection.swift */,
 				DC09D09E4D630D287649B241 /* MacSplitFilePreviewPane.swift */,
@@ -803,6 +815,7 @@
 				F1C616AD88C82A260A5CDCE4 /* DeskMacRouter.swift in Sources */,
 				40E15AA3B7AD8A497C61A234 /* MacAppPresentationMonitor.swift in Sources */,
 				5C42CD4C79315D65BEA1DE1A /* MacAttendanceMonitor.swift in Sources */,
+				AB4D3D5F7E6289A579E01CEB /* MacQuitController.swift in Sources */,
 				2C2B6611ADD63D3EA06B53DE /* MacRootView.swift in Sources */,
 				E82ACC040DAE496B6E8B7C47 /* MacAudioDuplexEngine.swift in Sources */,
 				CBE31320D5E2C18C82A3035A /* MacNotificationManager.swift in Sources */,
@@ -810,6 +823,7 @@
 				9D9A769D4D79DE7A21D94E90 /* MacVoiceEnrollmentRecorder.swift in Sources */,
 				AFF00DE8CD44C05D71EAE59D /* MacKeychainSecretStore.swift in Sources */,
 				39638C17347074EC9A769BA9 /* MacNeedsYouPanelController.swift in Sources */,
+				CD566692FA8F8D531859FD1E /* MacSetupProbe.swift in Sources */,
 				23068A56DE23DB600D41CCC9 /* MacUpdateManager.swift in Sources */,
 				3C010A482EA818C2EDF06AAC /* MacTerminalFrameNormalizer.swift in Sources */,
 				C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */,
@@ -842,12 +856,14 @@
 				B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */,
 				1FA6A9A5916E8F8B4123D112 /* MacPermissionPreview.swift in Sources */,
 				03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */,
+				693CA1BE985D7BC2913E5EFC /* MacQuitReminderToggle.swift in Sources */,
 				3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */,
 				D4907E25C3A73FEEB07E2AA8 /* MacRoadmapInspectorSheet.swift in Sources */,
 				330A8C98CBE4E4F6ECDAEE8C /* MacRoadmapLanesView.swift in Sources */,
 				12ADAF691B8D33B8FF6DC563 /* MacRoadmapView.swift in Sources */,
 				B9EEF921A3F7AEDD6B1EED11 /* MacSelectableRichTextView.swift in Sources */,
 				4102586E806CB776588609D8 /* MacSettingsSheet.swift in Sources */,
+				F76E19302B91BC5D7E2CB925 /* MacSetupCheckView.swift in Sources */,
 				2A53D56E15BFF09288A11B61 /* MacSpaceLifecycleSheets.swift in Sources */,
 				064FB1F80D9B50F962078E49 /* MacSpeakerGateSection.swift in Sources */,
 				6ECA59E816C477B1B67D1C79 /* MacSplitFilePreviewPane.swift in Sources */,

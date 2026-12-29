@@ -1,0 +1,82 @@
+import Foundation
+import Observation
+
+/// What the setup check asks of this Mac. The app looks for programs; the tests answer for it.
+public protocol MacSetupProbing: Sendable {
+    /// The names out of `names` that can be started on this Mac.
+    func installedPrograms(_ names: [String]) async -> Set<String>
+    func hasServerFolder() async -> Bool
+}
+
+/// Runs the setup check and holds its latest result (JND-203).
+///
+/// It only reads. It opens no window and never touches the pairing or a voice call.
+@MainActor
+@Observable
+public final class MacSetupChecker {
+    public private(set) var report: MacSetupReport?
+    public private(set) var isChecking = false
+
+    public let host: MacCPUArchitecture
+    public var role: MacHostRole { DeskBackendArchitecture.role(of: host) }
+
+    @ObservationIgnored private let store: DeskStore
+    @ObservationIgnored private let probe: any MacSetupProbing
+
+    static let localServerURL = URL(string: "http://127.0.0.1:8765/")!
+
+    public init(store: DeskStore, probe: any MacSetupProbing, host: MacCPUArchitecture = DeskBackendArchitecture.currentHost) {
+        self.store = store
+        self.probe = probe
+        self.host = host
+    }
+
+    /// The check that starts by itself on the first screen. During a call it waits for the person to ask.
+    public func checkOnFirstRun() async {
+        guard report == nil, !store.isPaired, !store.voice.isOpen else { return }
+        await check()
+    }
+
+    public func check() async {
+        guard !isChecking else { return }
+        isChecking = true
+        defer { isChecking = false }
+        switch role {
+        case .hub: report = MacSetupReport(hub: await hubFacts())
+        case .remoteClient: report = MacSetupReport(remote: await remoteFacts())
+        }
+    }
+
+    private func hubFacts() async -> MacHubFacts {
+        let herdr = "herdr"
+        async let server = localServer()
+        async let hasServerFolder = probe.hasServerFolder()
+        async let programs = probe.installedPrograms([herdr] + AgentCLI.allCases.map(\.executableName))
+        let found = await programs
+        return MacHubFacts(
+            server: await server,
+            hasServerFolder: await hasServerFolder,
+            hasHerdr: found.contains(herdr),
+            agents: Set(AgentCLI.allCases.filter { found.contains($0.executableName) })
+        )
+    }
+
+    private func localServer() async -> MacHubFacts.Server {
+        do {
+            let health = try await store.api.health(baseURL: Self.localServerURL)
+            guard health.ok, health.portKind == .local else { return .otherProgram }
+            return .answers(herdrOnline: health.herdrOnline, backendMode: health.backendMode)
+        } catch DeskAPIError.network {
+            return .silent
+        } catch {
+            return .otherProgram
+        }
+    }
+
+    private func remoteFacts() async -> MacRemoteFacts {
+        guard store.isPaired else { return .notPaired }
+        let hub = store.remoteHubName ?? Self.localServerURL.host ?? ""
+        guard let health = try? await store.api.health(), health.ok else { return .silent(hub: hub) }
+        return .answers(hub: hub)
+    }
+}

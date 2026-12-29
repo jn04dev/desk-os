@@ -6,10 +6,16 @@ import SwiftUI
 final class DeskMacAppDelegate: NSObject, NSApplicationDelegate {
     weak var store: DeskStore?
     weak var updater: MacUpdateManager?
+    private var quitController: MacQuitController?
 
-    func attach(store: DeskStore, updater: MacUpdateManager) {
+    func attach(store: DeskStore, updater: MacUpdateManager, quitController: MacQuitController) {
         self.store = store
         self.updater = updater
+        self.quitController = quitController
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        quitController?.shouldTerminate() ?? .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -25,6 +31,9 @@ struct DeskMacApp: App {
     @State private var store: DeskStore
     @State private var router: DeskMacRouter
     @State private var updater: MacUpdateManager
+    @State private var setupChecker: MacSetupChecker
+    @State private var quitController: MacQuitController
+    @State private var showSetupCheck = false
 
     private let nowPlayingController = MacNowPlayingVoiceController()
     private let notificationManager = MacNotificationManager()
@@ -60,7 +69,10 @@ struct DeskMacApp: App {
         needsYouPanel.onOpenSpace = openSpace
         _store = State(initialValue: deskStore)
         _router = State(initialValue: deskRouter)
-        _updater = State(initialValue: MacUpdateManager(store: deskStore))
+        let updateManager = MacUpdateManager(store: deskStore)
+        _updater = State(initialValue: updateManager)
+        _setupChecker = State(initialValue: MacSetupChecker(store: deskStore, probe: MacSetupProbe()))
+        _quitController = State(initialValue: MacQuitController(store: deskStore, updater: updateManager))
     }
 
     var body: some Scene {
@@ -69,12 +81,14 @@ struct DeskMacApp: App {
                 store: store,
                 router: router,
                 updater: updater,
-                notificationManager: notificationManager
+                notificationManager: notificationManager,
+                setupChecker: setupChecker,
+                showSetupCheck: $showSetupCheck
             )
             .onAppear {
                 store.voice.remoteControlBridge = nowPlayingController
                 store.notifier = notificationManager
-                appDelegate.attach(store: store, updater: updater)
+                appDelegate.attach(store: store, updater: updater, quitController: quitController)
                 presentationMonitor.start(store: store)
                 powerStateMonitor.start(store: store)
                 networkPathMonitor.start(store: store)
@@ -88,6 +102,30 @@ struct DeskMacApp: App {
         .defaultSize(width: 1180, height: 780)
         .commands {
             DeskMacCommands(store: store, router: router, updater: updater)
+            DeskMacAppMenuCommands(
+                store: store,
+                updater: updater,
+                quitController: quitController,
+                showSetupCheck: $showSetupCheck
+            )
+        }
+    }
+}
+
+/// The items of the Desk menu about this Mac and about quitting (JND-203).
+private struct DeskMacAppMenuCommands: Commands {
+    let store: DeskStore
+    let updater: MacUpdateManager
+    let quitController: MacQuitController
+    @Binding var showSetupCheck: Bool
+
+    var body: some Commands {
+        CommandGroup(before: .appSettings) {
+            Button(MacSetupCopy.menuItem) { showSetupCheck = true }
+        }
+        CommandGroup(after: .appTermination) {
+            Button(QuitCopy.Stop.menuItem) { quitController.quitAndStopAllAgents() }
+                .disabled(!store.isPaired || updater.isBusyInstalling)
         }
     }
 }
