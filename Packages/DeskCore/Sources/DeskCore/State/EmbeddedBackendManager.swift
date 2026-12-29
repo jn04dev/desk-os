@@ -32,6 +32,8 @@ public final class EmbeddedBackendManager {
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var isStopping = false
+    /// How often the server was stopped, so that a start which waited for a stop does not undo it.
+    @ObservationIgnored private var stops = 0
     /// Nil until Desk uses a server on this Mac, and again after it stopped its own.
     @ObservationIgnored private var port: Int?
     @ObservationIgnored private var runningSince = 0.0
@@ -95,8 +97,9 @@ public final class EmbeddedBackendManager {
     @discardableResult
     public func ensureRunning(port: Int = EmbeddedBackendManager.defaultPort, mayChooseEmbedded: Bool = false) async -> BackendStatus {
         guard role == .hub else { return status }
+        let stopsBefore = stops
         while let work { await work.value }
-        guard !isStopping else { return status }
+        guard !isStopping, stops == stopsBefore else { return status }
         retry?.cancel()
         retry = nil
         self.port = port
@@ -176,6 +179,7 @@ public final class EmbeddedBackendManager {
         defer { hold.release() }
         finding = await look(at: port)
         guard case .nobody = finding else { return await use(finding, port: port) }
+        guard !isStopping else { return status }
         // The wait for the hold can be long enough for somebody to choose the mode.
         if let answer = reasonNotToStart(at: port, mayChooseEmbedded: mayChooseEmbedded) { return answer }
 
@@ -337,23 +341,34 @@ public final class EmbeddedBackendManager {
     public func stopOwnedServer() async -> BackendStopOutcome {
         guard !isStopping else { return .stillRunning }
         isStopping = true
+        stops += 1
         defer { isStopping = false }
+        while let work { await work.value }
+        // Only now, because work that failed has planned the next try.
         retry?.cancel()
         retry = nil
-        while let work { await work.value }
         guard let record = liveRecord() else {
-            // The stop came between the end of an old server and the start of the new one.
-            if status == .starting {
-                port = nil
-                status = .stopped
-            }
+            if wouldStartAgain { settleAsStopped() }
             return .nothingToStop
         }
         guard await end(record.process) else { return .stillRunning }
         system.removeRecord()
+        settleAsStopped()
+        return .stopped
+    }
+
+    private func settleAsStopped() {
         port = nil
         status = .stopped
-        return .stopped
+    }
+
+    /// Whether this status leads to a new start of Desk's own server, by itself or after the Mac wakes.
+    private var wouldStartAgain: Bool {
+        switch status {
+        case .starting, .waitingToRestart, .unavailable(.gaveUp): return true
+        case .running(let instance): return instance.isOwned
+        case .idle, .unavailable, .stopped: return false
+        }
     }
 
     /// Whether that process is gone. It is asked to finish first, and ended only when it does not.

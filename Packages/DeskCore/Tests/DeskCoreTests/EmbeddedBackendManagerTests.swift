@@ -343,6 +343,46 @@ struct BackendOwnershipTests {
         #expect(mac.servers.isEmpty && mac.savedRecord == nil && mac.brokenPromises.isEmpty)
     }
 
+    @Test("A stop while a start fails cancels the next try too")
+    func stopWhileFailing() async throws {
+        let mac = FakeBackendMac()
+        mac.setting = .set(.embedded)
+        mac.bootSeconds = 1000
+        let manager = EmbeddedBackendManager(system: mac, host: .arm64)
+        let start = Task { await manager.ensureRunning() }
+        // Desk gave up waiting and ends the server.
+        for _ in 0..<5000 where mac.signals.isEmpty { await Task.yield() }
+        #expect(!mac.signals.isEmpty)
+        _ = await manager.stopOwnedServer()
+        _ = await start.value
+        #expect(manager.status == .stopped)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(mac.launches.count == 1 && mac.servers.isEmpty)
+        await manager.macDidWake()
+        #expect(mac.launches.count == 1)
+    }
+
+    @Test("A stop at any moment is the end of it", arguments: 0..<200)
+    func stopAtAnyMoment(seed: UInt64) async throws {
+        var random = SeededGenerator(state: seed)
+        let mac = FakeBackendMac()
+        mac.setting = .set(.embedded)
+        mac.bootSeconds = [0.1, 3, 29.9, 1000].randomElement(using: &random)!
+        mac.lifetimes = (0..<4).map { _ in [0.2, 2, 31, 500].randomElement(using: &random)! }
+        let manager = EmbeddedBackendManager(system: mac, host: .arm64)
+        let start = Task { await manager.ensureRunning() }
+        for _ in 0..<1000 where mac.launches.isEmpty { await Task.yield() }
+        let woken = Bool.random(using: &random) ? Task { await manager.macDidWake() } : nil
+        for _ in 0..<Int.random(in: 0..<400, using: &random) { await Task.yield() }
+        _ = await manager.stopOwnedServer()
+        let launches = mac.launches.count
+        _ = await start.value
+        await woken?.value
+        try await Task.sleep(for: .milliseconds(5))
+        #expect(mac.launches.count == launches && mac.servers.isEmpty && mac.savedRecord == nil, "seed \(seed)")
+        #expect(manager.status == .stopped && mac.brokenPromises.isEmpty, "seed \(seed): \(manager.status)")
+    }
+
     @Test("A stop while an old server makes way leaves none, and says so")
     func stopWhileUpdating() async throws {
         let mac = FakeBackendMac()

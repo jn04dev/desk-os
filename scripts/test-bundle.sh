@@ -12,6 +12,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/desk-bundle-test.XXXXXX")"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 KEEP_IN="${1:-}"
+# The caller may be set up for a real release.
+unset CODESIGN_IDENTITY DESK_MAC_SIGN_IDENTITY NOTARY_PROFILE DESK_MAC_USE_XCODE_SIGNING DESK_MAC_EMBED_BACKEND
 BAD=0
 RAN=0
 pass() { RAN=$((RAN + 1)); echo "pass $1"; }
@@ -132,7 +134,7 @@ expect_problem "Node without the Hardened Runtime" "node has no Hardened Runtime
 
 # --- The path with a certificate --------------------------------------------------------------------------------------
 
-expect_problem "a notary profile without a certificate" "NOTARY_PROFILE needs a Developer ID" env -u CODESIGN_IDENTITY -u DESK_MAC_SIGN_IDENTITY NOTARY_PROFILE=test "${ROOT_DIR}/scripts/build-mac-app.sh"
+expect_problem "a notary profile without a certificate" "NOTARY_PROFILE needs a Developer ID" env NOTARY_PROFILE=test "${ROOT_DIR}/scripts/build-mac-app.sh"
 
 STANDINS="${WORK_DIR}/bin"
 export CALLS="${WORK_DIR}/calls"

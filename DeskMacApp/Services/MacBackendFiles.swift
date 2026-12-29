@@ -83,7 +83,7 @@ struct MacBackendFiles: Sendable {
         let hold = Hold(descriptor)
         let end = ContinuousClock.now + .seconds(seconds)
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK || errno == EINTR, ContinuousClock.now < end else { return nil }
+            guard errno == EWOULDBLOCK || errno == EINTR, ContinuousClock.now < end, !Task.isCancelled else { return nil }
             try? await Task.sleep(for: .milliseconds(200))
         }
         return hold
