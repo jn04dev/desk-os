@@ -102,3 +102,56 @@ private struct MacSlideActivity: ViewModifier, Animatable {
         )
     }
 }
+
+/// Gives `content` the widths the sidebars have in this window (`SidebarFit`).
+///
+/// In a small window a sidebar takes back its chosen width when the other one closes. That change runs with the
+/// slide, on the same curve; a drag or a window resize is followed at once.
+struct MacSidebarFitReader<Content: View>: View {
+    let chosen: SidebarWidths
+    let sidebars: WorkspaceSidebars
+    let previewFraction: CGFloat
+    @ViewBuilder let content: (SidebarFit) -> Content
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { window in
+            MacSidebarFitAnimator(
+                fit: SidebarFit(
+                    containerWidth: Double(window.size.width),
+                    chosen: chosen,
+                    sidebars: sidebars,
+                    previewFraction: Double(previewFraction)
+                ),
+                sidebars: sidebars,
+                content: content
+            )
+            .animation(
+                SidebarSlidePolicy.duration(reduceMotion: reduceMotion).map { .easeOut(duration: $0) },
+                value: sidebars
+            )
+        }
+    }
+}
+
+private struct MacSidebarFitAnimator<Content: View>: View, Animatable {
+    var fit: SidebarFit
+    let sidebars: WorkspaceSidebars
+    let content: (SidebarFit) -> Content
+
+    nonisolated var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(fit.spaces, fit.agenda) }
+        set {
+            // Whole points, so the seams stay crisp on the way.
+            fit.spaces = newValue.first.rounded()
+            fit.agenda = newValue.second.rounded()
+        }
+    }
+
+    var body: some View {
+        // Only the widths are animated here. Each slide inside adds its own animation back (`MacEdgeSlide`).
+        content(fit)
+            .animation(nil, value: sidebars)
+    }
+}

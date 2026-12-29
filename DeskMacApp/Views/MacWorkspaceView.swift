@@ -36,9 +36,10 @@ struct MacWorkspaceView: View {
 
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sidebarWidth: CGFloat = 245
+    /// The widths the user chose. What is on screen is their `SidebarFit` in this window.
+    @State private var sidebarWidths = SidebarWidths.load(from: .standard)
     @State private var filePreviewSplitFraction: CGFloat = 0.5
-    /// While the sidebar or split divider is dragged; the Feed keeps its width until then (`MacFeedWidthHold`).
+    /// While a sidebar or split divider is dragged; the Feed keeps its width until then (`MacFeedWidthHold`).
     @State private var isDividerMoving = false
     @State private var isFilePreviewFullWidth = false
     @State private var actionCache = MacWorkspaceActionCache()
@@ -67,36 +68,12 @@ struct MacWorkspaceView: View {
     }
 
     var body: some View {
-        MacEdgeSlide(
-            edge: .leading,
-            panelWidth: sidebarWidth + MacSidebarResizeDivider.hitWidth,
-            isOpen: router.isSidebarExpanded
-        ) {
-            VStack(spacing: 0) {
-                MacOperationsTopHeaderBar(
-                    store: store,
-                    router: router,
-                    updater: updater,
-                    isViewingSpace: isViewingSpace,
-                    isAgendaRailExpanded: $router.isAgendaRailExpanded,
-                    isSidebarExpanded: $router.isSidebarExpanded
-                )
-
-                splitAwareDetailContainer
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                // Compact active-call bar isolated from MacWorkspaceView.body
-                MacActiveVoiceBarHost(store: store)
-            }
-            .background(palette.canvas)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } panel: {
-            HStack(spacing: 0) {
-                MacSidebarView(store: store, router: router)
-                    .frame(width: sidebarWidth)
-                MacSidebarResizeDivider(width: $sidebarWidth, isMoving: $isDividerMoving)
-            }
-            .modifier(MacClosedPanel(isClosed: !router.isSidebarExpanded))
+        MacSidebarFitReader(
+            chosen: sidebarWidths,
+            sidebars: router.sidebars,
+            previewFraction: filePreviewSplitFraction
+        ) { fit in
+            workspace(fit)
         }
         .modifier(HelpWizardSheet(store: store, wizard: router.helpWizard, palette: palette))
         .sheet(isPresented: $router.showSettings, onDismiss: { router.helpWizard.settingsDidClose() }) {
@@ -197,6 +174,47 @@ struct MacWorkspaceView: View {
         }
     }
 
+    private func workspace(_ fit: SidebarFit) -> some View {
+        MacEdgeSlide(
+            edge: .leading,
+            panelWidth: CGFloat(fit.spaces) + MacEdgeResizeDivider.hitWidth,
+            isOpen: router.isSidebarExpanded
+        ) {
+            VStack(spacing: 0) {
+                MacOperationsTopHeaderBar(
+                    store: store,
+                    router: router,
+                    updater: updater,
+                    isViewingSpace: isViewingSpace,
+                    isAgendaRailExpanded: $router.isAgendaRailExpanded,
+                    isSidebarExpanded: $router.isSidebarExpanded
+                )
+
+                splitAwareDetailContainer(fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Compact active-call bar isolated from MacWorkspaceView.body
+                MacActiveVoiceBarHost(store: store)
+            }
+            .background(palette.canvas)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } panel: {
+            HStack(spacing: 0) {
+                MacSidebarView(store: store, router: router)
+                    .frame(width: CGFloat(fit.spaces))
+                resizeDivider(.spaces, fit)
+                    .background(palette.sidebarBG)
+            }
+            .modifier(MacClosedPanel(isClosed: !router.isSidebarExpanded))
+        }
+    }
+
+    private func resizeDivider(_ sidebar: WorkspaceSidebars.Sidebar, _ fit: SidebarFit) -> some View {
+        MacEdgeResizeDivider(sidebar: sidebar, fit: fit, widths: $sidebarWidths, isMoving: $isDividerMoving) {
+            sidebarWidths.save($0, to: .standard)
+        }
+    }
+
     /// The open file preview, or the closed one while it slides away. A privacy lock takes it off the screen
     /// at once.
     private var shownFilePreview: MacShownFilePreview? {
@@ -218,7 +236,7 @@ struct MacWorkspaceView: View {
     /// Docked 50/50 resizable split-screen container. `detailContent` stays mounted in the same place across
     /// split open/close, Split <-> Full Width toggles, and Space switches, keeping Feed scroll position,
     /// composer drafts, and SwiftTerm PTY completely intact.
-    private var splitAwareDetailContainer: some View {
+    private func splitAwareDetailContainer(_ fit: SidebarFit) -> some View {
         let isOpen = router.isFilePreviewOpen
         let isFull = isOpen && isFilePreviewFullWidth
 
@@ -239,7 +257,7 @@ struct MacWorkspaceView: View {
                 laneWidth: laneW,
                 isOpen: isOpen
             ) {
-                detailContent
+                detailContent(fit)
                     .clipped()
                     .opacity(isFull ? 0 : 1)
                     .disabled(isFull)
@@ -307,24 +325,24 @@ struct MacWorkspaceView: View {
     }
 
     @ViewBuilder
-    private var detailContent: some View {
+    private func detailContent(_ fit: SidebarFit) -> some View {
         ZStack {
             // Keep the feed and rail mounted across Roadmap and Files switches so Feed scroll position and
             // unsent drafts are preserved seamlessly. Hidden chrome keeps the same width.
             MacEdgeSlide(
                 edge: .trailing,
-                panelWidth: CGFloat(SidebarSlidePolicy.agendaRailWidth),
+                panelWidth: CGFloat(fit.agenda),
                 isOpen: router.isAgendaRailExpanded
             ) {
                 spaceWorkspaceColumn
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } panel: {
-                HStack(spacing: 0) {
-                    Rectangle().fill(palette.hairline).frame(width: 1)
-                    MacAgendaRail(store: store, router: router)
-                }
-                .background(palette.surface)
-                .modifier(MacClosedPanel(isClosed: !router.isAgendaRailExpanded))
+                MacAgendaRail(store: store, router: router)
+                    // Beside the divider's hairline. The rest of its strip lies over the rail's own margin.
+                    .padding(.leading, 1)
+                    .background(palette.surface)
+                    .overlay(alignment: .leading) { resizeDivider(.agenda, fit) }
+                    .modifier(MacClosedPanel(isClosed: !router.isAgendaRailExpanded))
             }
             .opacity(isViewingSpace ? 1 : 0)
             .allowsHitTesting(isViewingSpace)
@@ -1133,47 +1151,6 @@ private struct MacSpaceTopBar: View {
     }
 }
 
-private struct MacSidebarResizeDivider: View {
-    static let hitWidth: CGFloat = 5
-
-    @Binding var width: CGFloat
-    @Binding var isMoving: Bool
-    @State private var dragStart: CGFloat?
-    /// Also goes back to false when the drag is cancelled, which `onEnded` does not report.
-    @GestureState private var isPressed = false
-
-    var body: some View {
-        Rectangle()
-            .fill(Color.clear)
-            .frame(width: Self.hitWidth)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .updating($isPressed) { _, pressed, _ in pressed = true }
-                    .onChanged { value in
-                        let start = dragStart ?? width
-                        dragStart = start
-                        isMoving = true
-                        width = min(320, max(215, start + value.translation.width))
-                    }
-                    .onEnded { _ in endDrag() }
-            )
-            .onChange(of: isPressed) { _, pressed in
-                if !pressed { endDrag() }
-            }
-            .onDisappear { endDrag() }
-            .overlay(alignment: .trailing) {
-                Rectangle().fill(Color.secondary.opacity(0.18)).frame(width: 1)
-            }
-            .accessibilityLabel("Resize Spaces sidebar")
-    }
-
-    private func endDrag() {
-        dragStart = nil
-        isMoving = false
-    }
-}
-
 /// Pure Spaces-only left sidebar (all approvals, decisions, and review items live in top-bar `Agenda`).
 private struct MacSidebarView: View {
     @Bindable var store: DeskStore
@@ -1208,6 +1185,7 @@ private struct MacSidebarView: View {
                             .font(.system(size: 12.5, weight: .bold))
                             .tracking(1.6)
                             .foregroundStyle(palette.inkPrimary)
+                            .fixedSize()
 
                         if let versionBadge = FleetDashboardFormatter.liveAppVersionBadge() {
                             Text(versionBadge)
@@ -1281,6 +1259,7 @@ private struct MacSidebarView: View {
                             .lineLimit(1)
                         Spacer(minLength: 2)
                     }
+                    .help(rollup.formattedText)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 5)
 

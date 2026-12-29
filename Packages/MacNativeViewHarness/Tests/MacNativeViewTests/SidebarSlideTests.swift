@@ -30,6 +30,79 @@ final class SidebarSlideTests: XCTestCase {
         try stepThrough("preview opens", from: [.spaces: 1, .agenda: 1, .preview: 0], to: [.spaces: 0, .agenda: 0, .preview: 1])
     }
 
+    // MARK: - Resized sidebars (JND-202)
+
+    private static let resized: [(name: String, widths: SidebarWidths)] = [
+        ("minimum", SidebarWidths(spaces: 200, agenda: 260)),
+        ("custom", SidebarWidths(spaces: 317, agenda: 411)),
+        ("maximum", SidebarWidths(spaces: 440, agenda: 520)),
+    ]
+
+    func testResizedSidebarsStep() throws {
+        for (name, widths) in Self.resized {
+            try stepThrough(
+                "\(name) widths slide", from: [.spaces: 1, .agenda: 1], to: [.spaces: 0, .agenda: 0],
+                widths: widths, windowWidth: 1500
+            )
+        }
+    }
+
+    func testResizedSidebarsStayInLockstepWhileTheySlide() throws {
+        for (name, widths) in Self.resized {
+            let (hosted, state) = host(widths: widths, windowWidth: 1500)
+            defer { hosted.close() }
+            let open = checkFeedRows("\(name) at rest", hosted)
+            for sidebar in WorkspaceSidebars.Sidebar.allCases {
+                for isExpanded in [false, true] {
+                    let feed = try follow("\(name) \(sidebar) to \(isExpanded)", hosted, state) {
+                        state.sidebars.setExpanded(isExpanded, sidebar)
+                    }
+                    XCTAssertGreaterThan(feed.count, 1, "[\(name)] the Feed must pass widths between the ends")
+                    XCTAssertEqual(feed, isExpanded ? feed.sorted(by: >) : feed.sorted(), "[\(name)] never turns back")
+                }
+            }
+            XCTAssertEqual(checkFeedRows("\(name) back at rest", hosted).totalTextHeight, open.totalTextHeight)
+        }
+    }
+
+    /// Too small a window for both chosen widths: the Agenda rail gives way, and takes its width back in step with
+    /// the Spaces slide that makes the room.
+    func testASidebarTakesItsWidthBackInStepWithTheSlide() throws {
+        let (hosted, state) = host(widths: SidebarWidths(spaces: 440, agenda: 520))
+        defer { hosted.close() }
+        XCTAssertEqual(try column(hosted).width, 360)
+        XCTAssertEqual(try frame("agenda", hosted).width, 374)
+        let slides: [(isExpanded: Bool, agenda: CGFloat, column: CGFloat)] = [(false, 520, 660), (true, 374, 360)]
+        for (isExpanded, agendaEnd, columnEnd) in slides {
+            var agendaWidths: [CGFloat] = []
+            let feed = try follow("spaces to \(isExpanded)", hosted, state, fixedPanels: false, each: {
+                let width = hosted.marker("agenda")?.frame.width ?? 0
+                if agendaWidths.last != width { agendaWidths.append(width) }
+            }) {
+                state.sidebars.setExpanded(isExpanded, .spaces)
+            }
+            XCTAssertGreaterThan(agendaWidths.count, 2, "the rail must pass widths between the ends, not snap")
+            XCTAssertEqual(agendaWidths, isExpanded ? agendaWidths.sorted(by: >) : agendaWidths.sorted())
+            XCTAssertEqual(agendaWidths.last, agendaEnd)
+            XCTAssertEqual(feed.last, columnEnd)
+            // Two whole-point roundings on the way.
+            XCTAssertGreaterThanOrEqual(feed.min() ?? 0, 359, "the workspace is never crushed")
+        }
+    }
+
+    func testANarrowWindowKeepsTheWorkspaceAndAWideOneGivesTheWidthsBack() throws {
+        let (hosted, state) = host(widths: SidebarWidths(spaces: 400, agenda: 480), windowWidth: 1500)
+        defer { hosted.close() }
+        for width in [1240, 1100, 960, 820, 1000, 1500] as [CGFloat] {
+            hosted.resize(to: NSSize(width: width, height: 3200))
+            checkFeedRows("window \(width) pt", hosted)
+            // 400 + 6 + 480 + 360: from there on both have their chosen widths.
+            try checkSeams("window \(width) pt", hosted, state, fixedPanels: width >= 1246)
+            XCTAssertGreaterThanOrEqual(try column(hosted).width, 360, "window \(width) pt")
+        }
+        XCTAssertEqual(state.widths, SidebarWidths(spaces: 400, agenda: 480), "the chosen widths are kept")
+    }
+
     // MARK: - The running animation
 
     func testLiveSlidesStayInLockstep() throws {
@@ -139,12 +212,14 @@ final class SidebarSlideTests: XCTestCase {
     // MARK: - Helpers
 
     private func host(
-        messages: [String] = FeedFixtures.messages, height: CGFloat = 3200, reduceMotion: Bool = false
+        messages: [String] = FeedFixtures.messages, height: CGFloat = 3200, reduceMotion: Bool = false,
+        widths: SidebarWidths? = nil, windowWidth: CGFloat = SidebarSlideTests.windowWidth
     ) -> (HostedWindow<some View>, WorkspaceState) {
         let state = WorkspaceState()
+        if let widths { state.widths = widths }
         let view = SlidingWorkspaceView(messages: messages, state: state)
             .environment(\._accessibilityReduceMotion, reduceMotion)
-        return (HostedWindow(view, size: NSSize(width: Self.windowWidth, height: height)), state)
+        return (HostedWindow(view, size: NSSize(width: windowWidth, height: height)), state)
     }
 
     private func frame(_ name: String, _ hosted: HostedWindow<some View>) throws -> NSRect {
@@ -156,7 +231,10 @@ final class SidebarSlideTests: XCTestCase {
     }
 
     /// Every panel meets its neighbour at one edge, and no text passes the Feed's own edge.
-    private func checkSeams(_ step: String, _ hosted: HostedWindow<some View>) throws {
+    /// - Parameter fixedPanels: false when the window has no room for the chosen widths.
+    private func checkSeams(
+        _ step: String, _ hosted: HostedWindow<some View>, _ state: WorkspaceState, fixedPanels: Bool = true
+    ) throws {
         let column = try column(hosted)
         let spaces = try frame("spaces", hosted)
         let agenda = try frame("agenda", hosted)
@@ -164,20 +242,26 @@ final class SidebarSlideTests: XCTestCase {
         XCTAssertEqual(spaces.maxX, column.minX, accuracy: 0.01, "[\(step)] Spaces sidebar and Feed")
         XCTAssertEqual(agenda.minX, column.maxX, accuracy: 0.01, "[\(step)] Feed and Agenda rail")
         XCTAssertGreaterThanOrEqual(agenda.maxX + 0.01, preview.minX, "[\(step)] Agenda rail and preview")
-        XCTAssertGreaterThanOrEqual(preview.maxX + 0.01, Self.windowWidth, "[\(step)] preview and window edge")
-        XCTAssertEqual(spaces.width, SlidingWorkspaceView.sidebarWidth, "[\(step)] the sidebar moves, it is not squeezed")
-        XCTAssertEqual(agenda.width, CGFloat(SidebarSlidePolicy.agendaRailWidth), "[\(step)] the rail moves, it is not squeezed")
+        XCTAssertGreaterThanOrEqual(preview.maxX + 0.01, hosted.host.frame.width, "[\(step)] preview and window edge")
+        if fixedPanels {
+            XCTAssertEqual(spaces.width, CGFloat(state.widths[.spaces]) + 6, "[\(step)] the sidebar moves, it is not squeezed")
+            XCTAssertEqual(agenda.width, CGFloat(state.widths[.agenda]), "[\(step)] the rail moves, it is not squeezed")
+        }
         let textEnd = hosted.textViews.map { MacHarness.windowFrame(of: $0).maxX }.max() ?? .infinity
         XCTAssertLessThanOrEqual(textEnd, column.maxX, "[\(step)] text under the rail")
     }
 
     /// Stands still at every tenth of the way there and back.
-    private func stepThrough(_ name: String, from start: [Panel: CGFloat], to end: [Panel: CGFloat]) throws {
+    private func stepThrough(
+        _ name: String, from start: [Panel: CGFloat], to end: [Panel: CGFloat],
+        widths chosen: SidebarWidths? = nil, windowWidth: CGFloat = SidebarSlideTests.windowWidth
+    ) throws {
         let state = WorkspaceState()
+        if let chosen { state.widths = chosen }
         state.progress = start
         let hosted = HostedWindow(
             SlidingWorkspaceView(messages: FeedFixtures.messages, state: state),
-            size: NSSize(width: Self.windowWidth, height: 3200)
+            size: NSSize(width: windowWidth, height: 3200)
         )
         defer { hosted.close() }
         var widths: [Int: CGFloat] = [:]
@@ -190,7 +274,7 @@ final class SidebarSlideTests: XCTestCase {
             MacHarness.settle(hosted.host, minimum: 0.05)
             let step = "\(name) \(tenth * 10)%"
             let summary = checkFeedRows(step, hosted)
-            try checkSeams(step, hosted)
+            try checkSeams(step, hosted, state)
             XCTAssertEqual(summary.textWidth, try column(hosted).width - 76, accuracy: 0.5, "[\(step)] the text fills its column")
             if let there = widths[tenth] {
                 XCTAssertEqual(summary.textWidth, there, "[\(step)] the way back passes the same widths")
@@ -209,6 +293,7 @@ final class SidebarSlideTests: XCTestCase {
         _ state: WorkspaceState,
         for interruption: TimeInterval? = nil,
         rows: Bool = true,
+        fixedPanels: Bool = true,
         each: () -> Void = {},
         _ change: () -> Void
     ) throws -> [CGFloat] {
@@ -229,7 +314,7 @@ final class SidebarSlideTests: XCTestCase {
             widths.append(now.width)
             let step = "\(name) \(now.width) pt"
             if rows { checkFeedRows(step, hosted) }
-            try checkSeams(step, hosted)
+            try checkSeams(step, hosted, state, fixedPanels: fixedPanels)
         }
         return widths
     }
