@@ -5,31 +5,34 @@ import SwiftUI
 
 private enum ChangelogMetrics {
     #if os(macOS)
-    static let item: CGFloat = 12.5
-    static let heading: CGFloat = 12
-    static let version: CGFloat = 15
+    static let item: CGFloat = 13
+    static let area: CGFloat = 13
+    static let heading: CGFloat = 15
+    static let version: CGFloat = 18
     static let caption: CGFloat = 11
     #else
     static let item: CGFloat = 15
-    static let heading: CGFloat = 14
-    static let version: CGFloat = 18
+    static let area: CGFloat = 15
+    static let heading: CGFloat = 17
+    static let version: CGFloat = 21
     static let caption: CGFloat = 12.5
     #endif
 }
 
-/// The categories of one release, each with its bullets and a hairline between two categories.
+/// The categories of one release with a hairline between two of them. The bullets of a category stand under the
+/// name of their area when they have one.
 struct ReleaseChangelogSectionsView: View {
     let sections: [ReleaseChangelogSection]
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 18) {
             ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
                 if index > 0 {
                     Rectangle().fill(palette.hairline).frame(height: 1)
                 }
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 7) {
                         Image(systemName: Self.symbol(for: section.category))
                             .foregroundStyle(tint(for: section.category))
                             .accessibilityHidden(true)
@@ -40,24 +43,41 @@ struct ReleaseChangelogSectionsView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isHeader)
 
-                    ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(verbatim: "•")
-                                .foregroundStyle(palette.inkTertiary)
-                                .accessibilityHidden(true)
-                            // Verbatim: notes come from outside the app, so nothing in them becomes a link.
-                            Text(verbatim: item)
-                                .foregroundStyle(palette.inkPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 16) {
+                        ForEach(Array(section.groups.enumerated()), id: \.offset) { _, group in
+                            groupView(group)
                         }
-                        .font(.system(size: ChangelogMetrics.item))
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // Verbatim texts: notes come from outside the app, so nothing in them becomes a link.
+    private func groupView(_ group: ReleaseChangelogSection.Group) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let area = group.area {
+                Text(verbatim: area)
+                    .font(.system(size: ChangelogMetrics.area, weight: .semibold))
+                    .foregroundStyle(palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: "•")
+                        .foregroundStyle(palette.inkTertiary)
+                        .accessibilityHidden(true)
+                    Text(verbatim: item)
+                        .foregroundStyle(palette.inkPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .font(.system(size: ChangelogMetrics.item))
+            }
+        }
     }
 
     static func symbol(for category: ReleaseChangelogSection.Category) -> String {
@@ -79,34 +99,52 @@ struct ReleaseChangelogSectionsView: View {
     }
 }
 
-/// The notes of an update in a panel as tall as they are, up to `maxHeight`. Longer notes scroll.
+/// The notes of an update in a panel as tall as they are, from `minHeight` to `maxHeight`. Longer notes scroll, and
+/// so do shorter ones in a window without room for the whole panel.
 struct ReleaseNotesPanel: View {
     let notes: String
-    var maxHeight: CGFloat = 340
+    var minHeight: CGFloat = 340
+    var maxHeight: CGFloat = 520
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
         let sections = ReleaseChangelogParser.sections(from: notes)
-        ScrollView {
-            Group {
-                if sections.isEmpty {
-                    Text("This update came without release notes.")
-                        .font(.system(size: ChangelogMetrics.item))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ReleaseChangelogSectionsView(sections: sections)
+        NotesHeight(range: minHeight...maxHeight) {
+            ScrollView {
+                Group {
+                    if sections.isEmpty {
+                        Text("This update came without release notes.")
+                            .font(.system(size: ChangelogMetrics.item))
+                            .foregroundStyle(palette.inkSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ReleaseChangelogSectionsView(sections: sections)
+                    }
                 }
+                .padding(18)
             }
-            .padding(14)
         }
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
         .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.hairline, lineWidth: 1)
         )
+    }
+}
+
+/// Gives a scroll view the height of its content within `range`, and less when the window has less room. A frame with
+/// a `minHeight` would push the buttons below it out of a short window instead.
+private struct NotesHeight: Layout {
+    let range: ClosedRange<CGFloat>
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let content = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let wanted = min(max(content.height, range.lowerBound), range.upperBound)
+        return CGSize(width: proposal.width ?? content.width, height: min(wanted, proposal.height ?? wanted))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -120,7 +158,7 @@ struct ReleaseChangelogList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(entries) { entry in
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 16) {
                         header(entry)
                         ReleaseChangelogSectionsView(sections: entry.sections)
                     }

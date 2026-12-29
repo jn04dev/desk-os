@@ -9,13 +9,33 @@ public struct ReleaseChangelogSection: Sendable, Equatable {
         case other
     }
 
+    /// The changes of one area of the app, such as "Spaces & Sidebar".
+    public struct Group: Sendable, Equatable {
+        /// Nil for changes that stand right under the category.
+        public let area: String?
+        public internal(set) var items: [String]
+
+        public init(area: String? = nil, items: [String]) {
+            self.area = area
+            self.items = items
+        }
+    }
+
     public let category: Category
     public let title: String
-    public let items: [String]
+    public let groups: [Group]
 
+    /// Every change of the category, whatever its area.
+    public var items: [String] { groups.flatMap(\.items) }
+
+    /// A category without areas.
     public init(title: String, items: [String]) {
+        self.init(title: title, groups: items.isEmpty ? [] : [Group(items: items)])
+    }
+
+    public init(title: String, groups: [Group]) {
         self.title = title
-        self.items = items
+        self.groups = groups
         self.category = switch title {
         case ReleaseChangelogParser.newFeaturesTitle: .newFeatures
         case ReleaseChangelogParser.bugFixesTitle: .bugFixes
@@ -50,40 +70,65 @@ public enum ReleaseChangelogParser {
     /// The title of text that stands under no heading, such as the one-line notes before 1.6.0.
     public static let fallbackTitle = "Changes"
 
-    /// The categories of `notes` in their order. Every line of text ends up in some item, so the result is
-    /// empty only when the notes are.
+    /// The categories of `notes` in their order. Every line of text ends up in some change or area name, so the
+    /// result is empty only when the notes are.
+    ///
+    /// Inside a category, a line that holds only `**Area**`, or a smaller heading, names the area of the bullets
+    /// under it. Notes without areas are flat lists, as before 1.6.0.
     public static func sections(from notes: String) -> [ReleaseChangelogSection] {
-        var titles: [String] = []
-        var items: [String: [String]] = [:]
+        var found: [(title: String, groups: [ReleaseChangelogSection.Group])] = []
         var title = fallbackTitle
+        var level = 0
+        var area: String?
         var canContinue = false
+
+        /// Where the current area stands in `found`, which gets it when it is new.
+        func place() -> (section: Int, group: Int) {
+            let section = found.firstIndex { $0.title == title } ?? found.endIndex
+            if section == found.endIndex { found.append((title, [])) }
+            if let group = found[section].groups.firstIndex(where: { $0.area == area }) { return (section, group) }
+            // Changes without an area come first, or they would look like part of the area above them.
+            let group = area == nil ? 0 : found[section].groups.endIndex
+            found[section].groups.insert(.init(area: area, items: []), at: group)
+            return (section, group)
+        }
 
         for line in lines(of: notes) {
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.isEmpty || isRule(text) {
                 canContinue = false
-            } else if let heading = headingTitle(text) {
-                title = heading
+            } else if let heading = heading(text) {
+                if heading.level > level, isCategory(title), !isCategory(heading.title) {
+                    area = heading.title
+                    _ = place()
+                } else {
+                    (title, level, area) = (heading.title, heading.level, nil)
+                }
                 canContinue = false
             } else if canContinue, line.first?.isWhitespace == true, bulletText(text) == nil {
                 // An indented line goes on with the item above it.
-                let last = items[title]!.count - 1
-                items[title]![last] += " " + text
+                let (section, group) = place()
+                let last = found[section].groups[group].items.endIndex - 1
+                found[section].groups[group].items[last] += " " + text
+            } else if let name = boldLine(text) {
+                area = name
+                _ = place()
+                canContinue = false
             } else {
                 let item = bulletText(text) ?? text
                 guard !item.isEmpty else { continue }
-                if items[title] == nil { titles.append(title) }
-                items[title, default: []].append(item)
+                let (section, group) = place()
+                found[section].groups[group].items.append(item)
                 canContinue = true
             }
         }
 
-        if titles.isEmpty {
+        if found.isEmpty {
             // Only headings or rules: show them as they are, not an empty window.
             let rest = lines(of: notes).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            return rest.isEmpty ? [] : [ReleaseChangelogSection(title: fallbackTitle, items: rest.map { headingTitle($0) ?? $0 })]
+            return rest.isEmpty ? [] : [ReleaseChangelogSection(title: fallbackTitle, items: rest.map { heading($0)?.title ?? $0 })]
         }
-        return titles.map { ReleaseChangelogSection(title: $0, items: items[$0] ?? []) }
+        return found.map { ReleaseChangelogSection(title: $0.title, groups: $0.groups) }
     }
 
     /// Every `## <version>` or `## <version> (<date>)` section of a changelog, in the order of the file.
@@ -117,19 +162,30 @@ public enum ReleaseChangelogParser {
         text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     }
 
-    /// `## Bug fixes:` is "Bug Fixes". Nil for a line that is no heading, such as `#12 is fixed`.
-    private static func headingTitle(_ line: String) -> String? {
+    /// `## Bug fixes:` is "Bug Fixes" at level 2. Nil for a line that is no heading, such as `#12 is fixed`.
+    private static func heading(_ line: String) -> (level: Int, title: String)? {
         let marks = line.prefix { $0 == "#" }.count
         let rest = line.dropFirst(marks)
         guard (1...6).contains(marks), rest.first?.isWhitespace == true else { return nil }
         let title = rest.trimmingCharacters(in: CharacterSet(charactersIn: "#:").union(.whitespaces))
         guard !title.isEmpty else { return nil }
         switch title.lowercased() {
-        case "new features", "new feature", "features", "new", "added": return newFeaturesTitle
-        case "bug fixes", "bug fix", "bugfixes", "fixes", "fixed": return bugFixesTitle
-        case "improvements", "improvement", "improved": return improvementsTitle
-        default: return title
+        case "new features", "new feature", "features", "new", "added": return (marks, newFeaturesTitle)
+        case "bug fixes", "bug fix", "bugfixes", "fixes", "fixed": return (marks, bugFixesTitle)
+        case "improvements", "improvement", "improved": return (marks, improvementsTitle)
+        default: return (marks, title)
         }
+    }
+
+    private static func isCategory(_ title: String) -> Bool {
+        [newFeaturesTitle, bugFixesTitle, improvementsTitle].contains(title)
+    }
+
+    /// `**Spaces & Sidebar**`, with or without a colon, is "Spaces & Sidebar". Nil when the line holds anything else.
+    private static func boldLine(_ line: String) -> String? {
+        guard let match = line.wholeMatch(of: #/\*\*([^*]+)\*\*[ \t]*:?/#) else { return nil }
+        let name = match.1.trimmingCharacters(in: CharacterSet(charactersIn: ":").union(.whitespaces))
+        return name.isEmpty ? nil : name
     }
 
     /// The text of a `- `, `* `, `+ ` or `• ` line, nil for any other line.

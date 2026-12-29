@@ -62,7 +62,7 @@ Set `DESK_MAC_BUNDLE_ID` if you overrode `BUNDLE_ID_PREFIX` in `Config/Local.xcc
 ./scripts/stage-mac-release.sh
 ```
 
-Both release scripts take the notes from the section of the built version in [CHANGELOG.md](CHANGELOG.md). Use `--notes "<text>"` or `--notes-file <path>` for other notes. After an edit to `CHANGELOG.md`, run `python3 scripts/release_notes.py sync` so that the Full Changelog in the apps matches it.
+Both release scripts take the notes from the section of the built version in [CHANGELOG.md](CHANGELOG.md). Use `--notes "<text>"` or `--notes-file <path>` for other notes. Inside a category such as `### New Features`, a line with only `**Spaces & Sidebar**` names the area of the bullets under it. After an edit to `CHANGELOG.md`, run `python3 scripts/release_notes.py sync` so that the Full Changelog in the apps matches it.
 
 ### Publish a Signed macOS Release to GitHub Releases
 

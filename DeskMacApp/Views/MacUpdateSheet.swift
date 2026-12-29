@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MacUpdateSheet: View {
     @Bindable var updater: MacUpdateManager
+    /// The room on the screen without the menu bar and the Dock.
+    var screenHeight: CGFloat = NSScreen.main?.visibleFrame.height ?? 800
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
     @State private var showChangelog = false
@@ -14,12 +16,16 @@ struct MacUpdateSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 contentBody
             }
-            .padding(18)
+            .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             footerBar
         }
-        .frame(width: 560)
+        .frame(width: 680)
+        // On a short screen the release notes give way, so the buttons stay in view. 60 is for the title bar of the
+        // window that this sheet hangs from.
+        .frame(maxHeight: screenHeight - 60)
+        .fixedSize(horizontal: false, vertical: true)
         .background(palette.canvas)
         .interactiveDismissDisabled(updater.isBusyInstalling)
         .sheet(isPresented: $showChangelog) {
@@ -158,7 +164,7 @@ struct MacUpdateSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Desk \(release.displayVersion)")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
                 Spacer()
                 Text(Self.formattedBytes(release.sizeBytes))
@@ -181,6 +187,7 @@ struct MacUpdateSheet: View {
                 .foregroundStyle(palette.inkTertiary)
 
             ReleaseNotesPanel(notes: release.notes)
+                .padding(.vertical, 4)
             changelogButton
         }
     }
