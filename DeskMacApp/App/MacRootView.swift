@@ -59,7 +59,7 @@ struct MacRootView: View {
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSetupCheck) {
-            MacSetupCheckSheet(checker: setupChecker)
+            MacSetupCheckSheet(checker: setupChecker, store: store)
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }

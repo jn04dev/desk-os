@@ -5,6 +5,8 @@ struct RootView: View {
     @Bindable var store: DeskStore
     let notificationManager: DeskNotificationManager
     @Environment(\.scenePhase) private var scenePhase
+    /// The way back leads through `.inactive`, so the last phase alone does not tell.
+    @State private var wasInBackground = false
 
     private var palette: DeskPalette {
         DeskPalette.forAppearance(store.appearance)
@@ -52,16 +54,11 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active, store.isPaired {
-                Task {
-                    await store.wakeLiveSync()
-                    if store.isSnapshotStreamConnected {
-                        // Tiny WS refresh probe tests suspended-socket liveness without a redundant HTTP GET.
-                        await store.snapshotStream.requestRefresh()
-                    } else {
-                        await store.refreshNow()
-                    }
-                }
+            if newPhase == .background { wasInBackground = true }
+            if newPhase == .active {
+                let afterBackground = wasInBackground
+                wasInBackground = false
+                Task { await store.becameActive(afterBackground: afterBackground) }
             }
         }
     }
