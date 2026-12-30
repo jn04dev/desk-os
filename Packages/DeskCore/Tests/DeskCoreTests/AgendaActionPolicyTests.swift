@@ -116,11 +116,11 @@ struct AgendaActionPolicyTests {
         let view = try MacSourceGuard.structSource(named: "PermissionRequestText", in: "DeskShared/PermissionRequestText.swift")
         #expect(view.contains("Text(verbatim: prompt.promptText)"))
 
-        // The Mac rail also reads the raw words for its search and its tooltip, and its row preview counts
+        // The Mac rail also reads the raw words for its tooltip, and its row preview counts
         // their lines and starts again when they change. Anything else would draw them.
         // Each file draws the request twice: the rows and details, or the row's shown and measured copies.
         let otherUses = [
-            "DeskMacApp/Views/MacAgendaRail.swift": [#"return "\(value.spaceLabel) \(value.promptText)""#, ".help(prompt.promptText)"],
+            "DeskMacApp/Views/MacAgendaRail.swift": [".help(prompt.promptText)"],
             "DeskMacApp/Views/MacPermissionPreview.swift": [
                 ".id(prompt.promptText)", "PermissionPreviewBudget.exceeds(prompt.promptText, width: shown.width)",
             ],
@@ -143,7 +143,7 @@ struct AgendaActionPolicyTests {
     func reviewOpensTheDetails() throws {
         let rail = try MacSourceGuard.strippedSource("DeskMacApp/Views/MacAgendaRail.swift")
         #expect(rail.contains("MacPermissionPreview(prompt: prompt) { needsReview in"))
-        #expect(rail.contains("onReview: { selectedRow = .permission(prompt) },"))
+        #expect(rail.contains("onReview: { sheet = .row(.permission(prompt)) },"))
         // The rail has no Allow of its own, outside the answer buttons and the details.
         #expect(!rail.contains(#"railActionButton("Allow""#))
     }

@@ -57,6 +57,7 @@ public struct ShelfFleetContent: Sendable {
             voice: base.voice,
             telemetry: store.telemetrySnapshot,
             reviewQueue: base.reviewQueue,
+            agenda: base.agenda,
             approvals: base.approvals,
             inbox: base.inbox,
             spaceGroups: base.spaceGroups,
