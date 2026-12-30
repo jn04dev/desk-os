@@ -757,6 +757,7 @@ public extension DeskSnapshot {
             && rolloverCandidates == other.rolloverCandidates
             && voice == other.voice
             && reviewQueue == other.reviewQueue
+            && agenda == other.agenda
             && approvals == other.approvals
             && inbox == other.inbox
             && spaceGroups == other.spaceGroups

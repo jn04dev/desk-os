@@ -1,15 +1,16 @@
 import Foundation
 
-// MARK: - Agenda rail queue (Desk 1.5.0, JND-114)
+// MARK: - Agenda rail queue (Desk 1.5.0, JND-114; three sections since JND-215)
 //
-// The Mac Telemetry + Agenda rail stays mounted beside the live Space Feed (and behind Roadmap).
-// Reading `store.visiblePermissions` / `store.openDecisions` / `store.deduplicatedOpenReviewQueueItems`
+// The Mac Agenda rail stays mounted beside the live Space Feed (and behind Roadmap). Reading
+// `store.visiblePermissions` / `store.openDecisions` / `store.deduplicatedOpenReviewQueueItems`
 // from its body subscribed it to `store.snapshot`, so every streamed feed line re-ran the rail.
-// `DeskChromeState.agenda` holds the same three lists as a stored value, assigned only when one of
-// them (or the privacy state that filters them) actually changes.
+// `DeskChromeState.agenda` holds the same lists and the Agenda v2 tree as a stored value, assigned only
+// when one of them (or the privacy state that filters them) actually changes.
 
-/// Everything the agenda rail's Needs You and Today's Agenda sections show, already filtered for the
-/// current privacy state (fail closed while `!canAccessLocalSpaces`).
+/// What the Agenda's Needs You and Today sections show, already filtered for the current privacy state (fail
+/// closed while `!canAccessLocalSpaces`). Deferred approvals stand in Needs You too, but have their own slice
+/// (`DeskChromeState.approvals`); the count of all three is `DeskQueueBadgeCounts.needsYouCount`.
 public struct DeskAgendaQueue: Equatable, Sendable {
     /// Permission prompts safe to show (`DeskStore.visiblePermissions`), in snapshot order.
     public let permissions: [PermissionPrompt]
@@ -19,35 +20,55 @@ public struct DeskAgendaQueue: Equatable, Sendable {
     /// Open Review Queue items de-duplicated against decisions and permissions, sorted like
     /// `DeskStore.openReviewQueueItems` (high priority first). Same as `DeskStore.deduplicatedOpenReviewQueueItems`.
     public let reviewItems: [ReviewQueueItem]
+    /// The Agenda v2 objectives still to do, in the server's order. Nil from a server without Agenda v2.
+    public let objectives: [AgendaObjective]?
+    /// The server left out lower-ranked objectives.
+    public let isTruncated: Bool
 
-    public init(permissions: [PermissionPrompt], decisions: [DecisionCard], reviewItems: [ReviewQueueItem]) {
+    public init(
+        permissions: [PermissionPrompt],
+        decisions: [DecisionCard],
+        reviewItems: [ReviewQueueItem],
+        objectives: [AgendaObjective]? = nil,
+        isTruncated: Bool = false
+    ) {
         self.permissions = permissions
         self.decisions = decisions
         self.reviewItems = reviewItems
+        self.objectives = objectives
+        self.isTruncated = isTruncated
     }
 
     public static let empty = DeskAgendaQueue(permissions: [], decisions: [], reviewItems: [])
 
-    /// High-priority review items: shown under Needs You.
-    public var urgentReviewItems: [ReviewQueueItem] {
-        reviewItems.filter { $0.priority == .high }
+    /// Nothing but approvals can be waiting.
+    public var hasNoInterrupts: Bool { permissions.isEmpty && decisions.isEmpty }
+
+    /// The objectives of today.
+    public var todayObjectives: [AgendaObjective] {
+        objectives?.filter { $0.item.horizon == .today } ?? []
     }
 
-    /// Every other open review item: shown under Today's Agenda.
-    public var agendaReviewItems: [ReviewQueueItem] {
-        reviewItems.filter { $0.priority != .high }
+    /// The objectives of this week, then the later ones.
+    public var upcomingObjectives: [AgendaObjective] {
+        let objectives = objectives ?? []
+        return [AgendaHorizon.thisWeek, .later].flatMap { horizon in objectives.filter { $0.item.horizon == horizon } }
     }
 
-    public var urgentReviewItemCount: Int {
-        reviewItems.reduce(into: 0) { count, item in
-            if item.priority == .high { count += 1 }
+    /// Review items that stand in Today as plain rows: all of them from an older server. With Agenda v2 the
+    /// manual ones are copies of its objectives, so only what the server found by itself is left.
+    public var todayReviewItems: [ReviewQueueItem] {
+        guard objectives != nil else { return reviewItems }
+        return reviewItems.filter { $0.source?.lowercased() != "manual" }
+    }
+
+    /// The objective or sub-task with this id, while the Agenda still lists it.
+    public func agendaItem(id: String) -> AgendaItem? {
+        for objective in objectives ?? [] {
+            if objective.id == id { return objective.item }
+            if let subtask = objective.subtasks.first(where: { $0.id == id }) { return subtask }
         }
-    }
-
-    /// The Needs You count: permissions, open decisions and high-priority review items. The header
-    /// "Needs N" badge reads the same number from `DeskQueueBadgeCounts.needsYouCount`.
-    public var needsYouCount: Int {
-        permissions.count + decisions.count + urgentReviewItemCount
+        return nil
     }
 
     /// Builds the queue from a snapshot under the given privacy state. `privateSpaceKeys` are the
@@ -76,6 +97,15 @@ public struct DeskAgendaQueue: Equatable, Sendable {
             }
             reviewItems = DeskStore.sortedOpenReviewItems(reviewItems)
         }
-        return DeskAgendaQueue(permissions: permissions, decisions: decisions, reviewItems: reviewItems)
+        let agenda = canAccessLocalSpaces
+            ? snapshot.agenda
+            : snapshot.agenda?.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+        return DeskAgendaQueue(
+            permissions: permissions,
+            decisions: decisions,
+            reviewItems: reviewItems,
+            objectives: agenda.map(AgendaObjective.tree(of:)),
+            isTruncated: agenda?.truncated ?? false
+        )
     }
 }

@@ -73,7 +73,7 @@ enum FileMapFixture {
     /// A paired store whose Files are `index()`, with a new and empty arrangement.
     @MainActor
     static func store(
-        _ server: some HTTPTransport, at address: String = "https://desk.example.ts.net/", sockets: any DeskWebSocketFactory = NoSockets()
+        _ server: any HTTPTransport, at address: String = "https://desk.example.ts.net/", sockets: any DeskWebSocketFactory = NoSockets()
     ) async throws -> DeskStore {
         let defaults = UserDefaults(suiteName: "FileMapViews-\(UUID().uuidString)")!
         let auth = DeskAuthManager(secretStore: MemorySecrets(), hardwareKeyStore: NoKeys())

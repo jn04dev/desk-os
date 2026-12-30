@@ -183,7 +183,7 @@ struct DeferredApprovalsTests {
 
     // MARK: - Isolation
 
-    @Test("Feed text re-runs neither the stack nor the rail, and an approval re-runs only the stack")
+    @Test("Feed text re-runs neither the stack nor the rail, and an approval re-runs the stack and the count, not the rail")
     func isolation() async throws {
         let store = try await Self.store([Self.item("a")])
         func probe(_ change: () -> Void) -> [String] {
@@ -192,11 +192,11 @@ struct DeferredApprovalsTests {
             probe.track("stack") { _ = store.chrome.approvals }
             probe.track("badge") { _ = store.chrome.queue }
             change()
-            return probe.firedNames
+            return probe.firedNames.sorted()
         }
         #expect(probe { store.handleSnapshotEvent(.snapshot(Self.fleet([Self.item("a")], alphaTail: "a1", generatedAt: 1_100))) } == [])
         let running = Self.fleet([Self.item("a", status: .running, updatedAt: 2)], alphaTail: "a1", generatedAt: 1_200)
-        #expect(probe { store.handleSnapshotEvent(.snapshot(running)) } == ["stack"])
+        #expect(probe { store.handleSnapshotEvent(.snapshot(running)) } == ["badge", "stack"])
         #expect(store.chrome.approvals.openCount == 0)
     }
 

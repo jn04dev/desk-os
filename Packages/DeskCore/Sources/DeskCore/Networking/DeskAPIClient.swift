@@ -1546,6 +1546,53 @@ public final class DeskAPIClient: Sendable {
         return (data, http.statusCode)
     }
 
+    // MARK: - Agenda v2 (JND-215)
+
+    /// The item with its `detailsMarkdown`, which snapshots leave out.
+    public func fetchAgendaItem(id: String, expectedPairingGeneration: UInt64? = nil) async throws -> AgendaItemResponse {
+        try await executeAnswer(
+            method: "GET",
+            path: "/api/agenda/items/\(encodePathSegment(id))",
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    /// Creates an objective for today, or a sub-task of `parentId`.
+    public func createAgendaItem(
+        title: String,
+        parentId: String? = nil,
+        expectedPairingGeneration: UInt64? = nil
+    ) async throws -> AgendaItemResponse {
+        try await executeAnswer(
+            method: "POST",
+            path: "/api/agenda/items",
+            body: try encoder.encode(AgendaCreateRequest(title: title, parent: parentId, horizon: parentId == nil ? .today : nil)),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    public func updateAgendaItem(
+        id: String,
+        _ patch: AgendaItemPatch,
+        expectedPairingGeneration: UInt64? = nil
+    ) async throws -> AgendaItemResponse {
+        try await executeAnswer(
+            method: "PATCH",
+            path: "/api/agenda/items/\(encodePathSegment(id))",
+            body: try encoder.encode(patch),
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
+    /// Dismisses the item and its sub-tasks. The server remembers that, so no agent brings them back.
+    public func dismissAgendaItem(id: String, expectedPairingGeneration: UInt64? = nil) async throws -> AgendaItemResponse {
+        try await executeAnswer(
+            method: "DELETE",
+            path: "/api/agenda/items/\(encodePathSegment(id))",
+            expectedPairingGeneration: expectedPairingGeneration
+        )
+    }
+
     // MARK: - Daily Task & Review Queue
 
     public func fetchReviewQueue() async throws -> ReviewQueueListResponse {

@@ -1,7 +1,7 @@
 import DeskCore
 import SwiftUI
 
-/// The Approvals section of the iPhone Agenda (JND-167): commands that wait for a later approval. It reads
+/// The approvals in the iPhone Agenda's Needs You (JND-167, JND-215): commands that wait for a later yes. It reads
 /// `store.chrome.approvals` in its own observation scope, and shows nothing while the queue is empty.
 struct ApprovalsStackView: View {
     let store: DeskStore
@@ -47,7 +47,6 @@ struct ApprovalsListView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
             ForEach(summary.items) { item in
                 row(item)
                 if openRowID == item.id { detail(item) }
@@ -61,26 +60,7 @@ struct ApprovalsListView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.waiting.opacity(0.24), lineWidth: 1))
         .accessibilityIdentifier("desk.approvals-stack")
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(spacing: 14) {
-            Text("APPROVALS")
-                .font(.system(size: 11, weight: .bold))
-                .tracking(0.8)
-                .foregroundStyle(palette.inkTertiary)
-            Text("\(summary.openCount)")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
-                .foregroundStyle(palette.waiting)
-            Spacer(minLength: 0)
-        }
-        .frame(height: 36)
     }
 
     // MARK: Rows

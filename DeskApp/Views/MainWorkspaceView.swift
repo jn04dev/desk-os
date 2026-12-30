@@ -472,8 +472,8 @@ struct MainWorkspaceView: View {
                             .frame(width: 34, height: 34)
                             .background(palette.surfaceElevated, in: Circle())
                             .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
-                        if store.chrome.agenda.needsYouCount > 0 {
-                            Text("\(store.chrome.agenda.needsYouCount)")
+                        if store.chrome.queue.needsYouCount > 0 {
+                            Text("\(store.chrome.queue.needsYouCount)")
                                 .font(.system(size: 9, weight: .bold, design: .monospaced).monospacedDigit())
                                 .foregroundStyle(.black)
                                 .padding(.horizontal, 4)
@@ -485,7 +485,7 @@ struct MainWorkspaceView: View {
                     }
                 }
                 .buttonStyle(ScalePressButtonStyle())
-                .accessibilityLabel("Open Agenda\(store.chrome.agenda.needsYouCount > 0 ? ", \(store.chrome.agenda.needsYouCount) need your attention" : "")")
+                .accessibilityLabel("Open Agenda\(store.chrome.queue.needsYouCount > 0 ? ", \(store.chrome.queue.needsYouCount) need your attention" : "")")
 
                 Spacer()
 

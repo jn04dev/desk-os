@@ -127,6 +127,9 @@
 		2F740DF426CD242B23DF51CE /* MacUpdateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB2C756692837EEC9579683 /* MacUpdateSheet.swift */; };
 		DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0C2623C67A7B709564FFDF /* MacWorkspaceView.swift */; };
 		98DDE7FFE8DD8860D3E25317 /* DeskGlanceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA72FF8C297C9E2D00BB4671 /* DeskGlanceWidget.swift */; };
+		F16D2E576696CE94556BE04C /* AgendaItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */; };
+		0D3E58B0204E212D61AE6ECC /* AgendaSectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */; };
+		94B3D03E74158FA606C69F25 /* AgendaTodaySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */; };
 		26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		391E005A61187855A4D4A48F /* DeskAlertWithdrawal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */; };
 		D1C6A16C53F7F60E8EF8A29F /* FileMapChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */; };
@@ -146,6 +149,9 @@
 		BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
 		ECB3E99A2410423CA228BAE9 /* TerminalSizeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */; };
+		CA18D5C03D167332983D2D54 /* AgendaItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */; };
+		2C05F0E9E4334ECF22D42CF9 /* AgendaSectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */; };
+		73DCFA237E7AED68E0501B2F /* AgendaTodaySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */; };
 		2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		38F0A1F9051D6E8AC8DBBE37 /* DeskAlertWithdrawal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */; };
 		2A034BC6A62E9E00F460EFA4 /* FileMapChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */; };
@@ -317,6 +323,9 @@
 		3DB2C756692837EEC9579683 /* MacUpdateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacUpdateSheet.swift"; path = "DeskMacApp/Views/MacUpdateSheet.swift"; sourceTree = "<group>"; };
 		AB0C2623C67A7B709564FFDF /* MacWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacWorkspaceView.swift"; path = "DeskMacApp/Views/MacWorkspaceView.swift"; sourceTree = "<group>"; };
 		CA72FF8C297C9E2D00BB4671 /* DeskGlanceWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskGlanceWidget.swift"; path = "DeskWidget/DeskGlanceWidget.swift"; sourceTree = "<group>"; };
+		D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaItemSheet.swift"; path = "DeskShared/AgendaItemSheet.swift"; sourceTree = "<group>"; };
+		F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaSectionViews.swift"; path = "DeskShared/AgendaSectionViews.swift"; sourceTree = "<group>"; };
+		609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaTodaySection.swift"; path = "DeskShared/AgendaTodaySection.swift"; sourceTree = "<group>"; };
 		9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionThreadView.swift"; path = "DeskShared/DecisionThreadView.swift"; sourceTree = "<group>"; };
 		7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskAlertWithdrawal.swift"; path = "DeskShared/DeskAlertWithdrawal.swift"; sourceTree = "<group>"; };
 		9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapChrome.swift"; path = "DeskShared/FileMap/FileMapChrome.swift"; sourceTree = "<group>"; };
@@ -412,6 +421,9 @@
 		196A12FAC6CBDE20A2A23B0E /* DeskShared */ = {
 			isa = PBXGroup;
 			children = (
+				D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */,
+				F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */,
+				609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */,
 				9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */,
 				7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */,
 				6E76451B154674AB2545F726 /* HelpWizardView.swift */,
@@ -821,6 +833,9 @@
 				92D2C39A0A562B0396B4491F /* TelemetrySheet.swift in Sources */,
 				B92F77206C64400DF2384D77 /* TerminalTabView.swift in Sources */,
 				A4FFD4C530EBA7D3C10670AA /* VoiceDockView.swift in Sources */,
+				F16D2E576696CE94556BE04C /* AgendaItemSheet.swift in Sources */,
+				0D3E58B0204E212D61AE6ECC /* AgendaSectionViews.swift in Sources */,
+				94B3D03E74158FA606C69F25 /* AgendaTodaySection.swift in Sources */,
 				26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */,
 				391E005A61187855A4D4A48F /* DeskAlertWithdrawal.swift in Sources */,
 				D1C6A16C53F7F60E8EF8A29F /* FileMapChrome.swift in Sources */,
@@ -915,6 +930,9 @@
 				B6EB700E78C43B2E6145470D /* MacTerminalView.swift in Sources */,
 				2F740DF426CD242B23DF51CE /* MacUpdateSheet.swift in Sources */,
 				DF8D2E86725B2B75684285AE /* MacWorkspaceView.swift in Sources */,
+				CA18D5C03D167332983D2D54 /* AgendaItemSheet.swift in Sources */,
+				2C05F0E9E4334ECF22D42CF9 /* AgendaSectionViews.swift in Sources */,
+				73DCFA237E7AED68E0501B2F /* AgendaTodaySection.swift in Sources */,
 				2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */,
 				38F0A1F9051D6E8AC8DBBE37 /* DeskAlertWithdrawal.swift in Sources */,
 				2A034BC6A62E9E00F460EFA4 /* FileMapChrome.swift in Sources */,

@@ -121,7 +121,7 @@ struct AgendaRailIsolationTests {
         #expect(agenda.permissions == store.visiblePermissions, sourceLocation: sourceLocation)
         #expect(agenda.decisions == decisions, sourceLocation: sourceLocation)
         #expect(agenda.reviewItems == store.deduplicatedOpenReviewQueueItems, sourceLocation: sourceLocation)
-        #expect(store.chrome.queue.needsYouCount == agenda.needsYouCount, sourceLocation: sourceLocation)
+        #expect(store.chrome.queue.needsYouCount == agenda.permissions.count + decisions.count, sourceLocation: sourceLocation)
         #expect(
             store.chrome.queue.badgeCount
                 == store.visiblePermissions.count + decisions.count + store.deduplicatedOpenReviewQueueItems.count,
@@ -161,7 +161,7 @@ struct AgendaRailIsolationTests {
     func feedDeltasDoNotInvalidateAgenda() {
         let store = Self.pairedStore()
         let before = store.chrome.agenda
-        #expect(before.needsYouCount == 3)
+        #expect(store.chrome.queue.needsYouCount == 2)
 
         var railInvalidations = 0
         var legacyInvalidations = 0
@@ -231,9 +231,8 @@ struct AgendaRailIsolationTests {
         #expect(store.chrome.agenda.permissions.map(\.id) == ["p1"])
         #expect(store.chrome.agenda.decisions.map(\.id) == ["d1"])
         #expect(store.chrome.agenda.reviewItems.map(\.id) == ["urgent-1", "normal-1"], "open, de-duplicated, high priority first")
-        #expect(store.chrome.agenda.urgentReviewItems.map(\.id) == ["urgent-1"])
-        #expect(store.chrome.agenda.agendaReviewItems.map(\.id) == ["normal-1"])
-        #expect(store.chrome.queue.needsYouCount == 3)
+        #expect(store.chrome.agenda.todayReviewItems.map(\.id) == ["urgent-1", "normal-1"], "a task never needs you (JND-215)")
+        #expect(store.chrome.queue.needsYouCount == 2)
 
         // A new permission arrives.
         var probe = ObservationProbe()
@@ -244,7 +243,7 @@ struct AgendaRailIsolationTests {
         )))
         #expect(probe.count == 1)
         #expect(store.chrome.agenda.permissions.map(\.id) == ["p1", "p2"])
-        #expect(store.chrome.queue.needsYouCount == 4)
+        #expect(store.chrome.queue.needsYouCount == 3)
         Self.expectAgendaMatchesStore(store)
 
         // The decision is answered and the permission resolved.
@@ -258,7 +257,7 @@ struct AgendaRailIsolationTests {
         #expect(probe.count == 1)
         #expect(store.chrome.agenda.decisions.isEmpty)
         #expect(store.chrome.agenda.permissions.map(\.id) == ["p2"])
-        #expect(store.chrome.queue.needsYouCount == 2)
+        #expect(store.chrome.queue.needsYouCount == 1)
         Self.expectAgendaMatchesStore(store)
 
         // A review item becomes high priority, another is completed.
@@ -277,8 +276,7 @@ struct AgendaRailIsolationTests {
         )))
         #expect(probe.count == 1)
         #expect(store.chrome.agenda.reviewItems.map(\.id) == ["normal-1", "new-1"])
-        #expect(store.chrome.agenda.urgentReviewItems.map(\.id) == ["normal-1"])
-        #expect(store.chrome.queue.needsYouCount == 2)
+        #expect(store.chrome.queue.needsYouCount == 1)
         #expect(store.chrome.queue.badgeCount == 3)
         Self.expectAgendaMatchesStore(store)
     }
@@ -330,7 +328,7 @@ struct AgendaRailIsolationTests {
         #expect(!store.chrome.agenda.reviewItems.contains { $0.local })
         #expect(store.chrome.queue.visiblePermissionCount == 1)
         #expect(store.chrome.queue.openDecisionCount == 1)
-        #expect(store.chrome.queue.needsYouCount == store.chrome.agenda.needsYouCount)
+        #expect(store.chrome.queue.needsYouCount == 2)
         Self.expectAgendaMatchesStore(store)
 
         // Still locked: a fresh snapshot with the same private prompts never leaks them.
