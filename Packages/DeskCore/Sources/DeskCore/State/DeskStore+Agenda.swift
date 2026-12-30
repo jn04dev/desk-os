@@ -66,9 +66,13 @@ public extension DeskStore {
         }?.item
     }
 
-    /// Whether the item's content is private, which decides how a copy of it is handled.
+    /// Whether the item's content is private, which decides how a copy of it is handled. The same rule as
+    /// `AgendaSummary.redacted`: private is what a lock hides.
     func isPrivate(_ item: AgendaItem) -> Bool {
-        item.local || (item.spaceId.map { chrome.summary(forSpaceId: $0)?.isPrivateLocal ?? true } ?? false)
+        let publicWorkspaceIds = Set(chrome.sortedSpaces.lazy.filter { !$0.isPrivateLocal }.map(\.workspaceId))
+        guard item.isPublic(in: publicWorkspaceIds) else { return true }
+        guard let parentId = item.parentId else { return false }
+        return chrome.agenda.agendaItem(id: parentId)?.isPublic(in: publicWorkspaceIds) != true
     }
 
     private func editAgenda(

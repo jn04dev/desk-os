@@ -106,7 +106,7 @@ struct AgendaTodaySection: View {
                 if !objective.subtasks.isEmpty || space != nil {
                     HStack(spacing: 6) {
                         if !objective.subtasks.isEmpty { progress(objective) }
-                        if let space { spaceChip(space) }
+                        if let space { spaceChip(space).agendaMark("space:\(item.id)") }
                     }
                 }
             }
@@ -130,17 +130,22 @@ struct AgendaTodaySection: View {
                 .agendaMark("chevron:\(item.id)")
             }
         }
-        .modifier(AgendaRowStyle(name: "row:\(item.id)", help: item.subtitle ?? item.title) { onOpen(item) })
+        .modifier(AgendaRowStyle(name: "row:\(item.id)", help: item.subtitle ?? item.title) { open(item) })
         if isOpen {
             ForEach(objective.subtasks) { subtask in
                 AgendaSubtaskRow(item: subtask, isBusy: busyIDs.contains(subtask.id)) {
                     act(on: subtask) { await store.toggleAgendaItem(subtask) }
                 } onOpen: {
-                    onOpen(subtask)
+                    open(subtask)
                 }
                 .padding(.leading, AgendaMetrics.target)
             }
         }
+    }
+
+    /// An item the server does not know yet has no details, and nothing in them could be changed.
+    private func open(_ item: AgendaItem) {
+        if !item.isPending { onOpen(item) }
     }
 
     private func toggle(_ id: String) {
@@ -186,7 +191,6 @@ struct AgendaTodaySection: View {
         .buttonStyle(.plain)
         .help("Open \(space.label)")
         .accessibilityLabel("Open Space \(space.label)")
-        .agendaMark("space:\(space.spaceKey)")
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -292,7 +296,8 @@ struct AgendaSubtaskRow: View {
     let item: AgendaItem
     let isBusy: Bool
     let onToggle: () -> Void
-    let onOpen: () -> Void
+    /// Nil where a tap on the row checks it off too.
+    var onOpen: (() -> Void)?
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -308,7 +313,9 @@ struct AgendaSubtaskRow: View {
                 .padding(.top, (AgendaMetrics.target - AgendaMetrics.title * 1.25) / 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .modifier(AgendaRowStyle(name: "row:\(item.id)", help: item.title, onOpen: onOpen))
+        .modifier(AgendaRowStyle(
+            name: "row:\(item.id)", help: item.title, actionName: onOpen == nil ? "Check off" : "Open details", onOpen: onOpen ?? onToggle
+        ))
     }
 }
 
@@ -335,6 +342,7 @@ struct AgendaCheck: View {
 private struct AgendaRowStyle: ViewModifier {
     let name: String
     let help: String
+    var actionName = "Open details"
     let onOpen: () -> Void
 
     func body(content: Content) -> some View {
@@ -346,7 +354,7 @@ private struct AgendaRowStyle: ViewModifier {
             .onTapGesture(perform: onOpen)
             .help(help)
             .accessibilityElement(children: .contain)
-            .accessibilityAction(named: "Open details", onOpen)
+            .accessibilityAction(named: actionName, onOpen)
             .agendaMark(name)
     }
 }

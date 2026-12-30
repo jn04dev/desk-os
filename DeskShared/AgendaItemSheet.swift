@@ -156,8 +156,6 @@ struct AgendaItemSheet: View {
         switch details {
         case .loading:
             ProgressView().controlSize(.small)
-        case .none:
-            EmptyView()
         case .failed:
             HStack(spacing: 8) {
                 Text("Could not load the details.")
@@ -165,7 +163,7 @@ struct AgendaItemSheet: View {
                 Button("Try Again") { Task { await load() } }
             }
             .font(.system(size: SharedMetrics.body))
-        case .text(let text):
+        case .text(let text) where item.hasDetails:
             markdown(text, isLocal: store.isPrivate(item))
                 .environment(\.openURL, OpenURLAction { url in
                     switch FileLinkRouter.classify(url) {
@@ -178,6 +176,8 @@ struct AgendaItemSheet: View {
                         return .discarded
                     }
                 })
+        case .none, .text:
+            EmptyView()
         }
     }
 
@@ -245,11 +245,7 @@ struct AgendaItemSheet: View {
     private func subtaskList(_ item: AgendaItem, _ subtasks: [AgendaItem]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(subtasks) { subtask in
-                AgendaSubtaskRow(item: subtask, isBusy: busyIDs.contains(subtask.id)) {
-                    toggle(subtask)
-                } onOpen: {
-                    toggle(subtask)
-                }
+                AgendaSubtaskRow(item: subtask, isBusy: busyIDs.contains(subtask.id), onToggle: { toggle(subtask) })
             }
             TextField("Add a sub-task...", text: $newSubtask)
                 .textFieldStyle(.plain)

@@ -3811,7 +3811,11 @@ public final class DeskStore {
     func endAgendaEdit(_ token: UUID, settle: ((AgendaSummary) -> AgendaSummary)? = nil) {
         pendingAgendaEdits.end(token)
         if let settle, let current = snapshot.agenda {
-            snapshot = snapshot.replacing(agenda: settle(current))
+            let settled = settle(current)
+            // The answer can come after a lock that has already cleaned the snapshot.
+            snapshot = snapshot.replacing(
+                agenda: canAccessLocalSpaces ? settled : settled.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+            )
         } else {
             refreshChrome(changedSpaceKeys: [])
         }

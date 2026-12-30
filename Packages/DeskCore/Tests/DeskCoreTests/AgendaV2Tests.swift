@@ -275,6 +275,15 @@ struct AgendaV2Tests {
         #expect(store.isPrivate(Self.item("a", local: true)))
         #expect(store.isPrivate(Self.item("a", spaceId: "w-beta")))
         #expect(store.isPrivate(Self.item("a", spaceId: "w-gone")))
+        #expect(store.isPrivate(Self.item("a", parent: "gone")), "its objective may be a private one")
+    }
+
+    @Test("What a lock hides is what counts as private, for every item")
+    func oneRule() throws {
+        let snapshot = Self.fleet(Self.guarded, betaLocal: true)
+        let store = Self.store(snapshot)
+        let shown = try #require(DeskStore.redactedSnapshotForLockedState(snapshot).agenda).items.map(\.id)
+        #expect(Self.guarded.filter { !store.isPrivate($0) }.map(\.id) == shown)
     }
 
     // MARK: - Isolation
@@ -425,5 +434,46 @@ struct AgendaV2Tests {
         let newer = AgendaSummary(items: [Self.item("a", status: .done, updatedAt: "2026-12-30T12:00:00.000Z")])
         let edit = PendingAgendaEdits.Edit.patch(id: "a", AgendaItemPatch(status: .open))
         #expect(edit.settled(in: newer, with: Self.item("a", updatedAt: "2026-12-30T11:00:00.000Z")) == newer)
+    }
+
+    @Test("An item dismissed while its change was on its way does not come back with the answer")
+    func dismissedMeanwhile() async throws {
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet())
+        let path = "\(Self.path)/call"
+        server.holdNext(path)
+        let change = Task { await store.updateAgendaItem(Self.tree[3], AgendaItemPatch(priority: .high)) }
+        #expect(await server.waitForHeld(path))
+        #expect(await store.dismissAgendaItem(Self.tree[3]))
+        server.release(path, json: try Self.answer(Self.item("call", priority: .high, updatedAt: "2026-12-30T11:00:00.000Z")))
+        _ = await change.value
+        #expect(store.chrome.agenda.agendaItem(id: "call") == nil)
+        #expect(store.snapshot.agenda?.items.contains { $0.id == "call" } == false)
+    }
+
+    @Test("An answer that arrives after a lock puts nothing private into the locked snapshot")
+    func answerAfterLock() async throws {
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet(Self.guarded, betaLocal: true))
+        let path = "\(Self.path)/public"
+        server.holdNext(path)
+        let change = Task { await store.updateAgendaItem(Self.guarded[0], AgendaItemPatch(priority: .high)) }
+        #expect(await server.waitForHeld(path))
+        store.setPairedForTesting(false)
+        server.release(path, json: try Self.answer(Self.guarded[0]))
+        _ = await change.value
+        #expect(!store.canAccessLocalSpaces)
+        #expect(store.snapshot.agenda?.items.map(\.id) == ["public", "public-1", "in-public-space"])
+        #expect(store.snapshot.agenda?.items.contains { $0.links.contains { $0.kind == .file } } == false)
+    }
+
+    @Test("While locked, a Space that closes takes its items off the Agenda")
+    func spaceClosesWhileLocked() {
+        let store = F.makeStore()
+        let items = [Self.item("a", spaceId: "w-alpha"), Self.item("b", spaceId: "w-beta")]
+        store.handleSnapshotEvent(.snapshot(Self.fleet(items)))
+        #expect(!store.canAccessLocalSpaces)
+        #expect(store.chrome.agenda.objectives?.map(\.id) == ["a", "b"])
+        let alone = F.snapshot([F.space("alpha", number: 1, feed: F.feed("alpha"), updatedAt: 1_100)], generatedAt: 1_100)
+        store.handleSnapshotEvent(.snapshot(alone.replacing(agenda: AgendaSummary(items: items), approvals: nil)))
+        #expect(store.chrome.agenda.objectives?.map(\.id) == ["a"])
     }
 }

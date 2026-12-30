@@ -146,6 +146,9 @@ final class AgendaViewTests: XCTestCase {
         func type(_ text: String) { window.type(text) }
         #endif
 
+        /// Whether a text view holds `text`.
+        func shows(_ text: String) -> Bool { window.texts.contains { $0.contains(text) } }
+
         func close() { window.close() }
     }
 
@@ -204,7 +207,7 @@ final class AgendaViewTests: XCTestCase {
             stage.press("drawer")
             stage.press("chevron:deck")
             check(stage.frames, width: width, "With everything open")
-            for name in ["flag:ship", "flag:deck", "promote:deck", "promote:tax", "space:garage", "row:deck-1"] {
+            for name in ["flag:ship", "flag:deck", "promote:deck", "promote:tax", "space:ship", "space:deck", "row:deck-1"] {
                 XCTAssertNotNil(stage.frames[name], "\(name) at \(width) pt")
             }
         }
@@ -333,6 +336,9 @@ final class AgendaViewTests: XCTestCase {
         Stage.wait(10) { !stage.server.agendaRequests.isEmpty }
         stage.rest()
         XCTAssertEqual(stage.server.agendaRequests.map(\.path), ["/api/agenda/items/ship"])
+        Stage.wait(10) { stage.shows("Read the notes first.") }
+        XCTAssertTrue(stage.shows("Read the notes first."), "the details stand in the sheet")
+        stage.rest()
         stage.press("link:plan")
         stage.press("link:space")
         XCTAssertEqual(files, ["/Users/demo/scratch/desk/plan.md"])
@@ -401,6 +407,8 @@ private final class PlatformWindow {
 
     func layout() { host.layoutSubtreeIfNeeded() }
 
+    var texts: [String] { MacHarness.textViews(in: host).map(\.string) }
+
     /// The events go straight to the hosting view: a window does not pass made-up clicks on to SwiftUI.
     func press(_ frame: CGRect) -> Bool {
         let place = NSPoint(x: frame.midX, y: host.bounds.height - frame.midY)
@@ -439,6 +447,13 @@ private final class PlatformWindow {
     }
 
     func layout() { window.layoutIfNeeded() }
+
+    var texts: [String] {
+        func texts(in view: UIView) -> [String] {
+            ((view as? UITextView)?.attributedText.map { [$0.string] } ?? []) + view.subviews.flatMap(texts(in:))
+        }
+        return texts(in: window)
+    }
 
     /// Activates the smallest button in `frame`.
     func press(_ frame: CGRect) -> Bool {

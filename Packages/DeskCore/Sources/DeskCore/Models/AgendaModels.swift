@@ -142,6 +142,14 @@ public struct AgendaItem: Codable, Sendable, Hashable, Identifiable {
     public var isObjective: Bool { parentId == nil }
     public var isDone: Bool { status == .done }
 
+    /// Not marked `local`, and neither tied to nor linking a Space that is not known to be public. A sub-task
+    /// is only public when its objective is too.
+    func isPublic(in publicWorkspaceIds: Set<String>) -> Bool {
+        !local
+            && spaceId.map(publicWorkspaceIds.contains) ?? true
+            && links.allSatisfy { $0.kind != .space || publicWorkspaceIds.contains($0.target) }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, parentId, title, subtitle, detailsMarkdown, hasDetails, status, horizon, priority, rank
         case spaceId, spaceLabel, links, sourceRef, userEditedAt, dismissedAt, local, updatedAt
@@ -219,14 +227,9 @@ public struct AgendaSummary: Codable, Sendable, Hashable {
     /// nothing marked `local`, nothing tied to or linking a Space that is not known to be public, no sub-task
     /// of a hidden objective, and no file links.
     public func redacted(publicWorkspaceIds: Set<String>) -> AgendaSummary {
-        func isPublic(_ item: AgendaItem) -> Bool {
-            !item.local
-                && item.spaceId.map(publicWorkspaceIds.contains) ?? true
-                && item.links.allSatisfy { $0.kind != .space || publicWorkspaceIds.contains($0.target) }
-        }
-        let objectives = Set(items.lazy.filter { $0.isObjective && isPublic($0) }.map(\.id))
+        let objectives = Set(items.lazy.filter { $0.isObjective && $0.isPublic(in: publicWorkspaceIds) }.map(\.id))
         let shown = items.compactMap { item -> AgendaItem? in
-            guard isPublic(item), objectives.contains(item.parentId ?? item.id) else { return nil }
+            guard item.isPublic(in: publicWorkspaceIds), objectives.contains(item.parentId ?? item.id) else { return nil }
             var item = item
             item.links.removeAll { $0.kind == .file }
             return item
@@ -343,7 +346,10 @@ struct PendingAgendaEdits {
             if case .dismiss(let id) = self { return summary.removing(id: id) }
             guard var answer else { return summary }
             guard answer.dismissedAt == nil else { return summary.removing(id: answer.id) }
-            if let current = summary.items.first(where: { $0.id == answer.id }), current.updatedAt > answer.updatedAt {
+            if let current = summary.items.first(where: { $0.id == answer.id }) {
+                guard current.updatedAt <= answer.updatedAt else { return summary }
+            } else if case .patch = self {
+                // Dismissed or finished meanwhile: the answer must not bring it back.
                 return summary
             }
             answer.hasDetails = answer.hasDetails || answer.detailsMarkdown?.isEmpty == false
