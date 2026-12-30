@@ -8,54 +8,41 @@ struct AgendaSheetView: View {
     @Bindable var store: DeskStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
-    @State private var newTaskTitle = ""
-    @State private var selectedDetail: AgendaDetail?
+    @State private var isNeedsYouExpanded = true
+    @State private var isTodayExpanded = true
+    @State private var isLiveWorkExpanded = true
+    @State private var sheet: AgendaSheet?
     @State private var isCalendarOpen = false
     /// Opens once the calendar is gone, as a view shows one sheet at a time.
-    @State private var detailAfterCalendar: AgendaDetail?
+    @State private var sheetAfterCalendar: AgendaSheet?
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    taskEntry
-                    agendaSection(title: "NEEDS YOU", tint: palette.blocked) {
+                VStack(alignment: .leading, spacing: 14) {
+                    AgendaNeedsYouSection(store: store, isExpanded: $isNeedsYouExpanded) {
                         ForEach(store.chrome.agenda.permissions) { prompt in
                             AgendaRow(title: PermissionRequestText(prompt: prompt), subtitle: prompt.spaceLabel, tint: palette.blocked) {
-                                selectedDetail = .permission(prompt)
+                                sheet = .detail(.permission(prompt))
                             }
                         }
+                        ApprovalsStackView(store: store)
                         ForEach(store.chrome.agenda.decisions) { decision in
                             AgendaRow(title: Text(MarkdownFeedSegment.previewText(of: decision.question)), subtitle: decision.space, tint: palette.accent) {
-                                selectedDetail = .decision(decision)
+                                sheet = .detail(.decision(decision))
                             }
-                        }
-                        ForEach(store.chrome.agenda.urgentReviewItems) { item in
-                            AgendaRow(title: Text(MarkdownFeedSegment.previewText(of: item.title)), subtitle: item.spaceLabel ?? "Urgent review", tint: palette.blocked) {
-                                selectedDetail = .review(item)
-                            }
-                        }
-                        if store.chrome.agenda.needsYouCount == 0 {
-                            emptyText("Nothing needs your attention")
                         }
                     }
 
-                    ApprovalsStackView(store: store)
+                    AgendaTodaySection(
+                        store: store,
+                        isExpanded: $isTodayExpanded,
+                        onOpen: { sheet = .item(id: $0.id) },
+                        onOpenReview: { sheet = .detail(.review($0)) },
+                        onOpenSpace: selectLiveWorkSpace
+                    )
 
-                    AgendaLiveWorkSection(store: store) { spaceKey in
-                        selectLiveWorkSpace(spaceKey)
-                    }
-
-                    agendaSection(title: "TODAY'S AGENDA", tint: palette.accent) {
-                        ForEach(store.chrome.agenda.agendaReviewItems) { item in
-                            AgendaRow(title: Text(MarkdownFeedSegment.previewText(of: item.title)), subtitle: item.subtitle ?? item.spaceLabel ?? "Daily task", tint: palette.accent) {
-                                selectedDetail = .review(item)
-                            }
-                        }
-                        if store.chrome.agenda.agendaReviewItems.isEmpty {
-                            emptyText("Your agenda is clear")
-                        }
-                    }
+                    AgendaLiveWorkSection(store: store, isExpanded: $isLiveWorkExpanded, onSelectSpace: selectLiveWorkSpace)
                 }
                 .padding(16)
             }
@@ -73,8 +60,8 @@ struct AgendaSheetView: View {
                 }
             }
             .sheet(isPresented: $isCalendarOpen) {
-                selectedDetail = detailAfterCalendar
-                detailAfterCalendar = nil
+                sheet = sheetAfterCalendar
+                sheetAfterCalendar = nil
             } content: {
                 SpaceCalendarView(
                     store: store,
@@ -83,44 +70,41 @@ struct AgendaSheetView: View {
                         selectLiveWorkSpace(key)
                     },
                     onOpenAgendaItem: { item in
-                        detailAfterCalendar = .review(item)
+                        sheetAfterCalendar = store.chrome.agenda.agendaItem(id: item.id) == nil ? .detail(.review(item)) : .item(id: item.id)
                         isCalendarOpen = false
                     },
                     onClose: { isCalendarOpen = false }
                 )
             }
-            .sheet(item: $selectedDetail) { detail in
-                AgendaDetailSheet(store: store, detail: detail, onOpenSpace: { spaceKey in
-                    selectedDetail = nil
-                    selectLiveWorkSpace(spaceKey)
-                }) { link in
-                    selectedDetail = nil
-                    dismiss()
-                    DispatchQueue.main.async {
-                        if let scheme = URL(string: link)?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                            if let url = URL(string: link) { UIApplication.shared.open(url) }
-                        } else {
-                            _ = store.openReviewQueueLink(link)
-                        }
-                    }
+            .sheet(item: $sheet) { shown in
+                switch shown {
+                case .item(let id):
+                    AgendaItemSheet(
+                        store: store, itemID: id, onOpenSpace: openSpaceFromDetail, onOpenFile: openLink,
+                        onClose: { sheet = nil }
+                    )
+                case .detail(let detail):
+                    AgendaDetailSheet(store: store, detail: detail, onOpenSpace: openSpaceFromDetail, onOpenLink: openLink)
                 }
             }
         }
     }
 
-    private var taskEntry: some View {
-        HStack(spacing: 8) {
-            TextField("Add to today's agenda", text: $newTaskTitle)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(addTask)
-            Button(action: addTask) {
-                Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 34, height: 34)
-                    .background(palette.accent, in: Circle())
-                    .foregroundStyle(.black)
+    private func openSpaceFromDetail(_ spaceKey: String) {
+        sheet = nil
+        selectLiveWorkSpace(spaceKey)
+    }
+
+    /// The preview comes up once the Agenda is gone, as a view shows one sheet at a time.
+    private func openLink(_ link: String) {
+        sheet = nil
+        dismiss()
+        DispatchQueue.main.async {
+            if let scheme = URL(string: link)?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                if let url = URL(string: link) { UIApplication.shared.open(url) }
+            } else {
+                _ = store.openReviewQueueLink(link)
             }
-            .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -128,70 +112,25 @@ struct AgendaSheetView: View {
         _ = store.selectSpace(byKey: spaceKey, tab: .feed)
         dismiss()
     }
-
-    private func agendaSection<Content: View>(title: String, tint: Color, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(palette.inkTertiary)
-                Spacer()
-            }
-            content()
-        }
-        .padding(12)
-        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.24), lineWidth: 1))
-    }
-
-    private func emptyText(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(palette.inkTertiary)
-            .padding(.vertical, 8)
-    }
-
-    private func addTask() {
-        let title = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
-        newTaskTitle = ""
-        Task {
-            if !(await store.createReviewTask(title: title)) {
-                newTaskTitle = title
-            }
-        }
-    }
 }
 
+/// Reads `store.chrome.liveWork` in its own observation scope. Stands last, below what the person planned (JND-215).
 private struct AgendaLiveWorkSection: View {
     let store: DeskStore
+    @Binding var isExpanded: Bool
     let onSelectSpace: (String) -> Void
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
         let liveWork = store.chrome.liveWork
-        let badgeTint = liveWork.activeCount > 0 ? palette.working : palette.inkTertiary
-        let badgeText = liveWork.activeCount > 0 ? "\(liveWork.activeCount) live" : "0"
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("LIVE WORK")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(palette.inkTertiary)
-                Spacer()
-                Text(badgeText)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(badgeTint)
-            }
-
-            if liveWork.isEmpty {
-                Text("No active work right now")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.inkTertiary)
-                    .padding(.vertical, 8)
-            } else {
+        // Nothing at all while it is quiet.
+        if !liveWork.isEmpty {
+            AgendaSectionCard(
+                title: "LIVE WORK",
+                countText: liveWork.activeCount > 0 ? "\(liveWork.activeCount) live" : "0",
+                tint: liveWork.activeCount > 0 ? palette.working : palette.inkTertiary,
+                isExpanded: $isExpanded
+            ) {
                 ForEach(liveWork.inMotion) { item in
                     Button {
                         onSelectSpace(item.spaceKey)
@@ -226,6 +165,7 @@ private struct AgendaLiveWorkSection: View {
                                 .foregroundStyle(palette.inkTertiary)
                                 .padding(.top, 4)
                         }
+                        .padding(.horizontal, AgendaMetrics.padding)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
@@ -234,12 +174,13 @@ private struct AgendaLiveWorkSection: View {
 
                 if !liveWork.finishedToday.isEmpty {
                     if !liveWork.inMotion.isEmpty {
-                        Divider().overlay(palette.hairline)
+                        Divider().overlay(palette.hairline).padding(.horizontal, AgendaMetrics.padding)
                     }
                     Text("COMPLETED TODAY")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundStyle(palette.inkTertiary)
-                        .padding(.top, 2)
+                        .padding(.horizontal, AgendaMetrics.padding)
+                        .padding(.top, 6)
 
                     ForEach(liveWork.finishedToday) { item in
                         Button {
@@ -275,6 +216,7 @@ private struct AgendaLiveWorkSection: View {
                                     .foregroundStyle(palette.inkTertiary)
                                     .padding(.top, 4)
                             }
+                            .padding(.horizontal, AgendaMetrics.padding)
                             .padding(.vertical, 5)
                             .contentShape(Rectangle())
                         }
@@ -283,9 +225,6 @@ private struct AgendaLiveWorkSection: View {
                 }
             }
         }
-        .padding(12)
-        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(badgeTint.opacity(0.24), lineWidth: 1))
     }
 
     private func dotColor(for state: LiveWorkState) -> Color {
@@ -317,6 +256,7 @@ private struct AgendaRow<Title: View>: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.inkTertiary)
             }
+            .padding(.horizontal, AgendaMetrics.padding)
             .padding(.vertical, 7)
             .contentShape(Rectangle())
         }
@@ -334,6 +274,19 @@ private enum AgendaDetail: Identifiable {
         case .permission(let value): return "permission:\(value.id)"
         case .decision(let value): return "decision:\(value.id)"
         case .review(let value): return "review:\(value.id)"
+        }
+    }
+}
+
+/// What the Agenda's one detail sheet shows.
+private enum AgendaSheet: Identifiable {
+    case detail(AgendaDetail)
+    case item(id: String)
+
+    var id: String {
+        switch self {
+        case .detail(let detail): return detail.id
+        case .item(let id): return "item:\(id)"
         }
     }
 }

@@ -671,7 +671,7 @@ private struct MacOperationsTopHeaderBar: View {
                     updateToolbarPill
                 }
 
-                // Same stored count as the rail's Needs You section (`chrome.agenda.needsYouCount`).
+                // Same stored count as the rail's Needs You section (`AgendaNeedsYouSection`).
                 let needsYouCount = chrome.queue.needsYouCount
                 if needsYouCount > 0 {
                     Button {

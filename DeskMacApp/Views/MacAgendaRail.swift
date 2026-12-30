@@ -6,18 +6,19 @@ import SwiftUI
 //
 // Observation scope (JND-114). The rail is expanded by default and stays mounted beside the live
 // Space Feed (and behind Roadmap), so its body must not re-run on streamed feed updates:
-// - Needs You and Today's Agenda read `store.chrome.agenda`, a stored slice assigned only when
-//   permissions, open decisions, review items or the privacy lock change.
+// - The rail and Today (`AgendaTodaySection`) read `store.chrome.agenda`, a stored slice assigned only when
+//   permissions, open decisions, objectives, review items or the privacy lock change.
+// - The Needs You count (`AgendaNeedsYouSection`) reads `store.chrome.queue`, as the header badge does.
+// - Approvals (`MacApprovalsStack`, in Needs You) read `store.chrome.approvals` in their own observation scope.
 // - Live Work (`MacRailLiveWorkSection`) reads `store.chrome.liveWork` in its own observation
 //   scope, assigned only when active/completed Space work summaries or privacy state change.
-// - Approvals (`MacApprovalsStack`) reads `store.chrome.approvals` in its own observation scope.
 // - Telemetry and the Live Voice marker live in child views with their own observation.
 //
 // Allow / Approve / Deny go through `DeskUndoableActionQueue`: a ~2.8 s window with an inline Undo
 // toast (Undo button or Esc), carried over from the retired Queue view's A/R hotkeys.
 
-/// A Needs You or Today's Agenda row. File scope and Sendable payloads only, so it carries no actor
-/// isolation into `Identifiable`.
+/// A Needs You row, or a Today row that is no Agenda v2 item. File scope and Sendable payloads only, so it
+/// carries no actor isolation into `Identifiable`.
 private enum MacAgendaRailRow: Identifiable {
     case permission(PermissionPrompt)
     case decision(DecisionCard)
@@ -30,12 +31,17 @@ private enum MacAgendaRailRow: Identifiable {
         case .review(let value): return "review:\(value.id)"
         }
     }
+}
 
-    var searchableText: String {
+/// What the rail's one sheet shows.
+private enum MacAgendaSheet: Identifiable {
+    case row(MacAgendaRailRow)
+    case item(id: String)
+
+    var id: String {
         switch self {
-        case .permission(let value): return "\(value.spaceLabel) \(value.promptText)"
-        case .decision(let value): return "\(value.space) \(value.question) \(value.text)"
-        case .review(let value): return "\(value.title) \(value.subtitle ?? "") \(value.spaceLabel ?? "")"
+        case .row(let row): return row.id
+        case .item(let id): return "item:\(id)"
         }
     }
 }
@@ -46,57 +52,42 @@ struct MacAgendaRail: View {
     @Environment(\.deskPalette) private var palette
 
     @State private var isLiveWorkExpanded = true
-    @State private var isAgendaExpanded = true
+    @State private var isTodayExpanded = true
     @State private var inFlightActionIDs: Set<String> = []
     @State private var responseDrafts: [String: String] = [:]
-    @State private var newTaskTitle = ""
     @State private var undoQueue = DeskUndoableActionQueue()
-    @State private var selectedRow: MacAgendaRailRow?
+    @State private var sheet: MacAgendaSheet?
     @State private var isCalendarOpen = false
     /// Opens once the calendar is gone, as a view shows one sheet at a time.
-    @State private var rowAfterCalendar: MacAgendaRailRow?
+    @State private var sheetAfterCalendar: MacAgendaSheet?
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacAgendaRail")
         let agenda = store.chrome.agenda
-        let needs: [MacAgendaRailRow] = Self.needsRows(agenda)
-        let todays: [MacAgendaRailRow] = agenda.agendaReviewItems.map { MacAgendaRailRow.review($0) }
 
         VStack(spacing: 0) {
             railHeader
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    newTaskField
-
-                    railSection(
-                        title: "NEEDS YOU",
-                        countText: "\(agenda.needsYouCount)",
-                        color: palette.blocked,
-                        expanded: $router.isAgendaNeedsYouExpanded
-                    ) {
-                        ForEach(needs) { row in
-                            agendaRow(row)
-                        }
+                    AgendaNeedsYouSection(store: store, isExpanded: $router.isAgendaNeedsYouExpanded) {
+                        ForEach(agenda.permissions) { permissionRow($0) }
+                        MacApprovalsStack(store: store)
+                        ForEach(agenda.decisions) { decisionRow($0) }
                     }
 
-                    MacApprovalsStack(store: store)
+                    AgendaTodaySection(
+                        store: store,
+                        isExpanded: $isTodayExpanded,
+                        onOpen: { sheet = .item(id: $0.id) },
+                        onOpenReview: { sheet = .row(.review($0)) },
+                        onOpenSpace: openSpace
+                    )
 
                     MacRailLiveWorkSection(
                         store: store,
                         expanded: $isLiveWorkExpanded,
                         onOpenSpace: openSpace
                     )
-
-                    railSection(
-                        title: "TODAY'S AGENDA",
-                        countText: "\(agenda.agendaReviewItems.count)",
-                        color: palette.accent,
-                        expanded: $isAgendaExpanded
-                    ) {
-                        ForEach(todays) { row in
-                            agendaRow(row)
-                        }
-                    }
                 }
                 .padding(10)
             }
@@ -122,8 +113,8 @@ struct MacAgendaRail: View {
         }
         .accessibilityIdentifier("desk.telemetry-agenda-rail")
         .sheet(isPresented: $isCalendarOpen) {
-            selectedRow = rowAfterCalendar
-            rowAfterCalendar = nil
+            sheet = sheetAfterCalendar
+            sheetAfterCalendar = nil
         } content: {
             SpaceCalendarView(
                 store: store,
@@ -132,7 +123,7 @@ struct MacAgendaRail: View {
                     openSpace(key)
                 },
                 onOpenAgendaItem: { item in
-                    rowAfterCalendar = .review(item)
+                    sheetAfterCalendar = store.chrome.agenda.agendaItem(id: item.id) == nil ? .row(.review(item)) : .item(id: item.id)
                     isCalendarOpen = false
                 },
                 onClose: { isCalendarOpen = false }
@@ -141,69 +132,96 @@ struct MacAgendaRail: View {
             .environment(\.deskPalette, palette)
             .preferredColorScheme(palette.isDark ? .dark : .light)
         }
-        .sheet(item: $selectedRow) { row in
-            MacAgendaDetailSheet(
-                store: store,
-                router: router,
-                row: row,
-                initialReply: responseDrafts[row.id] ?? "",
-                isReplyBusy: inFlightActionIDs.contains(row.id),
-                onDismiss: { selectedRow = nil },
-                onAllow: {
-                    if case .permission(let prompt) = row {
-                        scheduleDecisive(id: "permission:\(prompt.id)", label: "Allow · \(prompt.spaceLabel)", failure: "Could not allow that request.") {
-                            await store.respondToPermission(prompt, responseText: "allow_once")
-                        }
-                    }
-                },
-                onDeny: {
-                    switch row {
-                    case .permission(let prompt):
-                        scheduleDecisive(id: "permission:\(prompt.id)", label: "Deny · \(prompt.spaceLabel)", failure: "Could not deny that request.") {
-                            await store.respondToPermission(prompt, responseText: "deny")
-                        }
-                    case .decision(let card):
-                        scheduleDecisive(id: "decision:\(card.id)", label: "Deny · \(card.space)", failure: "Could not send that answer.") {
-                            await store.answerDecision(card, yes: false, customAnswer: "No")
-                        }
-                    case .review(let item):
-                        runAction(id: "review:\(item.id):dismiss", failure: "Could not dismiss that task.") {
-                            await store.setReviewItemStatus(id: item.id, status: .dismissed)
-                        }
-                    }
-                },
-                onApprove: {
-                    if case .decision(let card) = row {
-                        scheduleDecisive(id: "decision:\(card.id)", label: "Approve · \(card.space)", failure: "Could not send that answer.") {
-                            await store.answerDecision(card, yes: true)
-                        }
-                    }
-                },
-                onReply: { text in
-                    if case .permission(let prompt) = row {
-                        // Kept as the row's draft until it is delivered, so a failure loses nothing.
-                        responseDrafts[row.id] = text
-                        runAction(id: row.id, failure: "Could not send that reply.") {
-                            await store.respondToPermission(prompt, responseText: text)
-                        } onSuccess: {
-                            responseDrafts.removeValue(forKey: row.id)
-                        }
-                    }
-                },
-                onComplete: {
-                    if case .review(let item) = row {
-                        runAction(id: "review:\(item.id):done", failure: "Could not check off that task.") {
-                            await store.setReviewItemStatus(id: item.id, status: .done)
-                        }
-                    }
+        .sheet(item: $sheet) { sheet in
+            Group {
+                switch sheet {
+                case .row(let row): detailSheet(row)
+                case .item(let id): itemSheet(id)
                 }
-            )
-                .environment(\.deskPalette, palette)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
+            }
+            .environment(\.deskPalette, palette)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
         }
     }
 
-    // MARK: Header and new task
+    // MARK: Sheets
+
+    private func itemSheet(_ id: String) -> some View {
+        AgendaItemSheet(
+            store: store,
+            itemID: id,
+            onOpenSpace: { key in
+                sheet = nil
+                openSpace(key)
+            },
+            onOpenFile: { link in
+                // The preview opens behind this sheet, and may hide the rail that shows it.
+                if store.openReviewQueueLink(link) { sheet = nil }
+            },
+            onClose: { sheet = nil }
+        )
+    }
+
+    private func detailSheet(_ row: MacAgendaRailRow) -> some View {
+        MacAgendaDetailSheet(
+            store: store,
+            router: router,
+            row: row,
+            initialReply: responseDrafts[row.id] ?? "",
+            isReplyBusy: inFlightActionIDs.contains(row.id),
+            onDismiss: { sheet = nil },
+            onAllow: {
+                if case .permission(let prompt) = row {
+                    scheduleDecisive(id: "permission:\(prompt.id)", label: "Allow · \(prompt.spaceLabel)", failure: "Could not allow that request.") {
+                        await store.respondToPermission(prompt, responseText: "allow_once")
+                    }
+                }
+            },
+            onDeny: {
+                switch row {
+                case .permission(let prompt):
+                    scheduleDecisive(id: "permission:\(prompt.id)", label: "Deny · \(prompt.spaceLabel)", failure: "Could not deny that request.") {
+                        await store.respondToPermission(prompt, responseText: "deny")
+                    }
+                case .decision(let card):
+                    scheduleDecisive(id: "decision:\(card.id)", label: "Deny · \(card.space)", failure: "Could not send that answer.") {
+                        await store.answerDecision(card, yes: false, customAnswer: "No")
+                    }
+                case .review(let item):
+                    runAction(id: "review:\(item.id):dismiss", failure: "Could not dismiss that task.") {
+                        await store.setReviewItemStatus(id: item.id, status: .dismissed)
+                    }
+                }
+            },
+            onApprove: {
+                if case .decision(let card) = row {
+                    scheduleDecisive(id: "decision:\(card.id)", label: "Approve · \(card.space)", failure: "Could not send that answer.") {
+                        await store.answerDecision(card, yes: true)
+                    }
+                }
+            },
+            onReply: { text in
+                if case .permission(let prompt) = row {
+                    // Kept as the row's draft until it is delivered, so a failure loses nothing.
+                    responseDrafts[row.id] = text
+                    runAction(id: row.id, failure: "Could not send that reply.") {
+                        await store.respondToPermission(prompt, responseText: text)
+                    } onSuccess: {
+                        responseDrafts.removeValue(forKey: row.id)
+                    }
+                }
+            },
+            onComplete: {
+                if case .review(let item) = row {
+                    runAction(id: "review:\(item.id):done", failure: "Could not check off that task.") {
+                        await store.setReviewItemStatus(id: item.id, status: .done)
+                    }
+                }
+            }
+        )
+    }
+
+    // MARK: Header
 
     private var railHeader: some View {
         HStack(spacing: 7) {
@@ -233,89 +251,7 @@ struct MacAgendaRail: View {
         .overlay(alignment: .bottom) { Rectangle().fill(palette.hairline).frame(height: 1) }
     }
 
-    private var newTaskField: some View {
-        HStack(spacing: 6) {
-            TextField("Add to today's agenda", text: $newTaskTitle)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundStyle(palette.inkPrimary)
-                .onSubmit(createTask)
-            Button(action: createTask) {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || inFlightActionIDs.contains("create-task"))
-            .help("Add a manual task to today's agenda")
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
-    }
-
-    private func createTask() {
-        let title = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
-        // The typed title stays until the server accepts the task, so a failure loses nothing.
-        runAction(id: "create-task", failure: "Could not add that task.") {
-            await store.createReviewTask(title: title)
-        } onSuccess: {
-            if newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines) == title {
-                newTaskTitle = ""
-            }
-        }
-    }
-
-    // MARK: Sections and rows
-
-    private func railSection<Content: View>(
-        title: String,
-        countText: String,
-        color: Color,
-        expanded: Binding<Bool>,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(spacing: 0) {
-            Button { expanded.wrappedValue.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.inkTertiary)
-                    Circle().fill(color).frame(width: 6, height: 6)
-                    Text(title)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(palette.inkSecondary)
-                    Text(countText)
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(color)
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if expanded.wrappedValue { content() }
-        }
-        .background(palette.surfaceElevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private func agendaRow(_ row: MacAgendaRailRow) -> some View {
-        switch row {
-        case .permission(let prompt):
-            permissionRow(prompt)
-        case .decision(let card):
-            decisionRow(card)
-        case .review(let item):
-            reviewRow(item)
-        }
-    }
+    // MARK: Needs You rows
 
     private func permissionRow(_ prompt: PermissionPrompt) -> some View {
         let actionID = "permission:\(prompt.id)"
@@ -342,7 +278,7 @@ struct MacAgendaRail: View {
                                 await store.respondToPermission(prompt, responseText: "allow_once")
                             }
                         },
-                        onReview: { selectedRow = .permission(prompt) },
+                        onReview: { sheet = .row(.permission(prompt)) },
                         onDeny: {
                             scheduleDecisive(id: actionID, label: "Deny · \(prompt.spaceLabel)", failure: "Could not deny that request.") {
                                 await store.respondToPermission(prompt, responseText: "deny")
@@ -370,7 +306,7 @@ struct MacAgendaRail: View {
         .padding(8)
         .help(prompt.promptText)
         .contentShape(Rectangle())
-        .onTapGesture { selectedRow = .permission(prompt) }
+        .onTapGesture { sheet = .row(.permission(prompt)) }
     }
 
     private func decisionRow(_ card: DecisionCard) -> some View {
@@ -433,48 +369,7 @@ struct MacAgendaRail: View {
         .padding(8)
         .help(card.text.isEmpty ? card.question : "\(card.question)\n\n\(card.text)")
         .contentShape(Rectangle())
-        .onTapGesture { selectedRow = .decision(card) }
-    }
-
-    private func reviewRow(_ item: ReviewQueueItem) -> some View {
-        let actionID = "review:\(item.id)"
-        return HStack(alignment: .top, spacing: 7) {
-            Button {
-                runAction(id: actionID, failure: "Could not check off that task.") {
-                    await store.setReviewItemStatus(id: item.id, status: .done)
-                }
-            } label: {
-                Image(systemName: "circle")
-                    .font(.system(size: 12))
-                    .foregroundStyle(item.priority == .high ? palette.blocked : palette.accent)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(inFlightActionIDs.contains(actionID))
-            .help("Mark done")
-
-            Button {
-                if let spaceKey = item.spaceId { openSpace(spaceKey) }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(2)
-                    Text(item.subtitle ?? item.spaceLabel ?? "Daily task")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(8)
-        .contentShape(Rectangle())
-        .onTapGesture { selectedRow = .review(item) }
+        .onTapGesture { sheet = .row(.decision(card)) }
     }
 
     private var pendingRowNote: some View {
@@ -531,19 +426,6 @@ struct MacAgendaRail: View {
     }
 
     // MARK: Actions
-
-    private static func needsRows(_ agenda: DeskAgendaQueue) -> [MacAgendaRailRow] {
-        var rows: [MacAgendaRailRow] = []
-        rows.reserveCapacity(agenda.needsYouCount)
-        for prompt in agenda.permissions { rows.append(.permission(prompt)) }
-        for card in agenda.decisions { rows.append(.decision(card)) }
-        for item in agenda.urgentReviewItems { rows.append(.review(item)) }
-        return rows
-    }
-
-    private static func matches(_ text: String, _ query: String) -> Bool {
-        query.isEmpty || text.lowercased().contains(query)
-    }
 
     private func openSpace(_ key: String) {
         router.selectSpace(byKey: key, store: store, tab: .feed)
@@ -617,7 +499,7 @@ struct MacAgendaRail: View {
 // MARK: - Rail pieces with their own observation scope
 
 /// Reads `store.chrome.liveWork` in its own observation scope so active/completed Space updates
-/// never re-run the Needs You or Today's Agenda rows.
+/// never re-run the Needs You or Today rows. Stands last, below what the person planned (JND-215).
 private struct MacRailLiveWorkSection: View {
     let store: DeskStore
     @Binding var expanded: Bool
@@ -626,70 +508,42 @@ private struct MacRailLiveWorkSection: View {
 
     var body: some View {
         let liveWork = store.chrome.liveWork
-        let badgeColor = liveWork.activeCount > 0 ? palette.working : palette.inkTertiary
-        let countText = liveWork.activeCount > 0 ? "\(liveWork.activeCount) live" : "0"
+        // Nothing at all while it is quiet.
+        if !liveWork.isEmpty {
+            AgendaSectionCard(
+                title: "LIVE WORK",
+                countText: liveWork.activeCount > 0 ? "\(liveWork.activeCount) live" : "0",
+                tint: liveWork.activeCount > 0 ? palette.working : palette.inkTertiary,
+                isExpanded: $expanded
+            ) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(liveWork.inMotion) { item in
+                        inMotionRow(item)
+                    }
 
-        VStack(spacing: 0) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.inkTertiary)
-                    Circle().fill(badgeColor).frame(width: 6, height: 6)
-                    Text("LIVE WORK")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(palette.inkSecondary)
-                    Text(countText)
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(badgeColor)
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if expanded {
-                if liveWork.isEmpty {
-                    Text("No active work right now")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.inkTertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(liveWork.inMotion) { item in
-                            inMotionRow(item)
-                        }
-
-                        if !liveWork.finishedToday.isEmpty {
-                            if !liveWork.inMotion.isEmpty {
-                                Rectangle()
-                                    .fill(palette.hairline)
-                                    .frame(height: 1)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                            }
-                            Text("COMPLETED TODAY")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(palette.inkTertiary)
+                    if !liveWork.finishedToday.isEmpty {
+                        if !liveWork.inMotion.isEmpty {
+                            Rectangle()
+                                .fill(palette.hairline)
+                                .frame(height: 1)
                                 .padding(.horizontal, 8)
-                                .padding(.top, liveWork.inMotion.isEmpty ? 2 : 4)
-                                .padding(.bottom, 2)
+                                .padding(.vertical, 4)
+                        }
+                        Text("COMPLETED TODAY")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(palette.inkTertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, liveWork.inMotion.isEmpty ? 2 : 4)
+                            .padding(.bottom, 2)
 
-                            ForEach(liveWork.finishedToday) { item in
-                                finishedRow(item)
-                            }
+                        ForEach(liveWork.finishedToday) { item in
+                            finishedRow(item)
                         }
                     }
                 }
             }
+            .accessibilityIdentifier("desk.agenda-live-work-section")
         }
-        .background(palette.surfaceElevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1))
-        .accessibilityIdentifier("desk.agenda-live-work-section")
     }
 
     private func inMotionRow(_ item: LiveWorkItem) -> some View {

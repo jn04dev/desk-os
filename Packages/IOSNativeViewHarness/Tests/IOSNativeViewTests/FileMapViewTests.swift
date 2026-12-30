@@ -166,7 +166,7 @@ final class FileMapViewTests: XCTestCase {
 
 /// What VoiceOver would use. SwiftUI only builds its elements while something asks for them.
 @MainActor
-private enum Accessibility {
+enum Accessibility {
     /// False when the simulator has no such switch.
     static func turnOn() -> Bool {
         let root = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? ""
