@@ -33,6 +33,8 @@ public struct FileMapOptics: Sendable, Equatable {
     /// The zoom goes below this only when a long row or a big map needs it to fit.
     public static let softMinimumZoom = 0.12
     public static let hardMinimumZoom = 0.06
+    /// The opening view does not shrink further than this to fit a big map: project names stop being readable.
+    static let readableMinimumZoom = 0.2
     public static let maximumZoom = 2.2
     public static let indexWidth = 420.0
 
@@ -83,7 +85,10 @@ public struct FileMapOptics: Sendable, Equatable {
         func bounded(_ zoom: Double) -> Double { min(maximum, max(Self.hardMinimumZoom, zoom)) }
         var zoom = bounded(min(fitX, fitY))
         if let readable, zoom < readable.least {
-            zoom = bounded(min(box.width > 4 * geometry.width ? max(fitX, fitY) : fitX, readable.use))
+            let fitted = box.width > 4 * geometry.width ? max(fitX, fitY) : fitX
+            // Many projects fit neither way without becoming specks (JND-210): then it starts readable at the
+            // first one and runs off right and below.
+            zoom = bounded(min(fitted < Self.readableMinimumZoom ? readable.use : fitted, readable.use))
         }
         return FileMapCamera(
             x: box.width * zoom > roomX + 1

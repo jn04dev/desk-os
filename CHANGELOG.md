@@ -10,7 +10,16 @@ After an edit, run `python3 scripts/release_notes.py sync`, which copies this fi
 **Updates & Changelog**
 - Changelog in Mac Settings follows Desk's light or dark theme.
 
+**Files & Previews**
+- File Map opens on readable projects, not tiny dots.
+- File Map recovers when a load fails or times out.
+- Roadmap and File Map now open from Full Width preview.
+
 ### Improvements
+**Files & Previews**
+- The Files button is now called File Map.
+- Scrolling over File Map zooms; drag to move it.
+
 **Updates & Changelog**
 - Mac update window is wider, taller and easier to read.
 - Release notes group changes by area inside each category.

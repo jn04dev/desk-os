@@ -7,7 +7,7 @@ enum NavigationShelfSection: String, CaseIterable, Identifiable {
 
     var displayTitle: String { self == .queue ? "Agenda" : rawValue }
     case roadmap = "Roadmap"
-    case files = "Files"
+    case files = "File Map"
     case fleet = "Fleet"
 
     var id: String { rawValue }
@@ -22,7 +22,7 @@ final class NavigationShelfState {
     var section: NavigationShelfSection = .spaces
 }
 
-/// Lean 5-destination left slide-out navigation shelf (`Spaces`, `Queue`, `Roadmap`, `Files`, `Fleet`)
+/// Lean 5-destination left slide-out navigation shelf (`Spaces`, `Queue`, `Roadmap`, `File Map`, `Fleet`)
 /// with anchored Settings, Bookmarks, and Theme controls.
 struct NavigationShelfView: View {
     @Bindable var store: DeskStore

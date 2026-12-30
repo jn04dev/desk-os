@@ -2,7 +2,7 @@ import AppKit
 import DeskCore
 import SwiftUI
 
-/// The Files destination: every file worth opening across every project, on the File Map (JND-188) with its
+/// The File Map destination: every file worth opening across every project, on the File Map (JND-188) with its
 /// Index (Master File Index, JND-148). Its state lives in `store.masterFiles`, so the map, search and loaded
 /// files survive a visit to another destination.
 struct MacMasterFilesView: View {
@@ -49,7 +49,7 @@ struct MacMasterFilesView: View {
             }
         } else if files.map.scene.projects.isEmpty {
             if files.isLoading || files.status == .loading {
-                ProgressView("Loading files...")
+                ProgressView("Loading File Map...")
             } else {
                 VStack(spacing: 14) {
                     ContentUnavailableView(

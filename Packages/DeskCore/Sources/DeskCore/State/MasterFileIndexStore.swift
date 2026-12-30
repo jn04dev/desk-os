@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// What the Files destination can show right now.
+/// What the File Map destination can show right now.
 public enum MasterFileIndexStatus: Sendable, Equatable {
     /// Nothing asked for yet, or the first answer is on its way.
     case loading
@@ -18,11 +18,11 @@ public enum MasterFileIndexStatus: Sendable, Equatable {
         case .loading, .ready:
             return nil
         case .unsupportedServer:
-            return ("Files need a newer Desk Server", "Update Desk Server to enable Master File Index")
+            return ("File Map needs a newer Desk Server", "Update Desk Server to enable Master File Index")
         case .locked:
-            return ("Files are locked", "Unlock local access on your Mac to browse indexed files")
+            return ("File Map is locked", "Unlock local access on your Mac to browse indexed files")
         case .failed(let message):
-            return ("Files could not be loaded", message)
+            return ("File Map could not be loaded", "\(message)\nCheck that Desk Server is running, then try again.")
         }
     }
 }
@@ -87,7 +87,8 @@ public final class MasterFileIndexStore {
     @ObservationIgnored private var fetchGeneration: UInt64 = 0
     /// A rescan the user asked for that no answer has covered yet: a search typed meanwhile must not lose it.
     @ObservationIgnored private var owesRescan = false
-    /// The whole index was asked for once, because a file moved on the map was not on the first page.
+    /// The whole index was asked for, because a file moved on the map was not on the first page. It is asked
+    /// once: false again only when that request failed.
     @ObservationIgnored private var hasFetchedForMap = false
 
     /// `defaults` keeps the map's arrangement on this device; nil keeps it in memory.
@@ -139,6 +140,8 @@ public final class MasterFileIndexStore {
     @discardableResult
     public func load(rescan: Bool = false) -> Task<Void, Never> {
         if rescan { owesRescan = true }
+        // Trying again after an error shows that it is loading, not the old error.
+        if case .failed = status { status = .loading }
         return fetch(after: nil)
     }
 
@@ -200,6 +203,8 @@ public final class MasterFileIndexStore {
         } catch {
             guard generation == fetchGeneration else { return }
             isLoading = false
+            // The whole index did not arrive, so moved files may still be missing: the next answer asks again.
+            if requestedLimit == Self.maxLimit, answeredLimit < Self.maxLimit { hasFetchedForMap = false }
             limit = answeredLimit
             if latest == nil {
                 status = .failed(error.localizedDescription)

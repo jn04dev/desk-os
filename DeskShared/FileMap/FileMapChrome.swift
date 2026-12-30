@@ -209,7 +209,7 @@ struct FileMapHeader: View {
             }
             .buttonStyle(FileMapButtonStyle(ink: ink, role: .quiet, height: barButtonHeight))
             .help("Scan for new files (⌘R)")
-            .accessibilityLabel("Refresh files")
+            .accessibilityLabel("Refresh File Map")
             #endif
         }
         .padding(4)
