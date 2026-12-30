@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Puts Desk Server and the Node that runs it into a Desk.app (JND-207):
+# Puts Desk Server, the Node that runs it (JND-207) and the Herdr that runs the agents (JND-216) into a Desk.app:
 #
 #   Contents/Helpers/node                       Node for Apple silicon, signed with Config/NodeHelper.entitlements
+#   Contents/Helpers/herdr                      Herdr for Apple silicon, signed without any entitlement
 #   Contents/Resources/desk-server/server.mjs   Desk Server in one file
-#   Contents/Resources/backend-licenses/        the licences of Node, Desk Server and its packages
+#   Contents/Resources/backend-licenses/        the licences of Node, Herdr, Desk Server and all their packages
 #   Contents/Resources/backend-manifest.json    the list of these files with their checksums
 #
 # Usage: embed-backend.sh <Desk.app>
-#   CODESIGN_IDENTITY    who signs Node; ad-hoc ("-") when not set
+#   CODESIGN_IDENTITY    who signs Node and Herdr; ad-hoc ("-") when not set
 #   DESK_SERVER_SOURCE   a local desk-server repository to take the pinned commit from instead of GitHub
 #   DESK_BACKEND_CACHE   where downloads stay between builds
 #
-# Which Node and which Desk Server is decided only by Config/backend-pins.json. Needs Node 24 or newer and pnpm.
+# Only Config/backend-pins.json decides which Node, Herdr and Desk Server. Needs Node 24 or newer and pnpm.
+# Config/licenses/herdr.txt belongs to one Herdr version: collect-herdr-licenses.py makes it.
 # Sign the app after this, never before: these files are part of what its signature covers.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,25 +32,36 @@ CONTENTS="$(cd "$1/Contents" && pwd)"
 NODE_VERSION="$(pin node version)"
 NODE_URL="$(pin node url)"
 NODE_SHA256="$(pin node sha256)"
+HERDR_VERSION="$(pin herdr version)"
+HERDR_URL="$(pin herdr url)"
+HERDR_SHA256="$(pin herdr sha256)"
+HERDR_LICENSE="${ROOT_DIR}/Config/licenses/herdr.txt"
 SERVER_REPOSITORY="$(pin server repository)"
 SERVER_COMMIT="$(pin server commit)"
 [[ "${SERVER_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || fail "the pinned desk-server commit is not a full commit ID"
+[[ "$(head -n 1 "${HERDR_LICENSE}")" == "Desk contains Herdr ${HERDR_VERSION}, "* ]] \
+  || fail "Config/licenses/herdr.txt is not for Herdr ${HERDR_VERSION}: run collect-herdr-licenses.py"
 
 mkdir -p "${CACHE_DIR}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/desk-backend.XXXXXX")"
 trap 'rm -rf "${WORK_DIR:?}"' EXIT
 
-# --- Node -------------------------------------------------------------------------------------------------------------
+# --- Node and Herdr ---------------------------------------------------------------------------------------------------
+
+matches() { [[ -f "$1" && "$(shasum -a 256 "$1" | cut -d ' ' -f 1)" == "$2" ]]; }
+download() { # <what> <address> <checksum> <file in the cache>
+  if matches "$4" "$3"; then return; fi
+  echo "[backend] Downloading $1 for Apple silicon..."
+  curl --fail --silent --show-error --location --proto '=https' --retry 3 --output "${WORK_DIR}/download" "$2"
+  matches "${WORK_DIR}/download" "$3" || fail "the downloaded $1 does not have the pinned checksum"
+  mv "${WORK_DIR}/download" "$4"
+}
 
 NODE_NAME="node-v${NODE_VERSION}-darwin-arm64"
 NODE_ARCHIVE="${CACHE_DIR}/${NODE_NAME}.tar.gz"
-matches_pin() { [[ -f "$1" && "$(shasum -a 256 "$1" | cut -d ' ' -f 1)" == "${NODE_SHA256}" ]]; }
-if ! matches_pin "${NODE_ARCHIVE}"; then
-  echo "[backend] Downloading Node ${NODE_VERSION} for Apple silicon..."
-  curl --fail --silent --show-error --location --proto '=https' --retry 3 --output "${WORK_DIR}/node.tar.gz" "${NODE_URL}"
-  matches_pin "${WORK_DIR}/node.tar.gz" || fail "the downloaded Node does not have the pinned checksum"
-  mv "${WORK_DIR}/node.tar.gz" "${NODE_ARCHIVE}"
-fi
+HERDR_FILE="${CACHE_DIR}/herdr-v${HERDR_VERSION}-macos-aarch64"
+download "Node ${NODE_VERSION}" "${NODE_URL}" "${NODE_SHA256}" "${NODE_ARCHIVE}"
+download "Herdr ${HERDR_VERSION}" "${HERDR_URL}" "${HERDR_SHA256}" "${HERDR_FILE}"
 mkdir "${WORK_DIR}/node"
 tar -xzf "${NODE_ARCHIVE}" -C "${WORK_DIR}/node" --strip-components 1 "${NODE_NAME}/bin/node" "${NODE_NAME}/LICENSE"
 
@@ -78,25 +91,28 @@ LICENSES="${CONTENTS}/Resources/backend-licenses"
 rm -rf "${CONTENTS:?}/Helpers" "${CONTENTS:?}/Resources/desk-server" "${LICENSES}" "${CONTENTS:?}/Resources/backend-manifest.json"
 mkdir -p "${CONTENTS}/Helpers" "${CONTENTS}/Resources/desk-server" "${LICENSES}"
 install -m 0755 "${WORK_DIR}/node/bin/node" "${CONTENTS}/Helpers/node"
+install -m 0755 "${HERDR_FILE}" "${CONTENTS}/Helpers/herdr"
 install -m 0644 "${WORK_DIR}/out/server.mjs" "${CONTENTS}/Resources/desk-server/server.mjs"
 install -m 0644 "${WORK_DIR}/node/LICENSE" "${LICENSES}/node.txt"
+install -m 0644 "${HERDR_LICENSE}" "${LICENSES}/herdr.txt"
 install -m 0644 "${WORK_DIR}/out/licenses/desk-server.txt" "${WORK_DIR}/out/licenses/packages.txt" "${LICENSES}/"
 
-echo "[backend] Signing Node (${SIGN_IDENTITY})..."
-SIGN_ARGS=(--force --options runtime --identifier dev.jn04.desk.node --entitlements "${ROOT_DIR}/Config/NodeHelper.entitlements")
+echo "[backend] Signing Node and Herdr (${SIGN_IDENTITY})..."
+SIGN_ARGS=(--force --options runtime --sign "${SIGN_IDENTITY}")
 [[ "${SIGN_IDENTITY}" == "-" ]] || SIGN_ARGS+=(--timestamp)
-codesign "${SIGN_ARGS[@]}" --sign "${SIGN_IDENTITY}" "${CONTENTS}/Helpers/node"
+codesign "${SIGN_ARGS[@]}" --identifier dev.jn04.desk.node --entitlements "${ROOT_DIR}/Config/NodeHelper.entitlements" "${CONTENTS}/Helpers/node"
+codesign "${SIGN_ARGS[@]}" --identifier dev.jn04.desk.herdr "${CONTENTS}/Helpers/herdr"
 
-# After the signature, which changes the file.
-python3 - "${CONTENTS}" "${NODE_VERSION}" "${SERVER_COMMIT}" "${WORK_DIR}/out/packages.json" <<'PY'
+# After the signatures, which change the files.
+python3 - "${CONTENTS}" "${NODE_VERSION}" "${HERDR_VERSION}" "${SERVER_COMMIT}" "${WORK_DIR}/out/packages.json" <<'PY'
 import hashlib
 import json
 import pathlib
 import sys
 
 contents = pathlib.Path(sys.argv[1])
-node_version, commit = sys.argv[2:4]
-packages = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+node_version, herdr_version, commit = sys.argv[2:5]
+packages = json.loads(pathlib.Path(sys.argv[5]).read_text(encoding="utf-8"))
 
 
 def entry(path, kind):
@@ -108,11 +124,12 @@ licenses = sorted((contents / "Resources/backend-licenses").iterdir())
 manifest = {
     "schema": 1,
     # The server's own checksum too: the same commit can be packed in another way.
-    "build": f"{commit[:12]}-{server['sha256'][:8]}-node{node_version}",
+    "build": f"{commit[:12]}-{server['sha256'][:8]}-node{node_version}-herdr{herdr_version}",
     "nodeVersion": node_version,
+    "herdrVersion": herdr_version,
     "serverCommit": commit,
     "packages": packages,
-    "files": [entry("Helpers/node", "helper"), server]
+    "files": [entry("Helpers/node", "helper"), entry("Helpers/herdr", "helper"), server]
     + [entry(str(file.relative_to(contents)), "data") for file in licenses],
 }
 (contents / "Resources/backend-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

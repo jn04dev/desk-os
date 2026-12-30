@@ -1,12 +1,14 @@
+import CryptoKit
 import Darwin
 import DeskCore
 import Foundation
 
 /// The real Mac behind `EmbeddedBackendManager` (JND-207).
 struct MacBackendSystem: BackendSystem {
-    /// Node and Desk Server inside this Desk.app.
+    /// Node, Herdr and Desk Server inside this Desk.app.
     struct Payload: Sendable {
         let node: URL
+        let herdr: URL
         let server: URL
         let build: String
         let serverCommit: String
@@ -17,6 +19,7 @@ struct MacBackendSystem: BackendSystem {
             let contents = app.resolvingSymlinksInPath().appendingPathComponent("Contents", isDirectory: true)
             guard let manifest = try? BackendBundle.manifest(contentsFolder: contents) else { return nil }
             node = contents.appendingPathComponent(BackendBundle.nodePath)
+            herdr = contents.appendingPathComponent(BackendBundle.herdrPath)
             server = contents.appendingPathComponent(BackendBundle.serverPath)
             build = manifest.build
             serverCommit = manifest.serverCommit
@@ -57,8 +60,16 @@ struct MacBackendSystem: BackendSystem {
     // MARK: - Facts
 
     var bundledBuild: String? { payload?.build }
-    /// Where Herdr answers unless told otherwise. Desk does not pass on a variable that says otherwise.
-    var herdrSocket: String { home.appendingPathComponent(".config/herdr/herdr.sock").path }
+    /// Where the Herdr of the built-in server answers: in a session of its own, as Desk Server names it, and never in
+    /// the default one, which belongs to a Herdr that the person installed.
+    var herdrSocket: String {
+        let folder = files.stateFolder.path
+        var session = "desk-embedded"
+        if folder != home.appendingPathComponent(".desk-v2").path {
+            session += "-" + SHA256.hash(data: Data(folder.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        }
+        return home.appendingPathComponent(".config/herdr/sessions/\(session)/herdr.sock").path
+    }
     var now: Double {
         // Goes on while the Mac sleeps, so a server from before the sleep counts as one that ran for a while.
         Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
@@ -164,6 +175,9 @@ struct MacBackendSystem: BackendSystem {
             "DESK_V2_STATE_DIR": files.stateFolder.path,
             // Otherwise the server asks `git`, which on a Mac without Apple's tools opens an install window.
             "DESK_V2_GIT_SHA": payload.serverCommit,
+            // Counts before `paths.herdrBin` in config.json, which therefore stays as it is. Only the server that Desk
+            // starts gets this, so a server in external mode keeps the Herdr of the person.
+            "DESK_HERDR_BIN": payload.herdr.path,
         ]
         if let agent = own["SSH_AUTH_SOCK"] { result["SSH_AUTH_SOCK"] = agent }
         return result

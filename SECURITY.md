@@ -28,6 +28,8 @@ Do not open public issues for suspected security bugs. Include reproduction step
 - Desk uses a Desk Server that already runs on the Mac and starts its own only when nobody has the port or the state folder. Who runs it is saved once as `backendMode` in `~/.desk-v2/config.json`, and Desk never changes that value.
 - Desk stops or restarts only the exact process it started. It writes down process ID and start time before that process runs its first instruction, compares both before every signal, and never looks for processes by name.
 - The bundled Node is an unmodified release from nodejs.org, pinned by version and SHA-256 and signed again with the Hardened Runtime and one entitlement, `com.apple.security.cs.allow-jit`. The bundled server is built from one pinned `desk-server` commit, and package install scripts do not run.
+- The bundled Herdr is the unmodified Apple silicon program of a GitHub release, pinned by version and SHA-256 and signed again with the Hardened Runtime and no entitlement. Desk uses it only in `embedded` mode and in a session of its own, so it never touches a Herdr that is installed on the Mac.
+- Desk adds a hook to the settings files of an agent only after the person saw the exact change and clicked the install button. The server refuses the install when the files changed after that.
 - The server gets a fixed environment, so variables such as `NODE_OPTIONS` from the place Desk was opened from do not reach it.
 
 ### Microphone and Audio Privacy

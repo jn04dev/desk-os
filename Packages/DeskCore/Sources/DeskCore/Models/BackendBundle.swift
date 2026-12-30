@@ -18,9 +18,10 @@ public struct BackendBundleManifest: Codable, Sendable, Equatable {
     }
 
     public let schema: Int
-    /// Changes with every change of the server or of Node.
+    /// Changes with every change of the server, of Node or of Herdr.
     public let build: String
     public let nodeVersion: String
+    public let herdrVersion: String
     public let serverCommit: String
     public let files: [File]
 }
@@ -35,10 +36,11 @@ public enum CodeSigner: Sendable, Equatable {
     case certificate(String)
 }
 
-/// The backend inside a Desk.app: Desk Server and the Node that runs it (JND-207).
+/// The backend inside a Desk.app: Desk Server, the Node that runs it (JND-207) and Herdr (JND-216).
 public enum BackendBundle {
     public static let manifestPath = "Resources/backend-manifest.json"
     public static let nodePath = "Helpers/node"
+    public static let herdrPath = "Helpers/herdr"
     public static let serverPath = "Resources/desk-server/server.mjs"
     static let supportedSchema = 1
 
@@ -65,17 +67,20 @@ public enum BackendBundle {
     ) throws {
         guard DeskBackendArchitecture.role(of: host) == .hub else { return }
         let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        let folder = contents.appendingPathComponent(DeskBackendArchitecture.helpersFolderName, isDirectory: true)
+        guard [nil, S_IFDIR].contains(kind(of: folder)) else { throw BackendBundleError.unexpected(folder.lastPathComponent) }
         let helpers = try DeskBackendArchitecture.helperFiles(in: contents)
         guard let manifest = try manifest(contentsFolder: contents) else {
             guard helpers.isEmpty else { throw BackendBundleError.manifestInvalid }
+            try refuseLinks(in: folder)
             guard !isRequired else { throw BackendBundleError.missing("backend") }
             return
         }
 
         let listed = Dictionary(manifest.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        guard listed.count == manifest.files.count, listed[nodePath]?.kind == .helper, listed[serverPath] != nil else {
-            throw BackendBundleError.manifestInvalid
-        }
+        guard listed.count == manifest.files.count, listed[nodePath]?.kind == .helper, listed[herdrPath]?.kind == .helper,
+              listed[serverPath] != nil
+        else { throw BackendBundleError.manifestInvalid }
         for file in manifest.files {
             guard isPlainPath(file.path), (file.kind == .helper) == file.path.hasPrefix("Helpers/") else {
                 throw BackendBundleError.manifestInvalid
@@ -87,10 +92,22 @@ public enum BackendBundle {
         }) {
             throw BackendBundleError.unexpected(extra.lastPathComponent)
         }
+        try refuseLinks(in: folder)
 
         let owner = try signer(app)
         for helper in helpers {
             guard try signer(helper) == owner else { throw BackendBundleError.otherSigner(helper.lastPathComponent) }
+        }
+    }
+
+    /// `helperFiles` returns plain files only, so a link among them would pass unseen.
+    private static func refuseLinks(in folder: URL) throws {
+        guard kind(of: folder) != nil else { return }
+        for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) {
+            let item = folder.appendingPathComponent(path)
+            guard let kind = kind(of: item), kind == S_IFDIR || kind == S_IFREG else {
+                throw BackendBundleError.unexpected(item.lastPathComponent)
+            }
         }
     }
 

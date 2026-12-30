@@ -4,8 +4,15 @@
     "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
     "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
   },
+  "herdr": {
+    "version": "0.9.5",
+    "url": "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-macos-aarch64",
+    "sha256": "fb77c2232a05a8035421382c894392f4174e4e38a18e48af3dd0290157c3a7e2",
+    "sourceUrl": "https://github.com/herdrdev/herdr/archive/refs/tags/v0.9.5.tar.gz",
+    "sourceSha256": "a2486b09a8153630f6a19e72606ba1c961a6194bce13c09cba67ccce5e4252de"
+  },
   "server": {
     "repository": "https://github.com/jn04dev/desk-server.git",
-    "commit": "76b85ba65b8819004c2a37fd24f31da513c2b549"
+    "commit": "b1e969b522753afc43cdbf2313556b12c8e966ad"
   }
 }
