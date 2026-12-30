@@ -2620,6 +2620,10 @@ public final class DeskStore {
                 {
                     selectedPaneId = newPaneId
                 }
+                // The fresh session runs the current Gemini CLI, so an earlier Live Voice refusal is over.
+                if voice.staleAgySpaceKey == liveSpace.spaceKey {
+                    voice.dismissStaleAgyPrompt()
+                }
                 showToast("Fresh lead live in \(liveSpace.label)")
                 return true
             }

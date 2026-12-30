@@ -338,6 +338,7 @@ public extension Pane {
             && quotaWk == other.quotaWk
             && local == other.local
             && focused == other.focused
+            && staleAgyBinary == other.staleAgyBinary
     }
 }
 
