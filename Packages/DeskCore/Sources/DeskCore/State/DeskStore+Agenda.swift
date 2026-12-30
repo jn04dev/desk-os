@@ -63,11 +63,16 @@ public extension DeskStore {
 
     /// The item with its details, which no snapshot carries. Nil when they cannot be had. Asked as private
     /// whatever the item says, so an answer from before a lock is dropped: the item can have become private.
+    /// After a lock the answer follows the lock's own rule until the server's next snapshot.
     func loadAgendaDetails(of item: AgendaItem) async -> AgendaItem? {
         guard !item.isPending else { return nil }
-        return await ask(isPrivate: true, failure: nil) { pairing in
+        let answer = await ask(isPrivate: true, failure: nil) { pairing in
             try await self.api.fetchAgendaItem(id: item.id, expectedPairingGeneration: pairing)
-        }?.item
+        }
+        guard var loaded = answer?.item, isSnapshotRedactedHere else { return answer?.item }
+        guard !isPrivate(loaded) else { return nil }
+        loaded.links.removeAll { $0.kind == .file }
+        return loaded
     }
 
     /// Whether the item's content is private, which decides how a copy of it is handled. The same rule as

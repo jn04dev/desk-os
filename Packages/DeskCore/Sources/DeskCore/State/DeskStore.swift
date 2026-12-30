@@ -295,7 +295,7 @@ public final class DeskStore {
     private var answeredPrompts = AnsweredPrompts()
     @ObservationIgnored private var pendingAgendaEdits = PendingAgendaEdits()
     /// From a lock until the server's next snapshot: what this app cleaned itself must stay clean.
-    @ObservationIgnored private var isSnapshotRedactedHere = false
+    @ObservationIgnored private(set) var isSnapshotRedactedHere = false
 
     // Linear Roadmap & Personal Nightly Goal Staging
     public private(set) var linearRoadmap: LinearRoadmapSnapshot?

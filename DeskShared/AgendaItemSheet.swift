@@ -15,7 +15,7 @@ struct AgendaItemSheet: View {
     private enum Details: Equatable {
         case loading, none, failed
         /// With the store's `privateContentRevision` it was asked for at: a lock ends it.
-        case text(String, revision: UInt64)
+        case text(String, isLocal: Bool, revision: UInt64)
     }
 
     private struct LoadKey: Equatable {
@@ -174,10 +174,10 @@ struct AgendaItemSheet: View {
                 Button("Try Again") { attempt += 1 }.agendaMark("retry", isButton: true)
             }
             .font(.system(size: SharedMetrics.body))
-        case .text(_, let revision) where item.hasDetails && revision != store.privateContentRevision:
+        case .text(_, _, let revision) where item.hasDetails && revision != store.privateContentRevision:
             ProgressView().controlSize(.small)
-        case .text(let text, _) where item.hasDetails:
-            markdown(text, isLocal: store.isPrivate(item))
+        case .text(let text, let isLocal, _) where item.hasDetails:
+            markdown(text, isLocal: isLocal || store.isPrivate(item))
                 .environment(\.openURL, OpenURLAction { url in
                     switch FileLinkRouter.classify(url) {
                     case .openFilePreview:
@@ -323,13 +323,14 @@ struct AgendaItemSheet: View {
         let revision = store.privateContentRevision
         switch details {
         case .loading: break
-        case .text(_, revision): break
+        case .text(_, _, revision): break
         case .none, .failed, .text: details = .loading
         }
         let loaded = await store.loadAgendaDetails(of: item)
         guard !Task.isCancelled else { return }
-        if let text = loaded?.detailsMarkdown, !text.isEmpty {
-            details = .text(text, revision: revision)
+        if let loaded, let text = loaded.detailsMarkdown, !text.isEmpty {
+            // The answer can be newer than the snapshot, and the item private by now.
+            details = .text(text, isLocal: store.isPrivate(loaded), revision: revision)
         } else {
             details = loaded == nil ? .failed : .none
         }

@@ -538,6 +538,34 @@ struct AgendaV2Tests {
         await store.snapshotStream.stop()
     }
 
+    @Test("Details asked for after a lock follow the lock's rule until the server's next snapshot")
+    func detailsWhileLocked() async throws {
+        let security = SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false)
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet(Self.guarded, betaLocal: true, security: security))
+        await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
+        let shown = try #require(store.chrome.agenda.agendaItem(id: "public"))
+        let path = "\(Self.path)/public"
+
+        func details(answer: AgendaItem) async throws -> AgendaItem? {
+            var full = answer
+            full.detailsMarkdown = "The details"
+            server.holdNext(path)
+            let load = Task { await store.loadAgendaDetails(of: shown) }
+            #expect(await server.waitForHeld(path))
+            server.release(path, json: try Self.answer(full))
+            return await load.value
+        }
+        let clean = try await details(answer: Self.guarded[0])
+        #expect(clean?.detailsMarkdown == "The details")
+        #expect(clean?.links.contains { $0.kind == .file } == false)
+        #expect(try await details(answer: Self.item("public", local: true)) == nil, "private by now")
+        #expect(try await details(answer: Self.item("public", spaceId: "w-beta")) == nil, "in a private Space by now")
+
+        store.handleSnapshotEvent(.snapshot(Self.fleet(Self.guarded, betaLocal: true, security: security, generatedAt: 1_100)))
+        #expect(try await details(answer: Self.item("public", local: true))?.detailsMarkdown == "The details", "the server decides again")
+        await store.snapshotStream.stop()
+    }
+
     @Test("Two new objectives with one title both show, and a sub-task takes no sub-task")
     func twins() async throws {
         let summary = AgendaSummary(items: Self.tree)
