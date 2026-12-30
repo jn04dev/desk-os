@@ -77,10 +77,9 @@ struct MainWorkspaceView: View {
                     if store.isRollingOver {
                         rolloverProgressBanner(label: store.rollingOverSpaceLabel ?? store.chrome.currentSpace?.label ?? "Lead")
                     } else if let space = store.chrome.currentSpace,
-                              space.canRollOver,
-                              let candidate = space.rolloverCandidate
+                              let banner = space.rolloverBanner(staleAgySpaceKey: store.voice.staleAgySpaceKey)
                     {
-                        rolloverCandidateBanner(space: space, candidate: candidate)
+                        rolloverCandidateBanner(space: space, content: banner)
                     }
                     if showOfflineBanner, !store.isConnected, let err = store.connectionError {
                         offlineBanner(message: err)
@@ -671,40 +670,10 @@ struct MainWorkspaceView: View {
 
     // MARK: - Conditional Banners
 
-    private func rolloverCandidateBanner(space: SpaceChromeSummary, candidate: RolloverCandidate) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(palette.accent)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Lead ready for refresh")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.inkPrimary)
-                Text(candidate.reason)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.inkSecondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button {
-                DeskHaptics.light()
-                rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
-            } label: {
-                Text("Roll Over")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(palette.accent, in: Capsule())
-            }
-            .buttonStyle(ScalePressButtonStyle())
-            .disabled(store.isRollingOver)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(palette.accent.opacity(0.11))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(palette.accent.opacity(0.28)).frame(height: 1)
+    private func rolloverCandidateBanner(space: SpaceChromeSummary, content: RolloverBannerContent) -> some View {
+        RolloverBannerView(content: content, isDisabled: store.isRollingOver) {
+            DeskHaptics.light()
+            rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
         }
     }
 

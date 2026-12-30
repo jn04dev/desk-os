@@ -373,7 +373,7 @@ struct MacWorkspaceView: View {
 
             MacCrossSpaceBlockerBanner(store: store, router: router)
 
-            MacRolloverBannerView(store: store)
+            MacRolloverBannerView(store: store, router: router)
 
             MacOfflineBanner(store: store)
 
@@ -474,6 +474,7 @@ private struct MacOfflineBanner: View {
 /// Isolated rollover status banner so `MacWorkspaceView.body` never observes `store.currentSpace`.
 private struct MacRolloverBannerView: View {
     let store: DeskStore
+    let router: DeskMacRouter
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -494,6 +495,12 @@ private struct MacRolloverBannerView: View {
             .background(palette.accent.opacity(0.11))
             .overlay(alignment: .bottom) {
                 Rectangle().fill(palette.accent.opacity(0.28)).frame(height: 1)
+            }
+        } else if let space = store.chrome.currentSpace,
+                  let banner = space.rolloverBanner(staleAgySpaceKey: store.voice.staleAgySpaceKey)
+        {
+            RolloverBannerView(content: banner, isDisabled: store.isRollingOver) {
+                router.rolloverConfirmSpace = store.liveSpace(forKey: space.spaceKey)
             }
         }
     }
@@ -970,7 +977,11 @@ private struct MacSpaceTopBar: View {
                     }
                     .buttonStyle(MacScalePressButtonStyle())
                     .disabled(store.isRollingOver)
-                    .help("Roll over \(space.label): \(candidate.reason)")
+                    .help(
+                        space.rolloverBanner(staleAgySpaceKey: store.voice.staleAgySpaceKey)?.restoresLiveVoice == true
+                            ? RolloverBannerContent.liveVoiceRefreshTitle
+                            : "Roll over \(space.label): \(candidate.reason)"
+                    )
                 }
 
                 if let space = current, space.canRollOver || !space.isProtectedSystemSpace {

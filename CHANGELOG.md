@@ -7,6 +7,8 @@ After an edit, run `python3 scripts/release_notes.py sync`, which copies this fi
 ## 1.6.1
 
 ### Bug Fixes
+**Live Voice**
+- Desk asks for a session refresh after a Gemini update.
 **Updates & Changelog**
 - Changelog in Mac Settings follows Desk's light or dark theme.
 

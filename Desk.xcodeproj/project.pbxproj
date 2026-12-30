@@ -139,6 +139,7 @@
 		D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		257A08543461EA49119F6E9A /* ReleaseChangelogViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */; };
+		2C87FA86E18C2A2D4F7C0F61 /* RolloverBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F1FA4D10EE6C2080E88454 /* RolloverBannerView.swift */; };
 		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
 		BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
@@ -156,6 +157,7 @@
 		358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		D6D1F7591A3B95ABD3AB9B5F /* ReleaseChangelogViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */; };
+		5DBFD2620E7708400194C410 /* RolloverBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F1FA4D10EE6C2080E88454 /* RolloverBannerView.swift */; };
 		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
 		7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
@@ -323,6 +325,7 @@
 		8EC502A0D326473CC8248D76 /* PointAtViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PointAtViews.swift"; path = "DeskShared/PointAtViews.swift"; sourceTree = "<group>"; };
 		162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QuietStandbyToggle.swift"; path = "DeskShared/QuietStandbyToggle.swift"; sourceTree = "<group>"; };
 		806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReleaseChangelogViews.swift"; path = "DeskShared/ReleaseChangelogViews.swift"; sourceTree = "<group>"; };
+		94F1FA4D10EE6C2080E88454 /* RolloverBannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RolloverBannerView.swift"; path = "DeskShared/RolloverBannerView.swift"; sourceTree = "<group>"; };
 		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
 		2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceGroupViews.swift"; path = "DeskShared/SpaceGroupViews.swift"; sourceTree = "<group>"; };
 		FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceInboxViews.swift"; path = "DeskShared/SpaceInboxViews.swift"; sourceTree = "<group>"; };
@@ -409,6 +412,7 @@
 				8EC502A0D326473CC8248D76 /* PointAtViews.swift */,
 				162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */,
 				806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */,
+				94F1FA4D10EE6C2080E88454 /* RolloverBannerView.swift */,
 				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
 				2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */,
 				FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */,
@@ -821,6 +825,7 @@
 				D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */,
 				E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */,
 				257A08543461EA49119F6E9A /* ReleaseChangelogViews.swift in Sources */,
+				2C87FA86E18C2A2D4F7C0F61 /* RolloverBannerView.swift in Sources */,
 				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
 				BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */,
 				5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */,
@@ -911,6 +916,7 @@
 				358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */,
 				6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */,
 				D6D1F7591A3B95ABD3AB9B5F /* ReleaseChangelogViews.swift in Sources */,
+				5DBFD2620E7708400194C410 /* RolloverBannerView.swift in Sources */,
 				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,
 				7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */,
 				A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */,
