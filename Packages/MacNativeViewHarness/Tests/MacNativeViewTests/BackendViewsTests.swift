@@ -63,8 +63,13 @@ final class BackendViewsTests: XCTestCase {
     /// Clicks along a line of the window, `y` points above its bottom. No button in these views is narrower than `step`.
     private func sweep(_ window: NSWindow, x: ClosedRange<CGFloat>, y: CGFloat, step: CGFloat = 30) {
         for x in stride(from: x.lowerBound, through: x.upperBound, by: step) {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                window.sendEvent(MacHarness.mouseEvent(type, at: NSPoint(x: x, y: y), in: window))
+            // The release waits in the queue first: AppKit takes it from there while selectable text or a scroll bar
+            // has the mouse, and would wait for it for ever.
+            let point = NSPoint(x: x, y: y)
+            NSApp.postEvent(MacHarness.mouseEvent(.leftMouseUp, at: point, in: window), atStart: false)
+            window.sendEvent(MacHarness.mouseEvent(.leftMouseDown, at: point, in: window))
+            while let event = NSApp.nextEvent(matching: [.leftMouseUp], until: .distantPast, inMode: .default, dequeue: true) {
+                window.sendEvent(event)
             }
             spin(0.01)
         }
