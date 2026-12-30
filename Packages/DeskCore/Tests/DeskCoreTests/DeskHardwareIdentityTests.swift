@@ -131,6 +131,27 @@ final class InMemoryHardwareKeyStore: DeskHardwareKeyStore, @unchecked Sendable 
     }
 }
 
+/// The messages a store shows, kept as they appear. Each clears itself after a few seconds, which a busy
+/// host can spend inside `pair` while live sync starts.
+@MainActor
+private final class ShownToasts {
+    private(set) var messages: [String] = []
+
+    init(_ store: DeskStore) { watch(store) }
+
+    private func watch(_ store: DeskStore) {
+        withObservationTracking {
+            _ = store.toast
+        } onChange: { [weak self, weak store] in
+            Task { @MainActor in
+                guard let self, let store else { return }
+                if let message = store.toast?.message { self.messages.append(message) }
+                self.watch(store)
+            }
+        }
+    }
+}
+
 @Suite("Hardware Identity & Biometric Step-Up (S1 + S3 + I3)")
 struct DeskHardwareIdentityTests {
     private static let spkiP256Prefix = Data([
@@ -266,6 +287,7 @@ struct DeskHardwareIdentityTests {
             }
         }
 
+        let shown = ShownToasts(store)
         try await store.pair(
             rawInput: "AbCdEfGhIjKlMnOpQrStUvWx1234",
             serverURLText: "https://desk.example.ts.net/",
@@ -274,7 +296,8 @@ struct DeskHardwareIdentityTests {
 
         #expect(store.isPaired)
         #expect(store.canAccessLocalSpaces)
-        #expect(store.toast?.message == "Paired as Test iPhone")
+        #expect(await pollUntil { !shown.messages.isEmpty })
+        #expect(shown.messages == ["Paired as Test iPhone"])
         #expect(keyStore.biometricPromptCount == 0)
 
         let claimBody = try #require(captured.lock.withLock { captured.claimBody })
@@ -564,6 +587,7 @@ struct DeskHardwareIdentityTests {
             defaults: defaults
         )
 
+        let shown = ShownToasts(store)
         try await store.pair(
             rawInput: "AbCdEfGhIjKlMnOpQrStUvWx1234",
             serverURLText: "https://desk.example.ts.net/",
@@ -571,7 +595,8 @@ struct DeskHardwareIdentityTests {
         )
         #expect(store.isPaired)
         #expect(store.canAccessLocalSpaces)
-        #expect(store.toast?.message == "Paired as AdHoc Mac")
+        #expect(await pollUntil { !shown.messages.isEmpty })
+        #expect(shown.messages == ["Paired as AdHoc Mac"])
         await store.snapshotStream.stop()
     }
 
