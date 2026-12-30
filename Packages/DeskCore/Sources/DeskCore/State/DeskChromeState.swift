@@ -112,9 +112,9 @@ public final class SpaceChromeSummary: Identifiable {
     public private(set) var openDecisionCount: Int = 0
     public private(set) var canRollOver: Bool = false
     public private(set) var rolloverCandidate: RolloverCandidate?
-    /// A live Gemini pane still runs a CLI that an update replaced. Stored, so the banner that reads it
-    /// does not re-run when other pane fields change.
-    public private(set) var hasStaleAgyPane: Bool = false
+    /// Every live Gemini pane still runs a CLI that an update replaced, the rule `voiceEligibility` uses.
+    /// Stored, so the banner that reads it does not re-run when other pane fields change.
+    public private(set) var isStaleAgyBlocked: Bool = false
     public private(set) var lastLine: String?
     public private(set) var gitBranch: String?
     public private(set) var ctxPct: Double?
@@ -202,8 +202,9 @@ public final class SpaceChromeSummary: Identifiable {
         let nextCanRollOver = space.resolvedRolloverTargetPane(isPrivateLocal: nextIsPrivate) != nil
         if canRollOver != nextCanRollOver { canRollOver = nextCanRollOver }
         if rolloverCandidate != nextCandidate { rolloverCandidate = nextCandidate }
-        let nextStaleAgy = VoiceEligibilityResolver.livePublicAgyPanes(space.panes).contains { $0.staleAgyBinary == true }
-        if hasStaleAgyPane != nextStaleAgy { hasStaleAgyPane = nextStaleAgy }
+        let geminiPanes = VoiceEligibilityResolver.livePublicAgyPanes(space.panes)
+        let nextStaleAgy = !geminiPanes.isEmpty && geminiPanes.allSatisfy { $0.staleAgyBinary == true }
+        if isStaleAgyBlocked != nextStaleAgy { isStaleAgyBlocked = nextStaleAgy }
         if lastLine != space.lastLine { lastLine = space.lastLine }
         if gitBranch != space.gitBranch { gitBranch = space.gitBranch }
         if ctxPct != space.ctxPct { ctxPct = space.ctxPct }

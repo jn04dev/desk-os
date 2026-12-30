@@ -28,7 +28,7 @@ public extension SpaceChromeSummary {
     func rolloverBanner(staleAgySpaceKey: String?) -> RolloverBannerContent? {
         guard canRollOver else { return nil }
         // A private Space has no Live Voice, so a refresh cannot enable it.
-        if !isVoiceSealed, hasStaleAgyPane || staleAgySpaceKey == spaceKey {
+        if !isVoiceSealed, isStaleAgyBlocked || staleAgySpaceKey == spaceKey {
             return .staleAgy
         }
         return rolloverCandidate.map { .leadReady(reason: $0.reason) }

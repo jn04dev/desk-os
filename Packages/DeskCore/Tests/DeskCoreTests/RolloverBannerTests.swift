@@ -87,6 +87,15 @@ struct RolloverBannerTests {
         #expect(!shown.restoresLiveVoice)
     }
 
+    /// One current Gemini pane keeps Live Voice working, so the banner must not claim it is blocked.
+    @Test func oneCurrentGeminiPaneMeansLiveVoiceIsNotBlocked() throws {
+        let space = Self.space(panes: [Self.pane(), Self.pane(id: "w-athena:p2", role: nil, stale: true)])
+        #expect(try Self.banner(space) == nil)
+        #expect(try Self.banner(space, candidates: [Self.candidate("server reason")]) == .leadReady(reason: "server reason"))
+        // Unless the server has just refused to start it.
+        #expect(try Self.banner(space, refused: "athena") == .staleAgy)
+    }
+
     @Test func nothingToShowWhereARefreshCannotHelp() throws {
         // A stopped or retired pane is not one Live Voice would use.
         #expect(try Self.banner(Self.space(panes: [Self.pane(), Self.pane(id: "w-athena:p2", status: .stopped, stale: true)])) == nil)
@@ -147,14 +156,14 @@ struct RolloverBannerTests {
         let store = Self.store()
         Self.apply(Self.space(panes: [Self.pane()]), to: store)
         let summary = try #require(store.chrome.summary(for: "athena"))
-        #expect(!summary.hasStaleAgyPane)
+        #expect(!summary.isStaleAgyBlocked)
 
         Self.apply(Self.space(panes: [Self.pane(stale: true)]), to: store)
-        #expect(summary.hasStaleAgyPane)
+        #expect(summary.isStaleAgyBlocked)
         #expect(summary.voiceEligibility == .staleAgyBinary(spaceLabel: "ATHENA"))
 
         Self.apply(Self.space(panes: [Self.pane()]), to: store)
-        #expect(!summary.hasStaleAgyPane)
+        #expect(!summary.isStaleAgyBlocked)
         #expect(summary.voiceEligibility == .supported)
     }
 }
