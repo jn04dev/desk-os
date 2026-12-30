@@ -294,6 +294,8 @@ public final class DeskStore {
     internal private(set) var optimisticSendsBySpace: [String: [OptimisticFeedSend]] = [:]
     private var answeredPrompts = AnsweredPrompts()
     @ObservationIgnored private var pendingAgendaEdits = PendingAgendaEdits()
+    /// From a lock until the server's next snapshot: what this app cleaned itself must stay clean.
+    @ObservationIgnored private var isSnapshotRedactedHere = false
 
     // Linear Roadmap & Personal Nightly Goal Staging
     public private(set) var linearRoadmap: LinearRoadmapSnapshot?
@@ -1252,6 +1254,7 @@ public final class DeskStore {
         scrubPrivateLocalStateInMemory(preRedactionSpaces: preRedactionSpaces)
         protocolSnapshot = Self.redactedSnapshotForLockedState(protocolSnapshot)
         snapshot = Self.redactedSnapshotForLockedState(snapshot)
+        isSnapshotRedactedHere = true
         telemetrySnapshot = snapshot.telemetry
         syncFeedSlices(from: snapshot, eager: true)
         privateContentRevision &+= 1
@@ -2810,6 +2813,7 @@ public final class DeskStore {
         // Before the new lock mode is stored: afterwards the tightening could no longer be told.
         let didLock = isServerTightening(incoming)
         let wireSnap = didLock ? lockForServerTightening(incoming) : incoming
+        isSnapshotRedactedHere = didLock
         let nextLockMode = wireSnap.resolvedSecurity.localLockMode
         if localLockMode != nextLockMode {
             localLockMode = nextLockMode
@@ -3808,12 +3812,15 @@ public final class DeskStore {
     }
 
     /// Takes the edit back, or puts what the server made of it (`settle`) in its place without a frame between.
-    /// An answer that comes after a lock changes nothing: it was made for the unlocked app, and the snapshot is
-    /// clean already. The next snapshot brings what may be shown.
+    /// An answer to an edit from before a lock changes nothing: it was made for the unlocked app, and the
+    /// snapshot is clean already. An edit made after the lock settles, cleaned by the lock's own rule.
     func endAgendaEdit(_ token: UUID, settle: ((AgendaSummary) -> AgendaSummary)? = nil) {
         guard pendingAgendaEdits.end(token) else { return }
         if let settle, let current = snapshot.agenda {
-            snapshot = snapshot.replacing(agenda: settle(current))
+            let settled = settle(current)
+            snapshot = snapshot.replacing(
+                agenda: isSnapshotRedactedHere ? settled.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds) : settled
+            )
         } else {
             refreshChrome(changedSpaceKeys: [])
         }

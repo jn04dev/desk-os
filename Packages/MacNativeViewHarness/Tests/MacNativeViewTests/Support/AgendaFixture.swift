@@ -89,6 +89,8 @@ final class AgendaServer: HTTPTransport, @unchecked Sendable {
         var approvals: [DeferredApproval] = []
         var isWorking = false
         var feedTail = "Hello"
+        var details = "Read the [notes](file:///Users/demo/scratch/desk/notes.md) first."
+        var isLockable = false
     }
 
     private let lock = NSLock()
@@ -126,7 +128,7 @@ final class AgendaServer: HTTPTransport, @unchecked Sendable {
             if let status = (fields["status"] as? String).flatMap(AgendaItemStatus.init) { item.status = status }
             if let horizon = (fields["horizon"] as? String).flatMap(AgendaHorizon.init) { item.horizon = horizon }
             if method == "DELETE" { items.remove(at: index) } else { items[index] = item }
-            if method == "GET" { item.detailsMarkdown = "Read the [notes](file:///Users/demo/scratch/desk/notes.md) first." }
+            if method == "GET" { item.detailsMarkdown = state.details }
         }
         state.items = items
         return try JSONEncoder().encode(Answer(ok: true, item: item))
@@ -144,7 +146,7 @@ final class AgendaServer: HTTPTransport, @unchecked Sendable {
             spaces: [AgendaFixture.space(isWorking: state.isWorking, feedTail: state.feedTail)], decisions: state.decisions,
             permissions: state.permissions, rolloverCandidates: [], voice: .standby, telemetry: .empty,
             reviewQueue: .recomputed(items: state.reviewItems), agenda: state.items.map { AgendaSummary(items: $0) },
-            approvals: ApprovalsSummary(items: state.approvals), security: .defaultPolicy
+            approvals: ApprovalsSummary(items: state.approvals), security: state.isLockable ? SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false) : .defaultPolicy
         )
     }
 }

@@ -34,10 +34,12 @@ public extension DeskStore {
 
     @discardableResult
     func updateAgendaItem(_ item: AgendaItem, _ patch: AgendaItemPatch) async -> Bool {
-        guard !item.isPending, !patch.isEmpty else { return false }
+        var patch = patch
+        patch.title = patch.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !item.isPending, !patch.isEmpty, patch.title?.isEmpty != true else { return false }
         return await editAgenda(
             .patch(id: item.id, patch), isPrivate: isPrivate(item), failure: "Could not change that item."
-        ) { pairing in
+        ) { [patch] pairing in
             try await self.api.updateAgendaItem(id: item.id, patch, expectedPairingGeneration: pairing)
         }
     }

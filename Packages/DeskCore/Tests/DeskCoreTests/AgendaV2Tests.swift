@@ -472,6 +472,55 @@ struct AgendaV2Tests {
         await store.snapshotStream.stop()
     }
 
+    @Test("An edit made after a lock brings back nothing that the lock took away")
+    func editWhileLocked() async throws {
+        let security = SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false)
+        let fleet = Self.fleet(Self.guarded, betaLocal: true, security: security)
+        let (store, server) = try await HeldTransport.makeStore(applying: fleet)
+        await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
+        let locked = try #require(store.snapshot.agenda)
+        let shown = try #require(store.chrome.agenda.agendaItem(id: "public"))
+        let path = "\(Self.path)/public"
+
+        func edit(answer: AgendaItem) async throws {
+            server.holdNext(path)
+            let change = Task { await store.updateAgendaItem(shown, AgendaItemPatch(priority: .high)) }
+            #expect(await server.waitForHeld(path))
+            server.release(path, json: try Self.answer(answer))
+            #expect(await change.value)
+        }
+        var changed = Self.guarded[0]
+        changed.priority = .high
+        try await edit(answer: changed)
+        #expect(store.snapshot.agenda?.items.map(\.id) == locked.items.map(\.id))
+        #expect(store.snapshot.agenda?.items.first?.priority == .high, "the edit itself stands")
+        #expect(store.snapshot.agenda?.items.contains { $0.links.contains { $0.kind == .file } } == false)
+
+        try await edit(answer: Self.item("public", local: true))
+        #expect(store.snapshot.agenda?.items.map(\.id) == ["in-public-space"], "private by now, and its sub-task with it")
+
+        // What the server sends next is its own answer to what this device may see.
+        store.handleSnapshotEvent(.snapshot(Self.fleet(Self.guarded, betaLocal: true, security: security, generatedAt: 1_100)))
+        try await edit(answer: changed)
+        #expect(store.snapshot.agenda?.items.first?.links == changed.links)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("A title is trimmed, and an empty one is never sent")
+    func renames() async throws {
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet())
+        let path = "\(Self.path)/call"
+        #expect(await store.updateAgendaItem(Self.tree[3], AgendaItemPatch(title: " \n ")) == false)
+        #expect(server.requests(to: path).isEmpty)
+        server.holdNext(path)
+        let rename = Task { await store.updateAgendaItem(Self.tree[3], AgendaItemPatch(title: " Call them ")) }
+        #expect(await server.waitForHeld(path))
+        #expect(store.chrome.agenda.agendaItem(id: "call")?.title == "Call them")
+        server.release(path, json: try Self.answer(Self.tree[3]))
+        _ = await rename.value
+        await store.snapshotStream.stop()
+    }
+
     @Test("Details asked for before a lock are dropped when they come after it")
     func detailsAfterLock() async throws {
         let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet(

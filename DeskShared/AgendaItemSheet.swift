@@ -14,7 +14,13 @@ struct AgendaItemSheet: View {
 
     private enum Details: Equatable {
         case loading, none, failed
-        case text(String)
+        /// With the store's `privateContentRevision` it was asked for at: a lock ends it.
+        case text(String, revision: UInt64)
+    }
+
+    private struct LoadKey: Equatable {
+        let updatedAt: String?
+        let privateContentRevision: UInt64
     }
 
     @State private var details = Details.loading
@@ -39,7 +45,7 @@ struct AgendaItemSheet: View {
             // Another device renamed it: show that, unless this title is being edited.
             if let new, title == (old ?? "") || title.isEmpty { title = new }
         }
-        .task(id: item?.updatedAt) { await load() }
+        .task(id: LoadKey(updatedAt: item?.updatedAt, privateContentRevision: store.privateContentRevision)) { await load() }
     }
 
     // MARK: Frame
@@ -163,7 +169,9 @@ struct AgendaItemSheet: View {
                 Button("Try Again") { Task { await load() } }
             }
             .font(.system(size: SharedMetrics.body))
-        case .text(let text) where item.hasDetails:
+        case .text(_, let revision) where item.hasDetails && revision != store.privateContentRevision:
+            ProgressView().controlSize(.small)
+        case .text(let text, _) where item.hasDetails:
             markdown(text, isLocal: store.isPrivate(item))
                 .environment(\.openURL, OpenURLAction { url in
                     switch FileLinkRouter.classify(url) {
@@ -307,11 +315,16 @@ struct AgendaItemSheet: View {
             details = .none
             return
         }
-        if details == .none || details == .failed { details = .loading }
+        let revision = store.privateContentRevision
+        switch details {
+        case .loading: break
+        case .text(_, revision): break
+        case .none, .failed, .text: details = .loading
+        }
         let loaded = await store.loadAgendaDetails(of: item)
         guard !Task.isCancelled else { return }
         if let text = loaded?.detailsMarkdown, !text.isEmpty {
-            details = .text(text)
+            details = .text(text, revision: revision)
         } else {
             details = loaded == nil ? .failed : .none
         }

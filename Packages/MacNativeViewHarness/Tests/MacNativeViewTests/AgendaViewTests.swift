@@ -351,6 +351,27 @@ final class AgendaViewTests: XCTestCase {
         XCTAssertNil(stage.frames["link:plan"])
     }
 
+    func testDetailsFromBeforeALockLeaveTheScreen() throws {
+        let stage = try Stage(.init(isLockable: true), width: 560) { store in
+            AnyView(AgendaItemSheet(store: store, itemID: "call", onOpenSpace: { _ in }, onOpenFile: { _ in }, onClose: {}))
+        }
+        defer { stage.close() }
+        Stage.wait(10) { stage.shows("Read the notes first.") }
+        XCTAssertTrue(stage.shows("Read the notes first."))
+
+        stage.server.change { $0.details = "Nothing to read." }
+        var isLocked = false
+        Task {
+            await stage.store.lockLocalSpaces(notifyServer: false, showFeedback: false)
+            isLocked = true
+        }
+        Stage.wait { isLocked }
+        stage.rest()
+        XCTAssertFalse(stage.shows("Read the notes first."), "a lock takes the old text away, for a public item too")
+        Stage.wait(10) { stage.shows("Nothing to read.") }
+        XCTAssertTrue(stage.shows("Nothing to read."), "what the server says after the lock is shown")
+    }
+
     // MARK: - Isolation
 
     /// A message streaming into a Feed must not run the Agenda's views again (JND-114).
