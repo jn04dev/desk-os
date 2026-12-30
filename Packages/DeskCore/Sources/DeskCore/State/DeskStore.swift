@@ -293,6 +293,7 @@ public final class DeskStore {
     public private(set) var composerDrafts = FeedDraftStore()
     internal private(set) var optimisticSendsBySpace: [String: [OptimisticFeedSend]] = [:]
     private var answeredPrompts = AnsweredPrompts()
+    @ObservationIgnored private var pendingAgendaEdits = PendingAgendaEdits()
 
     // Linear Roadmap & Personal Nightly Goal Staging
     public private(set) var linearRoadmap: LinearRoadmapSnapshot?
@@ -1548,6 +1549,7 @@ public final class DeskStore {
             voice: snap.voice,
             telemetry: redactedTelemetry,
             reviewQueue: snap.reviewQueue.map { Self.redactedReviewQueue($0, spaces: snap.spaces) },
+            agenda: snap.agenda?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             approvals: snap.approvals?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             inbox: snap.inbox?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
             spaceGroups: snap.spaceGroups?.redacted(publicWorkspaceIds: snap.publicWorkspaceIds),
@@ -2481,6 +2483,7 @@ public final class DeskStore {
             voice: snapshot.voice,
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
+            agenda: snapshot.agenda,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             spaceGroups: snapshot.spaceGroups,
@@ -2527,6 +2530,7 @@ public final class DeskStore {
             voice: snapshot.voice,
             telemetry: snapshot.telemetry,
             reviewQueue: snapshot.reviewQueue,
+            agenda: snapshot.agenda,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             spaceGroups: snapshot.spaceGroups,
@@ -2888,6 +2892,7 @@ public final class DeskStore {
                 voice: wireSnap.voice,
                 telemetry: wireSnap.telemetry,
                 reviewQueue: wireSnap.reviewQueue,
+                agenda: wireSnap.agenda,
                 approvals: wireSnap.approvals,
                 inbox: wireSnap.inbox,
                 spaceGroups: wireSnap.spaceGroups,
@@ -3097,7 +3102,7 @@ public final class DeskStore {
 
     private func chromeInputs(privateSpaceKeys: Set<String>?) -> DeskChromeState.Inputs {
         DeskChromeState.Inputs(
-            snapshot: answeredPrompts.hiding(from: untrackedSnapshot),
+            snapshot: pendingAgendaEdits.applied(to: answeredPrompts.hiding(from: untrackedSnapshot)),
             canAccessLocalSpaces: canAccessLocalSpaces,
             selectedSpaceKey: selectedSpaceKey,
             viewedTracker: viewedTracker,
@@ -3259,8 +3264,9 @@ public final class DeskStore {
         }
     }
 
-    /// For a lock and for unpairing: hidden prompts hold private text. The caller refreshes `chrome`.
+    /// For a lock and for unpairing: hidden prompts and unsent edits hold private text. The caller refreshes `chrome`.
     private func clearAnsweredPrompts() {
+        pendingAgendaEdits = PendingAgendaEdits()
         for task in answeredPromptExpiryTasks.values { task.cancel() }
         answeredPromptExpiryTasks.removeAll()
         answeredPrompts = AnsweredPrompts()
@@ -3784,6 +3790,7 @@ public final class DeskStore {
             voice: snapshot.voice,
             telemetry: snapshot.telemetry,
             reviewQueue: nextQueue,
+            agenda: snapshot.agenda,
             approvals: snapshot.approvals,
             inbox: snapshot.inbox,
             spaceGroups: snapshot.spaceGroups,
@@ -3791,6 +3798,23 @@ public final class DeskStore {
             security: snapshot.security,
             attendance: snapshot.attendance
         )
+    }
+
+    /// Shows an agenda edit at once, until `endAgendaEdit`.
+    func beginAgendaEdit(_ edit: PendingAgendaEdits.Edit) -> UUID {
+        let token = pendingAgendaEdits.begin(edit)
+        refreshChrome(changedSpaceKeys: [])
+        return token
+    }
+
+    /// Takes the edit back, or puts what the server made of it (`settle`) in its place without a frame between.
+    func endAgendaEdit(_ token: UUID, settle: ((AgendaSummary) -> AgendaSummary)? = nil) {
+        pendingAgendaEdits.end(token)
+        if let settle, let current = snapshot.agenda {
+            snapshot = snapshot.replacing(agenda: settle(current))
+        } else {
+            refreshChrome(changedSpaceKeys: [])
+        }
     }
 
     /// Shows the server's answer to an approval at once, without waiting for the next snapshot.

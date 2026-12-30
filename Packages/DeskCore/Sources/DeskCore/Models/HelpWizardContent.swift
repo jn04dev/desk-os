@@ -39,11 +39,12 @@ public enum HelpWizardContent {
         HelpWizardStep(
             id: .agenda,
             title: "The Agenda",
-            summary: "The right sidebar holds everything that waits for you, and what runs now. A button at the right of the top bar shows and hides it.",
+            summary: "The right sidebar holds what waits for you, your plan for today, and what runs now. A button at the right of the top bar shows and hides it.",
             tips: [
-                .init(lead: "Approvals", text: "Approvals are commands an agent wants to run. Each waits for your yes, with its own Approve and Dismiss buttons."),
                 .init(lead: "Needs You", text: "Permission requests stand here word for word, with Allow and Deny. A long one has Review in place of Allow, so you read it all."),
+                .init(lead: "Approvals", text: "Also in Needs You: commands an agent wants to run. Each waits for your yes, with its own Approve and Dismiss buttons."),
                 .init(lead: "Decision cards", text: "A decision card is a question from an agent. Open it, then use Send to Agent to comment or Answer with This to decide."),
+                .init(lead: "Today", text: "Your objectives. Click the circle to check one off, the arrow to see its sub-tasks, or the title for its details and links."),
                 .init(lead: "Live Work and calendar", text: "Live Work lists what agents are doing now and have finished today. The calendar icon at the top shows a month of settled Spaces."),
             ]
         ),
@@ -120,11 +121,12 @@ public enum HelpWizardContent {
         HelpWizardStep(
             id: .agenda,
             title: "The Agenda",
-            summary: "The Agenda holds everything that waits for you, and what runs now. Open it with the checklist button at the top.",
+            summary: "The Agenda holds what waits for you, your plan for today, and what runs now. Open it with the checklist button at the top.",
             tips: [
-                .init(lead: "Approvals", text: "Approvals are commands an agent wants to run. Each waits for your yes, with its own Approve and Dismiss buttons."),
                 .init(lead: "Needs You", text: "Permission requests stand here word for word. Choose Allow or Deny for each one."),
+                .init(lead: "Approvals", text: "Also in Needs You: commands an agent wants to run. Each waits for your yes, with its own Approve and Dismiss buttons."),
                 .init(lead: "Decision cards", text: "A decision card is a question from an agent. Open it, then use Send to Agent to comment or Answer with This to decide."),
+                .init(lead: "Today", text: "Your objectives. Tap the circle to check one off, the arrow to see its sub-tasks, or the title for its details and links."),
                 .init(lead: "Live Work and Calendar", text: "Live Work lists what agents are doing now and have finished today. The Calendar button shows a month of settled Spaces."),
             ]
         ),

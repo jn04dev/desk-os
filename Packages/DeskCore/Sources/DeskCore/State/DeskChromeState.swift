@@ -20,9 +20,8 @@ public struct DeskQueueBadgeCounts: Equatable, Sendable {
     /// Open Review Queue items after de-duplication against decisions and permissions
     /// (`DeskStore.deduplicatedOpenReviewQueueItems.count`).
     public let openReviewItemCount: Int
-    /// Open, de-duplicated Review Queue items marked high priority (the ones the agenda rail lists
-    /// under Needs You).
-    public let urgentReviewItemCount: Int
+    /// Deferred approvals that wait for a yes (`ApprovalsSummary.openCount`).
+    public let openApprovalCount: Int
     /// Any Space reports `blocked` status or a blocked pane.
     public let hasBlockedSpace: Bool
 
@@ -30,23 +29,23 @@ public struct DeskQueueBadgeCounts: Equatable, Sendable {
         openDecisionCount: Int,
         visiblePermissionCount: Int,
         openReviewItemCount: Int,
-        urgentReviewItemCount: Int = 0,
+        openApprovalCount: Int = 0,
         hasBlockedSpace: Bool
     ) {
         self.openDecisionCount = openDecisionCount
         self.visiblePermissionCount = visiblePermissionCount
         self.openReviewItemCount = openReviewItemCount
-        self.urgentReviewItemCount = urgentReviewItemCount
+        self.openApprovalCount = openApprovalCount
         self.hasBlockedSpace = hasBlockedSpace
     }
 
-    /// Counts from the stored agenda queue, so the header badge and the rail never disagree.
-    public init(agenda: DeskAgendaQueue, hasBlockedSpace: Bool) {
+    /// Counts from the stored slices, so the header badge and the rail never disagree.
+    public init(agenda: DeskAgendaQueue, approvals: ApprovalsSummary, hasBlockedSpace: Bool) {
         self.init(
             openDecisionCount: agenda.decisions.count,
             visiblePermissionCount: agenda.permissions.count,
             openReviewItemCount: agenda.reviewItems.count,
-            urgentReviewItemCount: agenda.urgentReviewItemCount,
+            openApprovalCount: approvals.openCount,
             hasBlockedSpace: hasBlockedSpace
         )
     }
@@ -55,7 +54,6 @@ public struct DeskQueueBadgeCounts: Equatable, Sendable {
         openDecisionCount: 0,
         visiblePermissionCount: 0,
         openReviewItemCount: 0,
-        urgentReviewItemCount: 0,
         hasBlockedSpace: false
     )
 
@@ -63,9 +61,9 @@ public struct DeskQueueBadgeCounts: Equatable, Sendable {
     public var needsApprovalCount: Int { openDecisionCount + visiblePermissionCount }
     /// Unified Queue badge, as `DeskStore.unifiedQueueBadgeCount`.
     public var badgeCount: Int { needsApprovalCount + openReviewItemCount }
-    /// The Mac header "Needs N" badge: permissions, open decisions and high-priority review items.
-    /// Equals `DeskAgendaQueue.needsYouCount`, the agenda rail's Needs You section count.
-    public var needsYouCount: Int { needsApprovalCount + urgentReviewItemCount }
+    /// What waits for the person now: permissions, open decisions and approvals (JND-215). Never a task,
+    /// whatever its priority. The Agenda's Needs You section, the Mac header and the iPhone button show it.
+    public var needsYouCount: Int { needsApprovalCount + openApprovalCount }
     /// Permissions are waiting and no decision is.
     public var isPermissionOnly: Bool { visiblePermissionCount > 0 && openDecisionCount == 0 }
 }
@@ -278,7 +276,7 @@ public final class DeskChromeState {
     /// The Space `DeskStore.currentSpace` resolves to. Reassigned only when that Space changes.
     public private(set) var currentSpace: SpaceChromeSummary?
     public private(set) var queue: DeskQueueBadgeCounts = .zero
-    /// The agenda rail's lists (visible permissions, open decisions, de-duplicated open review items).
+    /// The agenda rail's lists (visible permissions, open decisions, objectives, de-duplicated open review items).
     /// Reassigned only when one of them, or the privacy state that filters them, changes; never by
     /// feed text, telemetry ticks or Space status churn (JND-114).
     public private(set) var agenda: DeskAgendaQueue = .empty
@@ -320,6 +318,12 @@ public final class DeskChromeState {
     public func summary(for spaceKey: String?) -> SpaceChromeSummary? {
         guard let spaceKey else { return nil }
         return summariesByKey[spaceKey]
+    }
+
+    /// The live Space an agenda item, link or review item names, by workspace id or Space key.
+    public func summary(forSpaceId id: String?) -> SpaceChromeSummary? {
+        guard let id, !id.isEmpty else { return nil }
+        return sortedSpaces.first { $0.workspaceId == id } ?? summariesByKey[id]
     }
 
     /// `SpaceAttentionEvaluator.nextWaitingSpace(from:excluding:)` over `waitingSpaces`.
@@ -428,12 +432,21 @@ public final class DeskChromeState {
         )
         if currentSpace !== nextCurrent { currentSpace = nextCurrent }
 
-        // 4. Agenda queue and the badge counts derived from it.
+        // 4. Deferred approvals.
+        let allApprovals = snapshot.approvals ?? .empty
+        let nextApprovals = inputs.canAccessLocalSpaces
+            ? allApprovals
+            : allApprovals.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
+        if approvals != nextApprovals { approvals = nextApprovals }
+
+        // 4b. Agenda queue, and the badge counts of both.
         let hasBlockedSpace = spaces.contains { $0.status == .blocked || $0.blockedCount > 0 }
         let queueInputs = QueueInputs(
             decisions: snapshot.decisions,
             permissions: snapshot.permissions,
             reviewQueue: snapshot.reviewQueue,
+            agenda: snapshot.agenda,
+            openApprovalCount: nextApprovals.openCount,
             privateKeys: privateKeys,
             canAccessLocalSpaces: inputs.canAccessLocalSpaces
         )
@@ -447,16 +460,9 @@ public final class DeskChromeState {
                 canAccessLocalSpaces: inputs.canAccessLocalSpaces
             )
             if agenda != nextAgenda { agenda = nextAgenda }
-            let nextQueue = DeskQueueBadgeCounts(agenda: nextAgenda, hasBlockedSpace: hasBlockedSpace)
+            let nextQueue = DeskQueueBadgeCounts(agenda: nextAgenda, approvals: nextApprovals, hasBlockedSpace: hasBlockedSpace)
             if queue != nextQueue { queue = nextQueue }
         }
-
-        // 4b. Deferred approvals.
-        let allApprovals = snapshot.approvals ?? .empty
-        let nextApprovals = inputs.canAccessLocalSpaces
-            ? allApprovals
-            : allApprovals.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
-        if approvals != nextApprovals { approvals = nextApprovals }
 
         // 4c. Decision threads.
         let nextThreads = inputs.canAccessLocalSpaces
@@ -675,6 +681,8 @@ public final class DeskChromeState {
         let decisions: [DecisionCard]
         let permissions: [PermissionPrompt]
         let reviewQueue: ReviewQueueSummary?
+        let agenda: AgendaSummary?
+        let openApprovalCount: Int
         let privateKeys: Set<String>
         let canAccessLocalSpaces: Bool
     }

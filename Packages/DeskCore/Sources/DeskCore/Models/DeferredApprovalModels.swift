@@ -321,6 +321,7 @@ extension DeskSnapshot {
 
     /// The snapshot with other queues. Whatever is not given stays.
     func replacing(
+        agenda nextAgenda: AgendaSummary? = nil,
         approvals nextApprovals: ApprovalsSummary? = nil,
         inbox nextInbox: SpaceInboxSummary? = nil,
         spaceGroups nextGroups: SpaceGroupsSummary? = nil,
@@ -341,6 +342,7 @@ extension DeskSnapshot {
             voice: voice,
             telemetry: telemetry,
             reviewQueue: reviewQueue,
+            agenda: nextAgenda ?? agenda,
             approvals: nextApprovals ?? approvals,
             inbox: nextInbox ?? inbox,
             spaceGroups: nextGroups ?? spaceGroups,

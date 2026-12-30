@@ -1853,6 +1853,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
     public let voice: DeltaField<VoiceEngineStatus>
     public let telemetry: DeltaField<FleetTelemetry>
     public let reviewQueue: DeltaField<ReviewQueueSummary?>
+    public let agenda: DeltaField<AgendaSummary?>
     public let approvals: DeltaField<ApprovalsSummary?>
     public let inbox: DeltaField<SpaceInboxSummary?>
     public let spaceGroups: DeltaField<SpaceGroupsSummary?>
@@ -1878,6 +1879,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         voice: DeltaField<VoiceEngineStatus> = .unchanged,
         telemetry: DeltaField<FleetTelemetry> = .unchanged,
         reviewQueue: DeltaField<ReviewQueueSummary?> = .unchanged,
+        agenda: DeltaField<AgendaSummary?> = .unchanged,
         approvals: DeltaField<ApprovalsSummary?> = .unchanged,
         inbox: DeltaField<SpaceInboxSummary?> = .unchanged,
         spaceGroups: DeltaField<SpaceGroupsSummary?> = .unchanged,
@@ -1902,6 +1904,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.voice = voice
         self.telemetry = telemetry
         self.reviewQueue = reviewQueue
+        self.agenda = agenda
         self.approvals = approvals
         self.inbox = inbox
         self.spaceGroups = spaceGroups
@@ -1913,7 +1916,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case type, baseSeq, seq, generatedAt, schemaVersion, port, portKind
         case herdrOnline, herdrError, spaceOrder, removedSpaceKeys, updatedSpaces
-        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
+        case decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, agenda, approvals
         case inbox, spaceGroups, decisionThreads, security, attendance
     }
 
@@ -1936,6 +1939,8 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         self.voice = try c.decodeDeltaValue(VoiceEngineStatus.self, forKey: .voice)
         self.telemetry = try c.decodeDeltaValue(FleetTelemetry.self, forKey: .telemetry)
         self.reviewQueue = try c.decodeDeltaNullable(ReviewQueueSummary.self, forKey: .reviewQueue)
+        // An agenda this version cannot read must not cost the whole delta, as in `DeskSnapshot`.
+        self.agenda = (try? c.decodeDeltaNullable(AgendaSummary.self, forKey: .agenda)) ?? .value(nil)
         self.approvals = try c.decodeDeltaNullable(ApprovalsSummary.self, forKey: .approvals)
         self.inbox = try c.decodeDeltaNullable(SpaceInboxSummary.self, forKey: .inbox)
         self.spaceGroups = try c.decodeDeltaNullable(SpaceGroupsSummary.self, forKey: .spaceGroups)
@@ -1964,6 +1969,7 @@ public struct SnapshotDelta: Codable, Sendable, Equatable {
         try c.encodeDeltaValue(voice, forKey: .voice)
         try c.encodeDeltaValue(telemetry, forKey: .telemetry)
         try c.encodeDeltaNullable(reviewQueue, forKey: .reviewQueue)
+        try c.encodeDeltaNullable(agenda, forKey: .agenda)
         try c.encodeDeltaNullable(approvals, forKey: .approvals)
         try c.encodeDeltaNullable(inbox, forKey: .inbox)
         try c.encodeDeltaNullable(spaceGroups, forKey: .spaceGroups)
@@ -2096,6 +2102,7 @@ public extension DeskSnapshot {
             voice: delta.voice.applied(to: voice),
             telemetry: delta.telemetry.applied(to: telemetry),
             reviewQueue: delta.reviewQueue.applied(to: reviewQueue),
+            agenda: delta.agenda.applied(to: agenda),
             approvals: delta.approvals.applied(to: approvals),
             inbox: delta.inbox.applied(to: inbox),
             spaceGroups: delta.spaceGroups.applied(to: spaceGroups),
@@ -2161,6 +2168,7 @@ public extension DeskSnapshot {
             voice: voice,
             telemetry: telemetry,
             reviewQueue: reviewQueue,
+            agenda: agenda,
             approvals: approvals,
             inbox: inbox,
             spaceGroups: spaceGroups,

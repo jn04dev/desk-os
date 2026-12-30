@@ -1,0 +1,88 @@
+import Foundation
+
+// MARK: - Agenda v2 edits (JND-215)
+//
+// Each edit shows at once and is taken back when the server refuses it. The server marks it as made by a
+// person, so no agent overwrites it later.
+
+public extension DeskStore {
+    /// Adds an objective for today, or a sub-task under `parent`. An older server gets a review task.
+    @discardableResult
+    func addAgendaItem(title: String, under parent: AgendaItem? = nil) async -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return false }
+        guard let agenda = snapshot.agenda else {
+            return parent == nil ? await createReviewTask(title: title) : false
+        }
+        guard parent?.isPending != true else { return false }
+        let draft = AgendaItem(
+            id: AgendaItem.pendingIDPrefix + UUID().uuidString,
+            parentId: parent?.id,
+            title: title,
+            horizon: parent?.horizon ?? .today,
+            local: parent?.local ?? false
+        )
+        return await editAgenda(
+            .add(draft, knownIds: Set(agenda.items.map(\.id))),
+            isPrivate: parent.map(isPrivate) ?? false,
+            failure: "Could not add that to the Agenda."
+        ) { pairing in
+            try await self.api.createAgendaItem(title: title, parentId: parent?.id, expectedPairingGeneration: pairing)
+        }
+    }
+
+    @discardableResult
+    func updateAgendaItem(_ item: AgendaItem, _ patch: AgendaItemPatch) async -> Bool {
+        guard !item.isPending, !patch.isEmpty else { return false }
+        return await editAgenda(
+            .patch(id: item.id, patch), isPrivate: isPrivate(item), failure: "Could not change that item."
+        ) { pairing in
+            try await self.api.updateAgendaItem(id: item.id, patch, expectedPairingGeneration: pairing)
+        }
+    }
+
+    /// Checks an item off, or opens it again.
+    @discardableResult
+    func toggleAgendaItem(_ item: AgendaItem) async -> Bool {
+        await updateAgendaItem(item, AgendaItemPatch(status: item.isDone ? .open : .done))
+    }
+
+    /// Takes the item and its sub-tasks off the Agenda for good: no agent brings it back.
+    @discardableResult
+    func dismissAgendaItem(_ item: AgendaItem) async -> Bool {
+        guard !item.isPending else { return false }
+        return await editAgenda(
+            .dismiss(id: item.id), isPrivate: isPrivate(item), failure: "Could not dismiss that item."
+        ) { pairing in
+            try await self.api.dismissAgendaItem(id: item.id, expectedPairingGeneration: pairing)
+        }
+    }
+
+    /// The item with its details, which no snapshot carries. Nil when they cannot be had.
+    func loadAgendaDetails(of item: AgendaItem) async -> AgendaItem? {
+        guard !item.isPending else { return nil }
+        return await ask(isPrivate: isPrivate(item), failure: nil) { pairing in
+            try await self.api.fetchAgendaItem(id: item.id, expectedPairingGeneration: pairing)
+        }?.item
+    }
+
+    /// Whether the item's content is private, which decides how a copy of it is handled.
+    func isPrivate(_ item: AgendaItem) -> Bool {
+        item.local || (item.spaceId.map { chrome.summary(forSpaceId: $0)?.isPrivateLocal ?? true } ?? false)
+    }
+
+    private func editAgenda(
+        _ edit: PendingAgendaEdits.Edit,
+        isPrivate: Bool,
+        failure: String,
+        _ send: (UInt64) async throws -> AgendaItemResponse
+    ) async -> Bool {
+        let token = beginAgendaEdit(edit)
+        guard let answer = await ask(isPrivate: isPrivate, failure: failure, send) else {
+            endAgendaEdit(token)
+            return false
+        }
+        endAgendaEdit(token) { edit.settled(in: $0, with: answer.item) }
+        return true
+    }
+}

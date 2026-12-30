@@ -1991,6 +1991,8 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
     public let voice: VoiceEngineStatus
     public let telemetry: FleetTelemetry
     public let reviewQueue: ReviewQueueSummary?
+    /// Objectives and sub-tasks (JND-215). Nil from a server without Agenda v2; `reviewQueue` then holds the tasks.
+    public let agenda: AgendaSummary?
     /// Commands waiting for a later approval (JND-167). Nil from a server that has no such queue.
     public let approvals: ApprovalsSummary?
     /// Pinned and settled Spaces (JND-145). Nil from a server that has no Space inbox.
@@ -2050,6 +2052,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         voice: VoiceEngineStatus,
         telemetry: FleetTelemetry,
         reviewQueue: ReviewQueueSummary? = nil,
+        agenda: AgendaSummary? = nil,
         approvals: ApprovalsSummary? = nil,
         inbox: SpaceInboxSummary? = nil,
         spaceGroups: SpaceGroupsSummary? = nil,
@@ -2070,6 +2073,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.voice = voice
         self.telemetry = telemetry
         self.reviewQueue = reviewQueue
+        self.agenda = agenda
         self.approvals = approvals
         self.inbox = inbox
         self.spaceGroups = spaceGroups
@@ -2080,7 +2084,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, generatedAt, port, portKind, herdrOnline, herdrError
-        case spaces, decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, approvals
+        case spaces, decisions, permissions, rolloverCandidates, voice, telemetry, reviewQueue, agenda, approvals
         case inbox, spaceGroups, decisionThreads, security, attendance
     }
 
@@ -2100,6 +2104,7 @@ public struct DeskSnapshot: Codable, Sendable, Hashable {
         self.telemetry = try c.decode(FleetTelemetry.self, forKey: .telemetry)
         // Fault-tolerant decode so older servers or malformed reviewQueue payloads never abort snapshot sync.
         self.reviewQueue = (try? c.decodeIfPresent(ReviewQueueSummary.self, forKey: .reviewQueue)) ?? nil
+        self.agenda = (try? c.decodeIfPresent(AgendaSummary.self, forKey: .agenda)) ?? nil
         self.approvals = (try? c.decodeIfPresent(ApprovalsSummary.self, forKey: .approvals)) ?? nil
         self.inbox = (try? c.decodeIfPresent(SpaceInboxSummary.self, forKey: .inbox)) ?? nil
         self.spaceGroups = (try? c.decodeIfPresent(SpaceGroupsSummary.self, forKey: .spaceGroups)) ?? nil
