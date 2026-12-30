@@ -134,9 +134,10 @@ struct MacBackendFiles: Sendable {
     private static func read(_ url: URL, mayBeLink: Bool) throws -> Data? {
         let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (mayBeLink ? 0 : O_NOFOLLOW))
         guard descriptor >= 0 else {
+            let code = errno // the look for a link below sets it again
             // A link that leads nowhere is a file that cannot be read, not a file that is not there.
-            if errno == ENOENT, !exists(url) { return nil }
-            throw FileError.system(errno)
+            if code == ENOENT, !exists(url) { return nil }
+            throw FileError.system(code)
         }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()

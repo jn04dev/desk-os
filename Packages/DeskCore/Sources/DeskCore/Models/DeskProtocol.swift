@@ -122,6 +122,8 @@ public struct HealthResponse: Codable, Sendable, Equatable {
     public let instanceId: String?
     public let version: String?
     public let backendMode: DeskBackendMode?
+    /// Only in embedded mode, and only for this Mac.
+    public let embeddedHerdr: EmbeddedHerdrStatus?
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -136,6 +138,7 @@ public struct HealthResponse: Codable, Sendable, Equatable {
         instanceId = try? container.decode(String.self, forKey: .instanceId)
         version = try? container.decode(String.self, forKey: .version)
         backendMode = try? container.decode(DeskBackendMode.self, forKey: .backendMode)
+        embeddedHerdr = try? container.decode(EmbeddedHerdrStatus.self, forKey: .embeddedHerdr)
     }
 }
 
@@ -753,6 +756,7 @@ public enum TerminalWsServerMessage: Sendable, Equatable {
     case terminal(paneId: String, format: TerminalFormat, source: TerminalSource, lines: String, at: Double, seq: Int? = nil)
     case frameDiff(TerminalFrameDiff)
     case inputResult(ok: Bool, paneId: String, error: String?)
+    case controlState(TerminalControlState)
     case pong(at: Double)
     case error(message: String)
 }
@@ -796,6 +800,8 @@ extension TerminalWsServerMessage: Decodable {
                 paneId: try c.decode(String.self, forKey: .paneId),
                 error: try c.decodeIfPresent(String.self, forKey: .error)
             )
+        case "control_state":
+            self = .controlState(try TerminalControlState(from: decoder))
         case "pong":
             self = .pong(at: try c.decode(Double.self, forKey: .at))
         case "error":

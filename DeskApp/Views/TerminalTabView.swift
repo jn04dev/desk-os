@@ -17,6 +17,7 @@ struct TerminalTabView: View {
     @State private var hasReceivedFrameForCurrentStream: Bool = false
     @State private var hasAttemptedRestFallback: Bool = false
     @State private var restFallbackTask: Task<Void, Never>?
+    @State private var sizeModel = TerminalSizeModel()
 
     private static let initialFrameFallbackGraceSeconds: Double = 1.5
 
@@ -29,8 +30,10 @@ struct TerminalTabView: View {
                 sealedOverlay
             } else if let pane {
                 terminalStatusHeader(pane: pane)
+                TerminalSizeNotice(model: sizeModel)
 
                 SwiftTermContainerView(
+                    sizeModel: sizeModel,
                     ansiContent: latestAnsiFrame,
                     frameSequence: frameSequence,
                     fontSize: fontSize,
@@ -77,6 +80,7 @@ struct TerminalTabView: View {
             streamGeneration &+= 1
             restFallbackTask?.cancel()
             restFallbackTask = nil
+            sizeModel.stop()
             Task { await store.terminalStream.disconnect() }
         }
     }
@@ -105,6 +109,7 @@ struct TerminalTabView: View {
                 .font(.system(size: 11, design: .monospaced).monospacedDigit())
                 .foregroundStyle(palette.inkTertiary)
 
+            TerminalSizeButton(model: sizeModel)
             Button {
                 fontSize = max(8, fontSize - 1)
                 basePinchFontSize = fontSize
@@ -209,6 +214,7 @@ struct TerminalTabView: View {
         let currentGen = streamGeneration
         restFallbackTask?.cancel()
         restFallbackTask = nil
+        sizeModel.stop()
 
         isSealedOnMac = false
         streamError = nil
@@ -243,6 +249,8 @@ struct TerminalTabView: View {
                     if !ok, let error {
                         streamError = error
                     }
+                case .size(let status):
+                    sizeModel.received(status)
                 case .localUnlockRequired:
                     restFallbackTask?.cancel()
                     restFallbackTask = nil
@@ -262,13 +270,10 @@ struct TerminalTabView: View {
             }
         }
 
-        guard !Task.isCancelled,
-              streamGeneration == currentGen,
-              !hasReceivedFrameForCurrentStream,
-              !isSealedOnMac
-        else {
-            return
-        }
+        guard !Task.isCancelled, streamGeneration == currentGen else { return }
+        let stream = store.terminalStream
+        sizeModel.start { await stream.handle($0, paneId: targetPaneId) }
+        guard !hasReceivedFrameForCurrentStream, !isSealedOnMac else { return }
 
         restFallbackTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(Self.initialFrameFallbackGraceSeconds))
@@ -324,6 +329,7 @@ struct TerminalTabView: View {
 
 /// Real `SwiftTerm.TerminalView` bridged into SwiftUI with live ANSI frame updates and direct interactive keystroke forwarding.
 private struct SwiftTermContainerView: UIViewRepresentable {
+    let sizeModel: TerminalSizeModel
     let ansiContent: String
     let frameSequence: Int
     let fontSize: CGFloat
@@ -331,12 +337,13 @@ private struct SwiftTermContainerView: UIViewRepresentable {
     let onSendBytes: ([UInt8]) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSendBytes: onSendBytes)
+        Coordinator(sizeModel: sizeModel, onSendBytes: onSendBytes)
     }
 
     func makeUIView(context: Context) -> SwiftTerm.TerminalView {
         let tv = DeskIOSTerminalView(frame: .zero)
         tv.terminalDelegate = context.coordinator
+        tv.onFocus = { [weak coordinator = context.coordinator] in coordinator?.isUsed() }
         tv.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         tv.nativeBackgroundColor = backgroundColor
         tv.nativeForegroundColor = UIColor(red: 0.94, green: 0.93, blue: 0.91, alpha: 1)
@@ -379,9 +386,19 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         var lastRenderedCols: Int = 0
         var lastRawAnsi: String = ""
         private var patcher = TerminalRowPatcher()
+        private let sizeModel: TerminalSizeModel
 
-        init(onSendBytes: @escaping ([UInt8]) -> Void) {
+        init(sizeModel: TerminalSizeModel, onSendBytes: @escaping ([UInt8]) -> Void) {
+            self.sizeModel = sizeModel
             self.onSendBytes = onSendBytes
+        }
+
+        /// The person tapped into the terminal or typed.
+        func isUsed() {
+            if let size = terminalView?.terminalInputStateSnapshot()?.dimensions {
+                sizeModel.viewChanged(cols: size.cols, rows: size.rows)
+            }
+            sizeModel.activate()
         }
 
         func renderIfNeeded(
@@ -417,6 +434,7 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         }
 
         func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
+            sizeModel.viewChanged(cols: newCols, rows: newRows)
             guard newCols > 0, newCols != observedCols else { return }
             observedCols = newCols
             Task { @MainActor [weak self, weak source] in
@@ -433,6 +451,7 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
         func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
+            isUsed()
             onSendBytes(Array(data))
         }
         func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
@@ -451,6 +470,19 @@ private struct SwiftTermContainerView: UIViewRepresentable {
 /// SwiftTerm writes the edit menu's Copy to the pasteboard itself, with no delegate call, so the "Copied"
 /// pill is added here.
 private final class DeskIOSTerminalView: SwiftTerm.TerminalView {
+    var onFocus: () -> Void = {}
+
+    /// SwiftTerm calls this for a tap and a long press. Nothing in Desk calls it.
+    override func becomeFirstResponder() -> Bool {
+        let hasFocus = super.becomeFirstResponder()
+        if hasFocus { onFocus() }
+        return hasFocus
+    }
+
+    /// The emulator's own answer to something in a frame, never what the person typed. The frame is a picture of a
+    /// terminal that already got its answer, so this one must not reach the server or count as use (JND-216).
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {}
+
     override func copy(_ sender: Any?) {
         let hasSelection = selectionActive && getSelection()?.isEmpty == false
         super.copy(sender)

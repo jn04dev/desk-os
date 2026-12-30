@@ -1538,6 +1538,14 @@ public final class DeskAPIClient: Sendable {
         throw apiError(status: http.statusCode, data: data)
     }
 
+    /// For the routes about the backend of the Mac, where the status says more than yes or no
+    /// (`DeskAPIClient+Backend`). They have nothing to do with private Spaces.
+    func answer(method: String, path: String, body: Data? = nil) async throws -> (data: Data, status: Int) {
+        let built = try await buildRequest(method: method, path: path, body: body, allowLocalUnlockHeader: false)
+        let (data, http) = try await executeRaw(built)
+        return (data, http.statusCode)
+    }
+
     // MARK: - Daily Task & Review Queue
 
     public func fetchReviewQueue() async throws -> ReviewQueueListResponse {

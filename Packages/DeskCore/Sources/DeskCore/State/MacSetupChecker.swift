@@ -75,7 +75,7 @@ public final class MacSetupChecker {
         do {
             let health = try await store.api.health(baseURL: Self.localServerURL)
             guard health.ok, health.portKind == .local else { return .otherProgram }
-            return .answers(herdrOnline: health.herdrOnline, backendMode: health.backendMode)
+            return .answers(herdrOnline: health.herdrOnline, backendMode: health.backendMode, embeddedHerdr: health.embeddedHerdr)
         } catch DeskAPIError.network {
             return .silent
         } catch {

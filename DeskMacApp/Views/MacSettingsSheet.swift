@@ -20,6 +20,9 @@ struct MacSettingsSheet: View {
     @State private var renderedQRImage: NSImage?
     @State private var activeMicModeName: String = MacAudioDuplexEngine.currentMicrophoneModeName()
     @State private var enrollmentRecorder = MacVoiceEnrollmentRecorder()
+    /// Nil and empty in a session with another Mac, which tells nothing about its Herdr and hooks.
+    @State private var herdr: HerdrSettingsModel?
+    @State private var agentHooks: [AgentHookModel] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -228,6 +231,12 @@ struct MacSettingsSheet: View {
                     }
                 }
 
+                if let herdr { MacHerdrSection(model: herdr) }
+
+                if !agentHooks.isEmpty {
+                    Section(AgentHooksCopy.sectionTitle) { MacAgentHooksView(models: agentHooks) }
+                }
+
                 MacAgentMemorySection(store: store)
 
                 MacKrispGuardSection()
@@ -366,6 +375,13 @@ struct MacSettingsSheet: View {
             if store.isLocalLoopbackSession {
                 await store.loadPairedDevices()
             }
+        }
+        .task {
+            agentHooks = MacAgentHooksView.models(for: store)
+            guard store.isLocalLoopbackSession else { return }
+            let model = HerdrSettingsModel(api: store.api)
+            herdr = model
+            await model.watch()
         }
         .onDisappear {
             enrollmentRecorder.cancel()

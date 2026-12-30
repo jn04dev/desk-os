@@ -30,7 +30,7 @@ public enum AgentCLI: String, Sendable, CaseIterable, Hashable {
 /// What the check found on a Mac that can be the hub.
 public struct MacHubFacts: Sendable, Equatable {
     public enum Server: Sendable, Equatable {
-        case answers(herdrOnline: Bool?, backendMode: DeskBackendMode?)
+        case answers(herdrOnline: Bool?, backendMode: DeskBackendMode?, embeddedHerdr: EmbeddedHerdrStatus? = nil)
         /// Something answers at the address, but it is not Desk Server's local port.
         case otherProgram
         case silent
@@ -131,17 +131,26 @@ public struct MacSetupReport: Sendable, Equatable {
         func item(_ status: MacSetupItem.Status, _ detail: String, _ steps: [MacSetupStep] = []) -> MacSetupItem {
             MacSetupItem(kind: .herdr, status: status, title: Copy.title, detail: detail, steps: steps)
         }
-        if case .answers(let online, let mode) = facts.server {
+        switch facts.server {
+        case .answers(let online, let mode, let builtIn):
             // The server knows better than a search for the program, and a Herdr built into Desk is found by no search.
+            // The one built in it runs itself, so what it says about that one counts more than its last look.
+            if let builtIn, builtIn.state == .running { return item(.ready, HerdrCopy.note(builtIn) ?? Copy.ready) }
             if online == true { return item(.ready, Copy.ready) }
             if mode == .embedded {
-                return item(.needsAttention, Copy.builtInNotRunning, [MacSetupStep(Copy.builtInNotRunningStep)])
+                let steps = builtIn?.state == .failed ? [MacSetupStep(HerdrCopy.checkFailedStep)] : []
+                return item(.needsAttention, builtIn.flatMap(HerdrCopy.note) ?? Copy.builtInNotRunning, steps)
             }
             if facts.hasHerdr, online == false {
                 return item(.needsAttention, Copy.notRunning, [
                     MacSetupStep(Copy.notRunningStep, command: MacSetupCommand.startHerdr),
                 ])
             }
+        case .silent where facts.hasBuiltInServer:
+            // It comes with the server, whose row says how to start it.
+            return item(.ready, HerdrCopy.checkBuiltIn)
+        case .silent, .otherProgram:
+            break
         }
         if facts.hasHerdr { return item(.ready, Copy.installed) }
         return item(.missing, Copy.missing, [

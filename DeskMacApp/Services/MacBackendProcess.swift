@@ -68,8 +68,9 @@ enum MacBackendProcess {
         var pid: pid_t = 0
         try check(posix_spawn(&pid, command.program.path, &actions, &attributes, &arguments, &environment), "start")
 
-        // From here the number cannot be given to another process: this one is Desk's child until it is cleared away.
-        clearAwayWhenEnded(pid)
+        // The number cannot be given to another process while this one is Desk's child and not cleared away. So the
+        // watch that clears it away starts last, after every signal below that goes by the number alone.
+        defer { clearAwayWhenEnded(pid) }
         guard let identity = identity(of: pid) else {
             kill(pid, SIGKILL)
             throw LaunchError.failed(step: "identity", code: ESRCH)

@@ -228,6 +228,7 @@ struct MacTerminalView: View {
     @State private var showQuickKeys: Bool = true
     @State private var inputDispatcher = TerminalInputDispatcher()
     @State private var lifecycle = MacTerminalLifecycleController()
+    @State private var sizeModel = TerminalSizeModel()
 
     private static let initialRestFallbackGraceDelay: Duration = .milliseconds(1500)
 
@@ -237,9 +238,11 @@ struct MacTerminalView: View {
                 sealedOverlay
             } else if let paneId {
                 terminalStatusBar(paneId: paneId, paneTitle: paneTitle)
+                TerminalSizeNotice(model: sizeModel)
 
                 MacSwiftTermHostView(
                     lifecycle: lifecycle,
+                    sizeModel: sizeModel,
                     fontSize: fontSize,
                     isDark: palette.isDark,
                     terminalBackground: palette.terminalBG,
@@ -290,6 +293,7 @@ struct MacTerminalView: View {
                 // fallback of the paused stream are all dropped.
                 lifecycle.stopAll()
                 inputDispatcher.stop()
+                sizeModel.stop()
                 if isStreamConnected { isStreamConnected = false }
                 let terminalStream = store.terminalStream
                 let close = Task { await terminalStream.disconnect() }
@@ -300,6 +304,7 @@ struct MacTerminalView: View {
         .onDisappear {
             lifecycle.stopAll()
             inputDispatcher.stop()
+            sizeModel.stop()
             Task { await store.terminalStream.disconnect() }
         }
     }
@@ -327,6 +332,8 @@ struct MacTerminalView: View {
             }
 
             Spacer()
+
+            TerminalSizeButton(model: sizeModel)
 
             Button {
                 showQuickKeys.toggle()
@@ -450,6 +457,7 @@ struct MacTerminalView: View {
     private func connectTerminalStream() async {
         let targetPaneId = paneId
         let (myGen, renderContinuation) = lifecycle.beginStream(paneId: targetPaneId)
+        sizeModel.stop()
 
         if isSealedLocal { isSealedLocal = false }
         if streamError != nil { streamError = nil }
@@ -498,6 +506,8 @@ struct MacTerminalView: View {
                         if !ok, let error, streamError != error {
                             streamError = error
                         }
+                    case .size(let status):
+                        sizeModel.received(status)
                     case .localUnlockRequired:
                         controller.hasReceivedInitialFrame = true
                         controller.restFallbackTask?.cancel()
@@ -521,6 +531,8 @@ struct MacTerminalView: View {
         )
 
         guard !Task.isCancelled, controller.streamGeneration == myGen else { return }
+        let stream = store.terminalStream
+        sizeModel.start { await stream.handle($0, paneId: targetPaneId) }
 
         // Fall back to a single REST `readTerminal` only if WS has not delivered an initial frame within 1.5 s.
         controller.restFallbackTask = Task { @MainActor in
@@ -567,18 +579,20 @@ struct MacTerminalView: View {
 /// clipboard copy, cached theme background, and off-main-actor incremental ANSI normalization.
 private struct MacSwiftTermHostView: NSViewRepresentable {
     let lifecycle: MacTerminalLifecycleController
+    let sizeModel: TerminalSizeModel
     let fontSize: CGFloat
     let isDark: Bool
     let terminalBackground: SwiftUI.Color
     let onSendBytes: ([UInt8]) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(lifecycle: lifecycle, onSendBytes: onSendBytes)
+        Coordinator(lifecycle: lifecycle, sizeModel: sizeModel, onSendBytes: onSendBytes)
     }
 
     func makeNSView(context: Context) -> SwiftTerm.TerminalView {
         let tv = DeskMacTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         tv.terminalDelegate = context.coordinator
+        tv.onMouseDown = { [weak coordinator = context.coordinator] in coordinator?.isUsed() }
         tv.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         tv.nativeBackgroundColor = NSColor(terminalBackground)
         tv.nativeForegroundColor = NSColor(red: 0.94, green: 0.93, blue: 0.91, alpha: 1.0)
@@ -617,6 +631,7 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
     final class Coordinator: NSObject, SwiftTerm.TerminalViewDelegate {
         weak var terminalView: SwiftTerm.TerminalView?
         weak var lifecycle: MacTerminalLifecycleController?
+        private let sizeModel: TerminalSizeModel
         var onSendBytes: ([UInt8]) -> Void
         var lastFontSize: CGFloat = 0
         var lastIsDark: Bool?
@@ -626,14 +641,22 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
 
         init(
             lifecycle: MacTerminalLifecycleController,
+            sizeModel: TerminalSizeModel,
             onSendBytes: @escaping ([UInt8]) -> Void
         ) {
             self.lifecycle = lifecycle
+            self.sizeModel = sizeModel
             self.onSendBytes = onSendBytes
         }
 
         var terminalSize: TerminalDimensions? {
             terminalView?.terminalInputStateSnapshot()?.dimensions
+        }
+
+        /// The person clicked into the terminal or typed. The focus that the view takes by itself does not count.
+        func isUsed() {
+            if let size = terminalSize { sizeModel.viewChanged(cols: size.cols, rows: size.rows) }
+            sizeModel.activate()
         }
 
         func apply(payload: TerminalScreenUpdate) {
@@ -655,14 +678,15 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
             if newCols > 0 { currentCols = newCols }
             if newRows > 0 { currentRows = newRows }
             lifecycle?.handleTerminalSizeChanged(cols: currentCols, rows: currentRows)
+            sizeModel.viewChanged(cols: currentCols, rows: currentRows)
         }
 
         func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
 
         func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
-            // Never forward emulator auto-replies generated while rendering a static server frame.
             guard !isFeedingSnapshot else { return }
+            isUsed()
             onSendBytes(Array(data))
         }
 
@@ -685,6 +709,17 @@ private struct MacSwiftTermHostView: NSViewRepresentable {
 /// SwiftTerm writes Command-C and the menu's Copy to the pasteboard itself, with no delegate call, so the
 /// "Copied" pill is added here.
 private final class DeskMacTerminalView: SwiftTerm.TerminalView {
+    var onMouseDown: () -> Void = {}
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown()
+        super.mouseDown(with: event)
+    }
+
+    /// The emulator's own answer to something in a frame, never what the person typed. The frame is a picture of a
+    /// terminal that already got its answer, so this one must not reach the server or count as use (JND-216).
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {}
+
     override func copy(_ sender: Any) {
         let hasSelection = selectionActive && getSelection()?.isEmpty == false
         super.copy(sender)

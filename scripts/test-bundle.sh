@@ -75,6 +75,7 @@ if [[ ! -e "${WORK_DIR}/without/Desk.app/Contents/Helpers" ]]; then pass "it has
 
 COPY="${WORK_DIR}/copy/Desk.app"
 HELPER="${COPY}/Contents/Helpers/node"
+HERDR="${COPY}/Contents/Helpers/herdr"
 RESOURCES="${COPY}/Contents/Resources"
 fresh() { rm -rf "${WORK_DIR:?}/copy"; mkdir "${WORK_DIR}/copy"; ditto "${APP}" "${COPY}"; }
 # Makes manifest and signatures fit again, so that only the change under test is left to find.
@@ -106,13 +107,18 @@ with open(sys.argv[1], "wb") as file:
 PY
   codesign --force --options runtime --identifier dev.jn04.desk.node --sign - --entitlements "${WORK_DIR}/node.plist" "${HELPER}" 2>/dev/null
 }
+sign_herdr() { codesign --force --options runtime --identifier dev.jn04.desk.herdr --sign - "$@" "${HERDR}" 2>/dev/null; }
 
-fresh; sign_node; reseal
+fresh; sign_node; sign_herdr; reseal
 expect_ok "a copy that is only signed again" verify "${COPY}"
 fresh; printf 'x' >>"${RESOURCES}/desk-server/server.mjs"
 expect_problem "a changed server" "server.mjs does not have the checksum" verify "${COPY}"
 fresh; rm "${RESOURCES}/backend-licenses/node.txt"; reseal
 expect_problem "no licence of Node" "the licence of Node is missing" verify "${COPY}"
+fresh; head -n 60 "${ROOT_DIR}/Config/licenses/herdr.txt" >"${RESOURCES}/backend-licenses/herdr.txt"; reseal
+expect_problem "only the start of the licences of Herdr" "the licence of Herdr is missing" verify "${COPY}"
+fresh; rm "${HERDR}"; reseal
+expect_problem "no Herdr" "Helpers/herdr is missing" verify "${COPY}"
 fresh; python3 -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text().split("\n" + "-" * 72)[0])' "${RESOURCES}/backend-licenses/packages.txt"; reseal
 expect_problem "no licences of the packages" "the licence of ws" verify "${COPY}"
 fresh; printf 'x' >"${COPY}/Contents/Helpers/extra"; codesign --force --sign - "${COPY}/Contents/Helpers/extra" 2>/dev/null; reseal
@@ -122,8 +128,13 @@ expect_problem "no manifest" "no usable Resources/backend-manifest.json" verify 
 for arch in "x86_64" "arm64 -arch x86_64"; do
   # shellcheck disable=SC2086
   fresh; clang -arch ${arch} -o "${HELPER}" "${WORK_DIR}/main.c"; sign_node; reseal
-  expect_problem "a helper for ${arch/ -arch / and }" "not only for arm64" verify "${COPY}"
+  expect_problem "a helper for ${arch/ -arch / and }" "Helpers/node is for" verify "${COPY}"
+  # shellcheck disable=SC2086
+  fresh; clang -arch ${arch} -o "${HERDR}" "${WORK_DIR}/main.c"; sign_herdr; reseal
+  expect_problem "Herdr for ${arch/ -arch / and }" "Helpers/herdr is for" verify "${COPY}"
 done
+fresh; clang -arch arm64 -o "${HERDR}" "${WORK_DIR}/main.c"; sign_herdr; reseal
+expect_problem "another program in the place of Herdr" "Herdr does not run as" verify "${COPY}"
 for key in com.apple.security.cs.allow-dyld-environment-variables com.apple.security.cs.disable-library-validation \
   com.apple.security.cs.allow-unsigned-executable-memory com.apple.security.get-task-allow; do
   fresh; sign_node "${key}"; reseal
@@ -131,6 +142,10 @@ for key in com.apple.security.cs.allow-dyld-environment-variables com.apple.secu
 done
 fresh; codesign --force --identifier dev.jn04.desk.node --sign - --entitlements "${ROOT_DIR}/Config/NodeHelper.entitlements" "${HELPER}" 2>/dev/null; reseal
 expect_problem "Node without the Hardened Runtime" "node has no Hardened Runtime" verify "${COPY}"
+fresh; sign_herdr --entitlements "${ROOT_DIR}/Config/NodeHelper.entitlements"; reseal
+expect_problem "Herdr with the entitlement of Node" "Herdr may have no entitlements" verify "${COPY}"
+fresh; codesign --force --identifier dev.jn04.desk.herdr --sign - "${HERDR}" 2>/dev/null; reseal
+expect_problem "Herdr without the Hardened Runtime" "herdr has no Hardened Runtime" verify "${COPY}"
 
 # --- The path with a certificate --------------------------------------------------------------------------------------
 
@@ -175,6 +190,7 @@ expect_ok "a build with a certificate and the notary" signed_build "${WORK_DIR}/
 # Each step as one word, in the order it must have. The signatures for the staple must exist before the upload.
 steps="$(sed -nE \
   -e 's/^codesign .*--timestamp.*Helpers\/node$/sign-node/p' \
+  -e 's/^codesign .*--timestamp.*Helpers\/herdr$/sign-herdr/p' \
   -e 's/^codesign .*--timestamp.*DeskMac.entitlements .*Desk.app$/sign-app/p' \
   -e 's/^codesign .*--timestamp.*\.dmg$/sign-image/p' \
   -e 's/^xcrun notarytool submit .*\.zip --keychain-profile test-profile --wait.*/send-app/p' \
@@ -182,7 +198,7 @@ steps="$(sed -nE \
   -e 's/^xcrun stapler staple .*Desk.app$/staple-app/p' \
   -e 's/^xcrun stapler staple .*\.dmg$/staple-image/p' \
   -e 's/^spctl --assess .*Desk.app$/ask-gatekeeper/p' "${CALLS}" | xargs)"
-wanted="sign-node sign-app send-app staple-app ask-gatekeeper sign-image send-image staple-image"
+wanted="sign-node sign-herdr sign-app send-app staple-app ask-gatekeeper sign-image send-image staple-image"
 if [[ "${steps}" == "${wanted}" ]]; then pass "every step in its order"; else miss "the steps were: ${steps}"; fi
 if [[ ! -e "${WORK_DIR}/signed/notary-upload.zip" && ! -e "${WORK_DIR}/signed/notary-answer.json" ]]; then pass "no leftovers"; else miss "no leftovers"; fi
 expect_problem "a build that Apple refuses" "the reason from Apple" signed_build "${WORK_DIR}/refused" Invalid

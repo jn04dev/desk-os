@@ -88,6 +88,43 @@ struct DeskStoreBackendTests {
         await store.unpair()
     }
 
+    /// The requests that one call of the store makes, on a server that answers all of them unless `isOld`.
+    private func requests(isOld: Bool = false, _ call: (DeskStore) async -> Void) async throws -> [String] {
+        let (store, transport) = try await SetupFixture.store(pairedWith: Self.local) { request in
+            switch request.url?.path {
+            case "/api/health": (Self.health, 200)
+            case "/api/system/refresh" where isOld: (Data(#"{"error":"Not Found"}"#.utf8), 404)
+            case "/api/system/refresh": (Data(#"{"ok":true,"herdrOnline":true,"refreshedAt":1}"#.utf8), 200)
+            default: throw DeskAPIError.network("offline")
+            }
+        }
+        await store.bootstrap()
+        let before = transport.recordedRequests.count
+        await call(store)
+        let made = transport.recordedRequests.dropFirst(before).map { "\($0.httpMethod ?? "") \($0.url?.path ?? "")" }
+        await store.unpair()
+        return made
+    }
+
+    @Test("Waking up has the server look at Herdr at once, after it answered (JND-216)", arguments: [true, false])
+    func wakeLooks(isOld: Bool) async throws {
+        let made = try await requests(isOld: isOld) { await $0.refreshAfterWake(backend: nil) }
+        let asked = try #require(made.firstIndex(of: "GET /api/health"))
+        let looked = try #require(made.firstIndex(of: "POST /api/system/refresh"))
+        #expect(asked < looked)
+        #expect(made.filter { $0 == "POST /api/system/refresh" }.count == 1)
+        // What the look found is fetched when no live connection brings it. An older server found nothing.
+        #expect(made[looked...].contains("GET /api/snapshot") == !isOld)
+    }
+
+    @Test("Back in front, the server looks only after a time in the background (JND-216)")
+    func becameActive() async throws {
+        let moment = try await requests { await $0.becameActive(afterBackground: false) }
+        #expect(moment.contains("GET /api/snapshot") && !moment.contains("POST /api/system/refresh"))
+        let background = try await requests { await $0.becameActive(afterBackground: true) }
+        #expect(background.filter { $0 == "POST /api/system/refresh" }.count == 1)
+    }
+
     @Test("Waking up starts a server that ended while the Mac slept")
     func wakeStarts() async throws {
         let (store, _) = try await store(pairedWith: Self.local)
@@ -109,6 +146,7 @@ struct DeskStoreBackendTests {
         let backend = EmbeddedBackendManager(system: mac, host: .arm64)
         await store.useBackend(backend)
         await store.refreshAfterWake(backend: backend)
+        await store.becameActive(afterBackground: true)
         #expect(mac.healthLooks == 0 && mac.launches.isEmpty && transport.recordedRequests.isEmpty)
     }
 }

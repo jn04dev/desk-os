@@ -149,6 +149,31 @@ struct MacSetupReportTests {
         #expect(builtIn.steps.allSatisfy { $0.command == nil })
     }
 
+    @Test("The Herdr inside Desk says how it is, and only the state that needs a click has a step (JND-216)")
+    func builtInHerdr() throws {
+        func row(_ state: EmbeddedHerdrStatus.State, online: Bool = false) throws -> MacSetupItem {
+            try item(.herdr, hub(.answers(herdrOnline: online, backendMode: .embedded, embeddedHerdr: EmbeddedHerdrStatus(state: state))))
+        }
+        // The server may not have looked since it started its own.
+        #expect(try row(.running).status == .ready)
+        #expect(try row(.running, online: true).status == .ready)
+        for state in [EmbeddedHerdrStatus.State.starting, .backingOff, .unresponsive, .unknown] {
+            let waiting = try row(state)
+            #expect(waiting.status == .needsAttention && waiting.steps.isEmpty, "\(state)")
+        }
+        let failed = try row(.failed)
+        #expect(failed.status == .needsAttention)
+        #expect(failed.steps == [MacSetupStep(HerdrCopy.checkFailedStep)])
+        #expect(!failed.steps[0].text.hasSuffix(":"))
+    }
+
+    @Test("Before the server inside Desk runs, nobody is told to install Herdr (JND-216)")
+    func builtInBeforeStart() throws {
+        let facts = MacHubFacts(server: .silent, hasServerFolder: false, hasHerdr: false, agents: [], hasBuiltInServer: true)
+        let row = try item(.herdr, MacSetupReport(hub: facts))
+        #expect(row.status == .ready && row.steps.isEmpty)
+    }
+
     @Test("An Intel Mac is never told to install a backend", arguments: [MacRemoteFacts.notPaired, .silent(hub: "mini"), .answers(hub: "mini")])
     func intel(facts: MacRemoteFacts) {
         let report = MacSetupReport(remote: facts)
