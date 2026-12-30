@@ -14,7 +14,8 @@ public extension DeskStore {
         guard let agenda = snapshot.agenda else {
             return parent == nil ? await createReviewTask(title: title) : false
         }
-        guard parent?.isPending != true else { return false }
+        // Sub-tasks go one level deep.
+        if let parent, parent.isPending || !parent.isObjective { return false }
         let draft = AgendaItem(
             id: AgendaItem.pendingIDPrefix + UUID().uuidString,
             parentId: parent?.id,
@@ -58,10 +59,11 @@ public extension DeskStore {
         }
     }
 
-    /// The item with its details, which no snapshot carries. Nil when they cannot be had.
+    /// The item with its details, which no snapshot carries. Nil when they cannot be had. Asked as private
+    /// whatever the item says, so an answer from before a lock is dropped: the item can have become private.
     func loadAgendaDetails(of item: AgendaItem) async -> AgendaItem? {
         guard !item.isPending else { return nil }
-        return await ask(isPrivate: isPrivate(item), failure: nil) { pairing in
+        return await ask(isPrivate: true, failure: nil) { pairing in
             try await self.api.fetchAgendaItem(id: item.id, expectedPairingGeneration: pairing)
         }?.item
     }

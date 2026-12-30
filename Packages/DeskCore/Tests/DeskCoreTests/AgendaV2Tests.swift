@@ -51,6 +51,7 @@ struct AgendaV2Tests {
         decisions: [DecisionCard] = [],
         reviewItems: [ReviewQueueItem] = [],
         approvals: ApprovalsSummary? = nil,
+        security: SnapshotSecurityPolicy = .defaultPolicy,
         generatedAt: Double = 1_000
     ) -> DeskSnapshot {
         F.snapshot(
@@ -61,7 +62,8 @@ struct AgendaV2Tests {
             decisions: decisions,
             permissions: permissions,
             reviewQueue: .recomputed(items: reviewItems),
-            generatedAt: generatedAt
+            generatedAt: generatedAt,
+            security: security
         )
         .replacing(agenda: items.map { AgendaSummary(items: $0) }, approvals: approvals)
     }
@@ -452,17 +454,53 @@ struct AgendaV2Tests {
 
     @Test("An answer that arrives after a lock puts nothing private into the locked snapshot")
     func answerAfterLock() async throws {
-        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet(Self.guarded, betaLocal: true))
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet(
+            Self.guarded, betaLocal: true, security: SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false)
+        ))
         let path = "\(Self.path)/public"
         server.holdNext(path)
         let change = Task { await store.updateAgendaItem(Self.guarded[0], AgendaItemPatch(priority: .high)) }
         #expect(await server.waitForHeld(path))
-        store.setPairedForTesting(false)
+        #expect(store.localLockMode == .timeout15m)
+        await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
+        let locked = try #require(store.snapshot.agenda)
         server.release(path, json: try Self.answer(Self.guarded[0]))
         _ = await change.value
-        #expect(!store.canAccessLocalSpaces)
-        #expect(store.snapshot.agenda?.items.map(\.id) == ["public", "public-1", "in-public-space"])
-        #expect(store.snapshot.agenda?.items.contains { $0.links.contains { $0.kind == .file } } == false)
+        #expect(locked.items.map(\.id) == ["public", "public-1", "in-public-space"])
+        #expect(store.snapshot.agenda == locked)
+        #expect(store.chrome.agenda.agendaItem(id: "public")?.links.contains { $0.kind == .file } == false)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("Details asked for before a lock are dropped when they come after it")
+    func detailsAfterLock() async throws {
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet(
+            Self.guarded, betaLocal: true, security: SnapshotSecurityPolicy(localLockMode: .timeout15m, requireBiometricStepUp: false)
+        ))
+        let path = "\(Self.path)/public"
+        server.holdNext(path)
+        let load = Task { await store.loadAgendaDetails(of: Self.guarded[0]) }
+        #expect(await server.waitForHeld(path))
+        await store.lockLocalSpaces(notifyServer: false, showFeedback: false)
+        var full = Self.guarded[0]
+        full.detailsMarkdown = "Private by now"
+        server.release(path, json: try Self.answer(full))
+        #expect(await load.value == nil)
+        await store.snapshotStream.stop()
+    }
+
+    @Test("Two new objectives with one title both show, and a sub-task takes no sub-task")
+    func twins() async throws {
+        let summary = AgendaSummary(items: Self.tree)
+        var pending = PendingAgendaEdits()
+        for id in ["pending-1", "pending-2"] {
+            _ = pending.begin(.add(AgendaItem(id: id, title: "Buy coffee"), knownIds: Set(Self.tree.map(\.id))))
+        }
+        #expect(pending.applied(to: summary).items.suffix(2).map(\.id) == ["pending-1", "pending-2"])
+
+        let (store, server) = try await HeldTransport.makeStore(applying: Self.fleet())
+        #expect(await store.addAgendaItem(title: "Deeper", under: Self.tree[1]) == false)
+        #expect(server.requests(to: Self.path).isEmpty)
     }
 
     @Test("While locked, a Space that closes takes its items off the Agenda")

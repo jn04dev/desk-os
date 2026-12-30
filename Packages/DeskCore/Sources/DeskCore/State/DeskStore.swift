@@ -3808,14 +3808,12 @@ public final class DeskStore {
     }
 
     /// Takes the edit back, or puts what the server made of it (`settle`) in its place without a frame between.
+    /// An answer that comes after a lock changes nothing: it was made for the unlocked app, and the snapshot is
+    /// clean already. The next snapshot brings what may be shown.
     func endAgendaEdit(_ token: UUID, settle: ((AgendaSummary) -> AgendaSummary)? = nil) {
-        pendingAgendaEdits.end(token)
+        guard pendingAgendaEdits.end(token) else { return }
         if let settle, let current = snapshot.agenda {
-            let settled = settle(current)
-            // The answer can come after a lock that has already cleaned the snapshot.
-            snapshot = snapshot.replacing(
-                agenda: canAccessLocalSpaces ? settled : settled.redacted(publicWorkspaceIds: snapshot.publicWorkspaceIds)
-            )
+            snapshot = snapshot.replacing(agenda: settle(current))
         } else {
             refreshChrome(changedSpaceKeys: [])
         }

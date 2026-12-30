@@ -116,6 +116,7 @@ struct AgendaTodaySection: View {
                 iconButton("arrow.up.to.line", help: "Move to today") {
                     act(on: item) { await store.updateAgendaItem(item, AgendaItemPatch(horizon: .today)) }
                 }
+                .disabled(busyIDs.contains(item.id))
                 .agendaMark("promote:\(item.id)")
             }
             if !objective.subtasks.isEmpty {

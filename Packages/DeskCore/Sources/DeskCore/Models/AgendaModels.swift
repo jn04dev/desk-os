@@ -368,8 +368,11 @@ struct PendingAgendaEdits {
         return token
     }
 
-    mutating func end(_ token: UUID) {
-        edits.removeAll { $0.token == token }
+    /// False when the edit was forgotten before its answer came, as a lock does.
+    mutating func end(_ token: UUID) -> Bool {
+        guard let index = edits.firstIndex(where: { $0.token == token }) else { return false }
+        edits.remove(at: index)
+        return true
     }
 
     func applied(to summary: AgendaSummary) -> AgendaSummary {
@@ -377,7 +380,7 @@ struct PendingAgendaEdits {
             switch entry.edit {
             case .add(let item, let knownIds):
                 let hasArrived = summary.items.contains {
-                    $0.title == item.title && $0.parentId == item.parentId && !knownIds.contains($0.id)
+                    !$0.isPending && $0.title == item.title && $0.parentId == item.parentId && !knownIds.contains($0.id)
                 }
                 return hasArrived ? summary : summary.replacing(item)
             case .patch(let id, let patch):
