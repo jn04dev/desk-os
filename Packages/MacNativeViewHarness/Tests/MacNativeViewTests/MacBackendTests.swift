@@ -97,6 +97,7 @@ final class MacBackendTests: XCTestCase {
         var found: BackendProcessIdentity?
         try MacBackendProcess.launch(command("/bin/sleep", ["30"], folder: folder, output: 2)) { found = $0 }
         let process = try XCTUnwrap(found)
+        addTeardownBlock { MacBackendProcess.signal(.kill, to: process) } // also when the test ends early
         let earlier = BackendProcessIdentity(pid: process.pid, startTime: process.startTime - 1)
         MacBackendProcess.signal(.kill, to: earlier)
         try await Task.sleep(for: .milliseconds(200))
@@ -354,10 +355,58 @@ final class MacBackendTests: XCTestCase {
 
     // MARK: - The whole thing
 
-    /// Runs the Node and Desk Server of a real bundle: DESK_TEST_APP names a Desk.app made by `build-mac-app.sh`.
+    /// A Desk.app with the list of its backend and nothing else.
+    private func payload() throws -> MacBackendSystem.Payload {
+        let app = try folder().appendingPathComponent("Desk.app")
+        let list = app.appendingPathComponent("Contents/\(BackendBundle.manifestPath)")
+        try FileManager.default.createDirectory(at: list.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"schema":1,"build":"b","nodeVersion":"1","herdrVersion":"2","serverCommit":"c","files":[]}"#.utf8).write(to: list)
+        return try XCTUnwrap(MacBackendSystem.Payload(app: app))
+    }
+
+    func testTheServerGetsTheHerdrInsideTheAppAndNoOther() throws {
+        let home = try folder(), payload = try payload()
+        for name in ["HERDR_SOCKET_PATH", "HERDR_SESSION", "DESK_HERDR_BIN"] {
+            setenv(name, "/from/elsewhere", 1)
+            addTeardownBlock { unsetenv(name) }
+        }
+        func system(_ state: String) -> MacBackendSystem {
+            let files = MacBackendFiles(stateFolder: home.appendingPathComponent(state), ownFolder: home.appendingPathComponent("own"))
+            return MacBackendSystem(payload: payload, files: files, home: home, logFile: home.appendingPathComponent("log"))
+        }
+        let environment = system(".desk-v2").environment(for: payload)
+        XCTAssertEqual(environment["DESK_HERDR_BIN"], payload.herdr.path)
+        XCTAssertTrue(payload.herdr.path.hasSuffix("/Desk.app/Contents/Helpers/herdr"))
+        XCTAssertFalse(environment.keys.contains { $0.hasPrefix("HERDR_") })
+        XCTAssertFalse(environment.values.contains("/from/elsewhere"))
+
+        // Never the default session, where the person's own Herdr answers, and one for each state folder.
+        let sessions = home.appendingPathComponent(".config/herdr/sessions").path
+        XCTAssertEqual(system(".desk-v2").herdrSocket, "\(sessions)/desk-embedded/herdr.sock")
+        let other = system("other").herdrSocket
+        XCTAssertNotNil(other.wholeMatch(of: /.*\/sessions\/desk-embedded-[0-9a-f]{8}\/herdr\.sock/), other)
+        XCTAssertNotEqual(other, system("third").herdrSocket)
+    }
+
+    /// The process number that Desk Server wrote down for its Herdr.
+    private static func herdrProcess(_ folder: URL) -> BackendProcessIdentity? {
+        struct Record: Decodable { let pid: Int32? }
+        let file = folder.appendingPathComponent("state/embedded-herdr/backend.json")
+        guard let data = try? Data(contentsOf: file), let pid = (try? JSONDecoder().decode(Record.self, from: data))?.pid else { return nil }
+        return MacBackendProcess.identity(of: pid)
+    }
+
+    /// Runs the Node, Desk Server and Herdr of a real bundle: DESK_TEST_APP names a Desk.app made by `build-mac-app.sh`.
     func testTheRealServerIsStartedFoundAgainAndStopped() async throws {
         guard let app = ProcessInfo.processInfo.environment["DESK_TEST_APP"] else { throw XCTSkip("DESK_TEST_APP is not set") }
-        let folder = try folder()
+        // Herdr's socket is below this folder, and the path of a socket has room for 103 characters only.
+        let folder = URL(fileURLWithPath: "/private/tmp/desk-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        // Desk never ends Herdr, so the test must.
+        addTeardownBlock {
+            if let herdr = Self.herdrProcess(folder) { MacBackendProcess.signal(.kill, to: herdr) }
+            try? FileManager.default.removeItem(at: folder)
+        }
         let payload = try XCTUnwrap(MacBackendSystem.Payload(app: URL(fileURLWithPath: app)))
         let (listener, port) = try Self.listener()
         close(listener)
@@ -388,6 +437,17 @@ final class MacBackendTests: XCTestCase {
         let record = try XCTUnwrap(system(nil).record())
         XCTAssertEqual(record.process, process)
         XCTAssertEqual(record.instanceId, first.server.instanceId)
+
+        // The server runs its agents in the Herdr of the app, in a session of its own.
+        let bundled = try XCTUnwrap(BackendBundle.manifest(contentsFolder: URL(fileURLWithPath: app).appendingPathComponent("Contents")))
+        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/health"))
+        let (body, _) = try await URLSession.shared.data(from: address)
+        let herdr = try XCTUnwrap(JSONDecoder().decode(HealthResponse.self, from: body).embeddedHerdr, printed())
+        XCTAssertEqual(herdr.state, .running, "\(herdr)\n\(printed())")
+        XCTAssertEqual(herdr.version, bundled.herdrVersion)
+        XCTAssertFalse(herdr.restartNeeded)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: record.socket), "\(record.socket) is not where Herdr answers")
+        let herdrProcess = try XCTUnwrap(Self.herdrProcess(folder))
 
         // Desk was quit and opened again: the same server, and it is still Desk's own. The first one must be gone, as
         // it would bring the server back below.
@@ -422,6 +482,7 @@ final class MacBackendTests: XCTestCase {
         let free = await system(nil).portState(port)
         XCTAssertEqual(free, .free)
         XCTAssertEqual(try system(nil).modeSetting(), .set(.embedded))
+        XCTAssertEqual(MacBackendProcess.identity(of: herdrProcess.pid), herdrProcess, "the end of the server ended the agents")
     }
 }
 
