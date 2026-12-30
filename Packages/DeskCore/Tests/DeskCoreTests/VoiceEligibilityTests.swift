@@ -110,7 +110,7 @@ struct VoiceEligibilityTests {
         #expect(!action.isDisabled)
         #expect(
             FeedComposerPolicy.accessibilityLabel(for: action, spaceLabel: "ATHENA", voiceEligibility: staleSpace.voiceEligibility)
-                == "Refresh Space after Gemini update to use Live Voice"
+                == "Refresh this session to enable Live Voice"
         )
     }
 

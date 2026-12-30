@@ -75,11 +75,14 @@ public extension SpaceChromeSummary {
 }
 
 public enum VoiceEligibilityResolver {
+    /// The Gemini panes Live Voice could use.
+    static func livePublicAgyPanes(_ panes: [Pane]) -> [Pane] {
+        panes.filter { $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local }
+    }
+
     static func classify(label: String, isVoiceSealed: Bool, panes: [Pane], primaryPane: Pane?) -> VoiceEligibility {
         if isVoiceSealed { return .privateLocal }
-        let livePublicAgyPanes = panes.filter {
-            $0.agent == .agy && $0.role != .retired && $0.status != .stopped && !$0.local
-        }
+        let livePublicAgyPanes = livePublicAgyPanes(panes)
         if livePublicAgyPanes.contains(where: { $0.staleAgyBinary != true }) {
             return .supported
         }

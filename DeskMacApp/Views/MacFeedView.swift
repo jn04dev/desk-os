@@ -1342,7 +1342,7 @@ struct MacFeedView: View, Equatable {
                             ? "Private local Space: audio stays on the Mac"
                             : action == .voiceBlockedUnsupported
                                 ? (isStaleEligibility
-                                    ? "Refresh Space after Gemini update to use Live Voice"
+                                    ? RolloverBannerContent.liveVoiceRefreshTitle
                                     : "Live Voice requires a Gemini session")
                             : "Start Live Voice (⌘⇧V)"
                     )

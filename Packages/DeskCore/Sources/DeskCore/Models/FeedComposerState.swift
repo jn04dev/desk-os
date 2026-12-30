@@ -159,7 +159,7 @@ public enum FeedComposerPolicy: Sendable {
             return "Live Voice is off. Private local Space: audio stays on the Mac."
         case .voiceBlockedUnsupported:
             if case .staleAgyBinary = voiceEligibility {
-                return "Refresh Space after Gemini update to use Live Voice"
+                return RolloverBannerContent.liveVoiceRefreshTitle
             }
             return "Live Voice requires a Gemini session"
         case .sendDisabledWhileVoiceActive:
