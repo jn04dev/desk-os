@@ -3,7 +3,7 @@ import Testing
 @testable import DeskCore
 
 /// Builds the first bytes of program files, as `<mach-o/loader.h>` and `<mach-o/fat.h>` lay them out.
-private enum MachOFixture {
+enum MachOFixture {
     static let arm64: (UInt32, UInt32) = (0x0100_000C, 0)
     static let arm64e: (UInt32, UInt32) = (0x0100_000C, 0x8000_0002)
     static let x86_64: (UInt32, UInt32) = (0x0100_0007, 3)

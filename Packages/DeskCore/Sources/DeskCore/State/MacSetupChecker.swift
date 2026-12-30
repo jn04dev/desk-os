@@ -25,10 +25,16 @@ public final class MacSetupChecker {
 
     static let localServerURL = URL(string: "http://127.0.0.1:8765/")!
 
-    public init(store: DeskStore, probe: any MacSetupProbing, host: MacCPUArchitecture = DeskBackendArchitecture.currentHost) {
+    @ObservationIgnored private let hasBuiltInServer: @MainActor () -> Bool
+
+    public init(
+        store: DeskStore, probe: any MacSetupProbing, host: MacCPUArchitecture = DeskBackendArchitecture.currentHost,
+        hasBuiltInServer: @escaping @MainActor () -> Bool = { false }
+    ) {
         self.store = store
         self.probe = probe
         self.host = host
+        self.hasBuiltInServer = hasBuiltInServer
     }
 
     /// The check that starts by itself on the first screen. During a call it waits for the person to ask.
@@ -60,7 +66,8 @@ public final class MacSetupChecker {
             server: await server,
             hasServerFolder: await hasServerFolder,
             hasHerdr: found.contains(herdr),
-            agents: Set(AgentCLI.allCases.filter { found.contains($0.executableName) })
+            agents: Set(AgentCLI.allCases.filter { found.contains($0.executableName) }),
+            hasBuiltInServer: hasBuiltInServer()
         )
     }
 

@@ -722,6 +722,18 @@ final class MacUpdateManager {
             throw MacUpdateError.verificationFailed("Update code signature verification failed: \(codesignResult.briefError)")
         }
 
+        // 8) Verify the backend that Desk starts on this Mac: every file is the one that was built, and the signer
+        // of Desk signed the programs too (JND-207).
+        let ownContents = Bundle.main.bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        let hasBackend = (try? BackendBundle.manifest(contentsFolder: ownContents)) != nil
+        do {
+            try BackendBundle.validateUpdate(
+                app: stagedApp, host: host, isRequired: hasBackend, signer: MacCodeSignature.signer(of:)
+            )
+        } catch {
+            throw MacUpdateError.verificationFailed(error.localizedDescription)
+        }
+
         return stagedApp
     }
 

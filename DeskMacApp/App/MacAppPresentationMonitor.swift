@@ -10,11 +10,13 @@ import DeskCore
 @MainActor
 final class MacAppPresentationMonitor {
     private weak var store: DeskStore?
+    private var backend: EmbeddedBackendManager?
     private var observers: [NSObjectProtocol] = []
     private var isRecomputeScheduled = false
 
-    func start(store: DeskStore) {
+    func start(store: DeskStore, backend: EmbeddedBackendManager) {
         self.store = store
+        self.backend = backend
         if observers.isEmpty {
             let center = NotificationCenter.default
             let names: [Notification.Name] = [
@@ -45,8 +47,9 @@ final class MacAppPresentationMonitor {
                     queue: .main
                 ) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        guard let store = self?.store else { return }
-                        Task { await store.wakeLiveSync() }
+                        guard let self, let store = self.store else { return }
+                        let backend = self.backend
+                        Task { await store.refreshAfterWake(backend: backend) }
                     }
                 }
             )

@@ -21,6 +21,8 @@ final class QuitAndSetupTests: XCTestCase {
         XCTAssertEqual(alert.suppressionButton?.title, "Don't remind me again")
         XCTAssertEqual(alert.suppressionButton?.state, .off)
         XCTAssertTrue(alert.informativeText.contains("Quit and Stop All Agents"))
+        XCTAssertFalse(alert.informativeText.contains("Desk Server"))
+        XCTAssertEqual(MacQuitController.reminderAlert(hasOwnServer: true).informativeText, QuitCopy.Reminder.bodyBuiltInServer)
     }
 
     func testReturnNeverStopsTheAgents() {
@@ -30,6 +32,9 @@ final class QuitAndSetupTests: XCTestCase {
         XCTAssertTrue(alert.buttons[0].hasDestructiveAction)
         XCTAssertEqual(alert.buttons[0].keyEquivalent, "")
         XCTAssertTrue(alert.informativeText.contains("office-mini"))
+        let own = MacQuitController.stopAlert(hub: nil, stopsServer: true)
+        XCTAssertEqual(own.informativeText, QuitCopy.Stop.body(hub: nil, stopsServer: true))
+        XCTAssertEqual(own.buttons[0].keyEquivalent, "")
     }
 
     func testAFailureOffersToStayFirst() throws {
@@ -43,7 +48,9 @@ final class QuitAndSetupTests: XCTestCase {
     func testAnUnpairedDeskQuitsWithoutADialog() async throws {
         let store = try await FileMapFixture.store(FileMapServer())
         await store.unpair()
-        let controller = MacQuitController(store: store, updater: MacUpdateManager(store: store))
+        // Only made, never asked: an unpaired Desk does not look for a server here.
+        let backend = EmbeddedBackendManager(system: MacBackendSystem.current())
+        let controller = MacQuitController(store: store, updater: MacUpdateManager(store: store), backend: backend)
         XCTAssertEqual(controller.shouldTerminate(), .terminateNow)
     }
 

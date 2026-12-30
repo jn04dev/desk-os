@@ -6,6 +6,7 @@ struct MacRootView: View {
     @Bindable var router: DeskMacRouter
     @Bindable var updater: MacUpdateManager
     let notificationManager: MacNotificationManager
+    let backend: EmbeddedBackendManager
     let setupChecker: MacSetupChecker
     @Binding var showSetupCheck: Bool
 
@@ -26,7 +27,7 @@ struct MacRootView: View {
                     notificationManager: notificationManager
                 )
             } else {
-                MacPairingView(store: store, setupChecker: setupChecker)
+                MacPairingView(store: store, backend: backend, setupChecker: setupChecker)
             }
 
             if router.showQuickJump && store.isPaired {
@@ -108,6 +109,8 @@ struct MacRootView: View {
         }
         .onChange(of: store.isPaired) { _, paired in
             if paired {
+                // Also at launch, when the saved pairing has been read.
+                Task { await store.useBackend(backend) }
                 router.syncSelectionFromStore(store)
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
                 if store.isConnected {
