@@ -91,10 +91,15 @@ struct SpaceCalendarTests {
             guard request.httpMethod == "GET" else { return (Data(#"{"ok":true}"#.utf8), 200) }
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let from = query.first { $0.name == "from" }?.value ?? "", to = query.first { $0.name == "to" }?.value ?? ""
-            let list = try JSONEncoder().encode(entries.filter { $0.startAt < to && $0.endAt >= from })
-            return (Data(#"{"ok":true,"revision":1,"truncated":false,"entries":\#(String(decoding: list, as: UTF8.self))}"#.utf8), 200)
+            return (try answer(entries.filter { $0.startAt < to && $0.endAt >= from }), 200)
         }
         return (SpaceCalendarModel(store: store, calendar: calendar, now: { date(16) }), store, transport)
+    }
+
+    /// The server's answer that lists `entries`.
+    nonisolated private static func answer(_ entries: [CalendarEntry]) throws -> Data {
+        let list = try JSONEncoder().encode(entries)
+        return Data(#"{"ok":true,"revision":1,"truncated":false,"entries":\#(String(decoding: list, as: UTF8.self))}"#.utf8)
     }
 
     @Test("Loads the month on screen, and lists it, one day, or one entry")
@@ -133,11 +138,16 @@ struct SpaceCalendarTests {
 
     @Test("A lock empties the calendar at once, and the view loads what may still be seen")
     func privateEntries() async throws {
-        let (model, store, _) = try await Self.open([
+        // All in the month on screen, so one answer serves every load, and the last one can be held back.
+        let answer = try Self.answer([
             Self.entry("alpha", Self.date(7), Self.date(9)),
             Self.entry("secret", Self.date(8), Self.date(9), local: true),
             Self.entry("beta", Self.date(8), Self.date(9)),
         ])
+        let transport = HeldTransport()
+        transport.setAnswer(answer, for: "/api/calendar")
+        let store = try await SpaceInboxTests.store(SpaceInboxTests.fleet(SpaceInboxTests.inbox()), transport: transport)
+        let model = SpaceCalendarModel(store: store, calendar: Self.calendar, now: { Self.date(16) })
         store.installLocalUnlockForTesting()
         store.handleSnapshotEvent(.snapshot(SpaceInboxTests.fleet(SpaceInboxTests.inbox(), alphaLocal: true, locks: true, generatedAt: 1_100)))
         await model.load()
@@ -155,11 +165,13 @@ struct SpaceCalendarTests {
         store.setPairedForTesting(true)
 
         // An answer from before a lock is dropped.
-        async let late: Void = model.load()
-        await Task.yield()
+        transport.holdNext("/api/calendar")
+        let late = Task { await model.load() }
+        try #require(await transport.waitForHeld("/api/calendar", timeout: .seconds(60)))
         #expect(model.isLoading)
         model.dropPrivateContent()
-        await late
+        transport.release("/api/calendar", with: (answer, 200))
+        await late.value
         #expect(model.entries.isEmpty && !model.isLoading)
         await store.snapshotStream.stop()
     }

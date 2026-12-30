@@ -136,6 +136,16 @@ final class FeedReflowTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
     }
 
+    /// SwiftUI draws a dragged width on a later turn of the run loop, on a loaded machine later than
+    /// `send` waits. Turns it until the divider is at `x`; the caller still asserts where it is.
+    private func waitForGrip(_ sidebar: WorkspaceSidebars.Sidebar, at x: CGFloat, _ hosted: HostedWindow<some View>) throws {
+        let deadline = Date().addingTimeInterval(5)
+        while try abs(grip(sidebar, hosted).x - x) > 0.01, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            hosted.host.layoutSubtreeIfNeeded()
+        }
+    }
+
     private func checkSeams(_ step: String, _ hosted: HostedWindow<some View>) throws {
         let column = try frame("column", hosted)
         XCTAssertEqual(try frame("spaces", hosted).maxX, column.minX, accuracy: 0.01, "[\(step)] Spaces sidebar and Feed")
@@ -160,6 +170,7 @@ final class FeedReflowTests: XCTestCase {
                 send(.leftMouseDragged, NSPoint(x: from.x + outwards * step, y: from.y), hosted)
                 XCTAssertTrue(state.isDividerMoving)
                 XCTAssertEqual(state.widths[sidebar], standard + Double(step), "[\(sidebar) +\(step)] follows the mouse")
+                try waitForGrip(sidebar, at: from.x + outwards * step, hosted)
                 XCTAssertEqual(try grip(sidebar, hosted).x, from.x + outwards * step, accuracy: 0.01, "[\(sidebar) +\(step)] the divider is under it")
                 textWidths.insert(checkFeedRows("\(sidebar) +\(step)", hosted).textWidth)
                 try checkSeams("\(sidebar) +\(step)", hosted)
