@@ -28,7 +28,7 @@ struct MacQuickJumpOverlay: View {
             switch self {
             case .space(let s): return s.label
             case .roadmap: return "Roadmap"
-            case .files: return "Files"
+            case .files: return "File Map"
             }
         }
 
@@ -68,7 +68,7 @@ struct MacQuickJumpOverlay: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.inkTertiary)
 
-                    TextField("Jump to Space, Roadmap or Files...", text: $query)
+                    TextField("Jump to Space, Roadmap or File Map...", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
                         .foregroundStyle(palette.inkPrimary)
@@ -210,9 +210,9 @@ struct MacQuickJumpOverlay: View {
         case .space(let s):
             router.selectSpace(s, store: store)
         case .roadmap:
-            router.destination = .roadmap
+            router.openTopLevel(.roadmap)
         case .files:
-            router.destination = .files
+            router.openTopLevel(.files)
         }
         dismiss()
     }

@@ -71,8 +71,8 @@ public enum HelpWizardContent {
         ),
         HelpWizardStep(
             id: .files,
-            title: "Files",
-            summary: "Files, in the top bar or with ⌘⇧F, shows the files from every project on one map. HTML pages, Markdown files and images open in a preview inside Desk.",
+            title: "File Map",
+            summary: "File Map, in the top bar or with ⌘⇧F, shows the files from every project on one map. HTML pages, Markdown files and images open in a preview inside Desk.",
             tips: [
                 .init(lead: "Index and search", text: "The Index button opens the same files as a list, beside the map. The Search files field searches both."),
                 .init(lead: "Point At", text: "In an image preview, press Point At, draw a box, add a note, and choose Add to Message. The agent knows which part you mean."),
@@ -152,8 +152,8 @@ public enum HelpWizardContent {
         ),
         HelpWizardStep(
             id: .files,
-            title: "Files",
-            summary: "Files, a tab of the menu, shows the files from every project on one map. HTML pages, Markdown files and images open in a preview inside Desk.",
+            title: "File Map",
+            summary: "File Map, a tab of the menu, shows the files from every project on one map. HTML pages, Markdown files and images open in a preview inside Desk.",
             tips: [
                 .init(lead: "Index and search", text: "The Index button opens the same files as a list, over the map. The Search files field searches both."),
                 .init(lead: "Point At", text: "In an image preview, press Point At, draw a box, add a note, and choose Add to Message. The agent knows which part you mean."),

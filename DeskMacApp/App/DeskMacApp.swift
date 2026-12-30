@@ -192,13 +192,13 @@ private struct DeskMacCommands: Commands {
             Divider()
 
             Button("Roadmap") {
-                router.destination = .roadmap
+                router.openTopLevel(.roadmap)
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(!store.isPaired)
 
-            Button("Files") {
-                router.destination = .files
+            Button("File Map") {
+                router.openTopLevel(.files)
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
             .disabled(!store.isPaired)

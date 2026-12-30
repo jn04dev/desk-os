@@ -12,6 +12,8 @@ enum MacSidebarDestination: Hashable, Sendable {
 @Observable
 final class DeskMacRouter {
     var destination: MacSidebarDestination?
+    /// How often Roadmap or File Map was asked for, also while it was already the destination.
+    private(set) var topLevelRequests = 0
     /// The Space artifact shown in a sheet over the workspace.
     var modalArtifact: ArtifactPreview?
 
@@ -76,6 +78,12 @@ final class DeskMacRouter {
         if let current = store.currentSpace {
             destination = .space(current.spaceKey)
         }
+    }
+
+    /// Roadmap or File Map, from the top bar, the menu or Quick Jump.
+    func openTopLevel(_ page: MacSidebarDestination) {
+        destination = page
+        topLevelRequests += 1
     }
 
     func selectSpace(_ space: Space, store: DeskStore) {

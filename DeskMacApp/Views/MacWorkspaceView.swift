@@ -294,6 +294,9 @@ struct MacWorkspaceView: View {
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }
+        // Asking for Roadmap or File Map under a Full Width preview would show nothing: the preview goes back
+        // to Split, and the page beside it is on screen.
+        .onChange(of: router.topLevelRequests) { isFilePreviewFullWidth = false }
         .onChange(of: openFilePreview, initial: true) { previous, open in
             guard let open else { return }
             // Every preview opens split, also when the last one is still leaving in Full Width.
@@ -607,18 +610,18 @@ private struct MacOperationsTopHeaderBar: View {
                     isSelected: router.destination == .roadmap,
                     tooltip: "Roadmap (⌘⇧R)"
                 ) {
-                    router.destination = .roadmap
+                    router.openTopLevel(.roadmap)
                 }
 
                 topNavItem(
-                    title: "Files",
+                    title: "File Map",
                     icon: "folder",
                     badgeCount: 0,
                     statusDot: nil,
                     isSelected: router.destination == .files,
-                    tooltip: "Files across every project (⌘⇧F)"
+                    tooltip: "File Map across every project (⌘⇧F)"
                 ) {
-                    router.destination = .files
+                    router.openTopLevel(.files)
                 }
             }
             .padding(2.5)

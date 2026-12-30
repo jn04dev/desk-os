@@ -1,7 +1,7 @@
 import DeskCore
 import SwiftUI
 
-/// The Files page of the navigation shelf: every file worth opening across every project, on the File Map
+/// The File Map page of the navigation shelf: every file worth opening across every project, on the File Map
 /// (JND-188) with its Index (Master File Index, JND-148). Its state lives in `store.masterFiles`.
 struct MasterFilesContentView: View, Equatable {
     let store: DeskStore
@@ -48,7 +48,7 @@ struct MasterFilesContentView: View, Equatable {
             }
         } else if files.map.scene.projects.isEmpty {
             if files.isLoading || files.status == .loading {
-                ProgressView()
+                ProgressView("Loading File Map...")
             } else {
                 message(
                     "No files yet",
@@ -148,6 +148,6 @@ struct MasterFilesRefreshButton: View {
             .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
         }
         .buttonStyle(ScalePressButtonStyle())
-        .accessibilityLabel("Refresh files")
+        .accessibilityLabel("Refresh File Map")
     }
 }

@@ -167,9 +167,10 @@ struct FileMapStage: View {
 }
 
 #if os(macOS)
-/// Scrolling over the map: two fingers on a trackpad pan, a mouse wheel or Command with either zooms at the
-/// pointer. SwiftUI has no scroll gesture, so this watches the window's scroll events.
-private struct FileMapScrollCatcher: NSViewRepresentable {
+/// Scrolling over the map zooms at the pointer, on a trackpad as with a mouse wheel; the map is panned by
+/// dragging it (JND-210). SwiftUI has no scroll gesture, so this watches the window's scroll events.
+/// Not private: the view tests hand it scrolls.
+struct FileMapScrollCatcher: NSViewRepresentable {
     let map: FileMapStore
     /// Desk keeps a page that is covered in the window.
     @Environment(\.deskSurfaceVisibility) private var surfaceVisibility
@@ -190,7 +191,7 @@ private struct FileMapScrollCatcher: NSViewRepresentable {
             stop()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                MainActor.assumeIsolated { self?.take(event) ?? false } ? nil : event
+                MainActor.assumeIsolated { self?.take(event, from: event.window) ?? false } ? nil : event
             }
         }
 
@@ -200,20 +201,17 @@ private struct FileMapScrollCatcher: NSViewRepresentable {
         }
 
         /// False leaves the event to what is under the pointer: the Index, or anything lying over the map.
-        private func take(_ event: NSEvent) -> Bool {
-            guard let map, map.dialog == nil, let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
+        /// `source` is the event's window, which a made-up event of the view tests does not carry.
+        func take(_ event: NSEvent, from source: NSWindow?) -> Bool {
+            guard let map, map.dialog == nil, let window, source === window, !isHiddenOrHasHiddenAncestor else { return false }
             let point = convert(event.locationInWindow, from: nil)
             guard bounds.contains(point) else { return false }
             if map.isIndexOpen, !map.optics.isWide || point.x < 12 + FileMapOptics.indexWidth { return false }
             if let content = window.contentView, let superview = content.superview,
                content.hitTest(superview.convert(event.locationInWindow, from: nil))?.enclosingScrollView != nil { return false }
-            let distance = CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY)
-            if event.hasPreciseScrollingDeltas, !event.modifierFlags.contains(.command) {
-                map.pan(by: distance)
-            } else {
-                let lines = event.hasPreciseScrollingDeltas ? distance.height : distance.height * 16
-                map.zoom(by: exp(min(80, max(-80, lines)) * 0.0032), at: point)
-            }
+            // A wheel counts in lines, a trackpad in points. Sideways scrolling is taken too and does nothing.
+            let points = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 16
+            map.zoom(by: exp(min(80, max(-80, points)) * 0.0032), at: point)
             return true
         }
     }
