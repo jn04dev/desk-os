@@ -1164,7 +1164,9 @@ public final class DeskAPIClient: Sendable {
         let built = try await buildRequest(
             method: "GET",
             path: "/api/files/index",
-            queryItems: filter.queryItems(limit: limit, refresh: refresh)
+            queryItems: filter.queryItems(limit: limit, refresh: refresh),
+            // The server scans the disk before it answers, which took over 11 seconds at 45,000 files.
+            timeoutInterval: 60
         )
         let (data, http) = try await executeRaw(built)
         if http.statusCode == 404 || http.statusCode == 405 { return .unsupportedServer }

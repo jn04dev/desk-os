@@ -51,6 +51,25 @@ enum FileMapFixture {
         ])
     }
 
+    /// An index the size of a real Mac's at its largest (JND-210): 545 projects and 10,000 files, all of them in
+    /// one answer.
+    static func largeIndex() throws -> Data {
+        let now = Date().timeIntervalSince1970 * 1000, projects = 545, files = 10_000
+        var counts: [String: Int] = [:]
+        let items: [[String: Any]] = (0..<files).map { number in
+            let name = "night-run-\(number).md", project = String(format: "project-%03d", number % projects)
+            counts[project, default: 0] += 1
+            return [
+                "id": "\(number)", "path": path("reports/\(name)", in: project), "name": name, "project": project,
+                "kind": "markdown", "sizeBytes": 2048, "mtimeMs": now - Double(number) * 60_000 - 60_000, "sourceRoot": "scratch",
+            ]
+        }
+        return try JSONSerialization.data(withJSONObject: [
+            "ok": true, "generatedAt": now, "totalCount": files, "items": items, "rootsScanned": [root],
+            "projects": counts.keys.sorted().map { ["name": $0, "count": counts[$0] ?? 0] },
+        ])
+    }
+
     /// A paired store whose Files are `index()`, with a new and empty arrangement.
     @MainActor
     static func store(_ server: FileMapServer) async throws -> DeskStore {
@@ -68,6 +87,10 @@ enum FileMapFixture {
 final class FileMapServer: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var locked = false
+    private let isLarge: Bool
+
+    /// `isLarge` answers with `FileMapFixture.largeIndex`.
+    init(isLarge: Bool = false) { self.isLarge = isLarge }
 
     /// The Mac ends private access.
     func lockFiles() { lock.withLock { locked = true } }
@@ -77,7 +100,7 @@ final class FileMapServer: HTTPTransport, @unchecked Sendable {
         let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
         let search = query?.first { $0.name == "q" }?.value ?? ""
         let body = switch (isIndex, isLocked) {
-        case (true, false): try FileMapFixture.index(search: search)
+        case (true, false): try isLarge ? FileMapFixture.largeIndex() : FileMapFixture.index(search: search)
         case (true, true): Data(#"{"ok":false,"locked":true}"#.utf8)
         default: Data(#"{"ok":true}"#.utf8)
         }
