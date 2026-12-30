@@ -72,14 +72,16 @@ enum FileMapFixture {
 
     /// A paired store whose Files are `index()`, with a new and empty arrangement.
     @MainActor
-    static func store(_ server: FileMapServer) async throws -> DeskStore {
+    static func store(
+        _ server: some HTTPTransport, at address: String = "https://desk.example.ts.net/", sockets: any DeskWebSocketFactory = NoSockets()
+    ) async throws -> DeskStore {
         let defaults = UserDefaults(suiteName: "FileMapViews-\(UUID().uuidString)")!
         let auth = DeskAuthManager(secretStore: MemorySecrets(), hardwareKeyStore: NoKeys())
         try await auth.savePairing(
-            serverURL: URL(string: "https://desk.example.ts.net/")!, bearerToken: "test", localUnlockSecret: nil,
+            serverURL: URL(string: address)!, bearerToken: "test", localUnlockSecret: nil,
             device: PairedDeviceSummary(id: "dev-1", label: "Test", pairedAt: 1000, lastUsedAt: 1000, expiresAt: 9_999_999_999_000)
         )
-        return DeskStore(auth: auth, transport: server, wsFactory: NoSockets(), audioEngine: SilentEngine(), defaults: defaults)
+        return DeskStore(auth: auth, transport: server, wsFactory: sockets, audioEngine: SilentEngine(), defaults: defaults)
     }
 }
 

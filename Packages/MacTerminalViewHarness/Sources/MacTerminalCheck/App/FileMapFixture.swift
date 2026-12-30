@@ -1,0 +1,1 @@
+../../../../../Packages/MacNativeViewHarness/Tests/MacNativeViewTests/Support/FileMapFixture.swift

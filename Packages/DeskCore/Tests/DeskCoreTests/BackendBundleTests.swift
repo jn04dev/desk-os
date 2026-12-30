@@ -49,10 +49,19 @@ struct BackendBundleTests {
         var contents: URL { url.appendingPathComponent("Contents") }
         deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
-        init(node: Data = BackendBundleTests.arm) throws {
-            try put("Helpers/node", node)
-            try put("Resources/desk-server/server.mjs", Data("console.log(1)".utf8))
-            try list(["Helpers/node", "Resources/desk-server/server.mjs"])
+        static let parts = [BackendBundle.nodePath, BackendBundle.herdrPath, BackendBundle.serverPath]
+
+        init(node: Data = BackendBundleTests.arm, herdr: Data = BackendBundleTests.arm) throws {
+            try put(BackendBundle.nodePath, node)
+            try put(BackendBundle.herdrPath, herdr)
+            try put(BackendBundle.serverPath, Data("console.log(1)".utf8))
+            try list(Self.parts)
+        }
+
+        func link(_ path: String, to destination: String) throws {
+            try FileManager.default.createSymbolicLink(
+                atPath: contents.appendingPathComponent(path).path, withDestinationPath: destination
+            )
         }
 
         func put(_ path: String, _ data: Data) throws {
@@ -70,7 +79,9 @@ struct BackendBundleTests {
                 let sum = FileManager.default.fileExists(atPath: place.path) ? try BackendBundle.sha256(of: place) : ""
                 return ["path": path, "kind": path.hasPrefix("Helpers/") ? "helper" : "data", "sha256": sum]
             }
-            let json: [String: Any] = ["schema": schema, "build": "b1", "nodeVersion": "24.24.0", "serverCommit": "abc", "files": files]
+            let json: [String: Any] = [
+                "schema": schema, "build": "b1", "nodeVersion": "24.24.0", "herdrVersion": "0.9.5", "serverCommit": "abc", "files": files,
+            ]
             try put(BackendBundle.manifestPath, JSONSerialization.data(withJSONObject: json))
         }
 
@@ -92,6 +103,8 @@ struct BackendBundleTests {
     func wrongProcessor() throws {
         let app = try App(node: MachOFixture.thin(MachOFixture.x86_64, body: 64))
         #expect(throws: DeskUpdateArchitectureError.helperCannotRun("node")) { try app.validate() }
+        let herdr = try App(herdr: MachOFixture.thin(MachOFixture.x86_64, body: 64))
+        #expect(throws: DeskUpdateArchitectureError.helperCannotRun("herdr")) { try herdr.validate() }
     }
 
     @Test("A missing helper is refused")
@@ -99,6 +112,9 @@ struct BackendBundleTests {
         let app = try App()
         try app.remove("Helpers/node")
         #expect(throws: BackendBundleError.missing("node")) { try app.validate() }
+        let noHerdr = try App()
+        try noHerdr.remove(BackendBundle.herdrPath)
+        #expect(throws: BackendBundleError.missing("herdr")) { try noHerdr.validate() }
         let noServer = try App()
         try noServer.remove("Resources/desk-server/server.mjs")
         #expect(throws: BackendBundleError.missing("server.mjs")) { try noServer.validate() }
@@ -119,9 +135,7 @@ struct BackendBundleTests {
         let link = try App()
         try link.put("Resources/node", Self.arm)
         try link.remove("Helpers/node")
-        try FileManager.default.createSymbolicLink(
-            atPath: link.contents.appendingPathComponent("Helpers/node").path, withDestinationPath: "../Resources/node"
-        )
+        try link.link("Helpers/node", to: "../Resources/node")
         #expect(throws: BackendBundleError.damaged("node")) { try link.validate() }
     }
 
@@ -130,6 +144,31 @@ struct BackendBundleTests {
         let app = try App()
         try app.put("Helpers/tools/extra", Self.arm)
         #expect(throws: BackendBundleError.unexpected("extra")) { try app.validate() }
+    }
+
+    @Test("A link among the helpers is refused, wherever it leads", arguments: ["node", "../Resources", "/usr/bin/true", "nowhere"])
+    func links(destination: String) throws {
+        for place in ["Helpers/tool", "Helpers/tools/tool"] {
+            let app = try App()
+            try FileManager.default.createDirectory(at: app.contents.appendingPathComponent("Helpers/tools"), withIntermediateDirectories: true)
+            try app.link(place, to: destination)
+            #expect(throws: BackendBundleError.unexpected("tool"), "\(place)") { try app.validate() }
+            try app.validate(host: .x86_64)
+        }
+    }
+
+    @Test("A helpers folder that is a link is refused, also in an app without a backend")
+    func linkedFolder() throws {
+        let app = try App()
+        let helpers = app.contents.appendingPathComponent("Helpers")
+        try FileManager.default.moveItem(at: helpers, to: app.contents.appendingPathComponent("Other"))
+        try app.link("Helpers", to: "Other")
+        #expect(throws: BackendBundleError.unexpected("Helpers")) { try app.validate() }
+
+        let none = try App()
+        for path in App.parts + [BackendBundle.manifestPath] { try none.remove(path) }
+        try none.link("Helpers/tool", to: "/usr/bin/true")
+        #expect(throws: BackendBundleError.unexpected("tool")) { try none.validate(isRequired: false) }
     }
 
     @Test("A list that is absent, broken, of a later form, or points out of the app is refused")
@@ -141,22 +180,24 @@ struct BackendBundleTests {
         try broken.put(BackendBundle.manifestPath, Data("{".utf8))
         #expect(throws: BackendBundleError.manifestInvalid) { try broken.validate() }
         let later = try App()
-        try later.list(["Helpers/node", "Resources/desk-server/server.mjs"], schema: 2)
+        try later.list(App.parts, schema: 2)
         #expect(throws: BackendBundleError.manifestInvalid) { try later.validate() }
         for path in ["../outside", "Resources/../../x", "Resources//x", "/etc/hosts"] {
             let app = try App()
-            try app.list(["Helpers/node", "Resources/desk-server/server.mjs", path])
+            try app.list(App.parts + [path])
             #expect(throws: BackendBundleError.manifestInvalid, "\(path)") { try app.validate() }
         }
-        let short = try App()
-        try short.list(["Resources/desk-server/server.mjs"])
-        #expect(throws: BackendBundleError.manifestInvalid) { try short.validate() }
+        for absent in App.parts {
+            let app = try App()
+            try app.list(App.parts.filter { $0 != absent })
+            #expect(throws: BackendBundleError.manifestInvalid, "\(absent)") { try app.validate() }
+        }
     }
 
     @Test("An update without a backend passes only on a Desk that has none")
     func noBackend() throws {
         let app = try App()
-        for path in ["Helpers/node", "Resources/desk-server/server.mjs", BackendBundle.manifestPath] { try app.remove(path) }
+        for path in App.parts + [BackendBundle.manifestPath] { try app.remove(path) }
         try app.validate(isRequired: false)
         #expect(throws: BackendBundleError.missing("backend")) { try app.validate(isRequired: true) }
         try app.validate(host: .x86_64, isRequired: true)
@@ -174,6 +215,9 @@ struct BackendBundleTests {
         // Node as its makers signed it, or not signed again.
         for (one, other) in [(CodeSigner.team("ABCDE12345"), CodeSigner.team("HX7739G8FX")), (.team("ABCDE12345"), .adHoc), (.adHoc, .team("HX7739G8FX"))] {
             #expect(throws: BackendBundleError.otherSigner("node")) { try app.validate(signer: signers(app: one, node: other)) }
+        }
+        #expect(throws: BackendBundleError.otherSigner("herdr")) {
+            try app.validate { $0.lastPathComponent == "herdr" ? .adHoc : .team("ABCDE12345") }
         }
         struct Invalid: Error {}
         #expect(throws: Invalid.self) { try app.validate { _ in throw Invalid() } }
@@ -200,6 +244,21 @@ struct BackendBuildFilesTests {
         #expect(plist?["com.apple.security.cs.allow-jit"] as? Bool == true)
         let app = String(decoding: try read("DeskMacApp/DeskMac.entitlements"), as: UTF8.self)
         for never in ["allow-dyld-environment-variables", "get-task-allow", "disable-library-validation"] { #expect(!app.contains(never)) }
+    }
+
+    @Test("Herdr is pinned to the Apple silicon program of one release, and the licence texts are of that version")
+    func herdr() throws {
+        let pins = try #require(JSONSerialization.jsonObject(with: read("Config/backend-pins.json")) as? [String: [String: String]])
+        let herdr = try #require(pins["herdr"])
+        let version = try #require(herdr["version"])
+        #expect(version.wholeMatch(of: /\d+\.\d+\.\d+/) != nil)
+        #expect(herdr["url"] == "https://github.com/herdrdev/herdr/releases/download/v\(version)/herdr-macos-aarch64")
+        #expect(herdr["sha256"]?.wholeMatch(of: /[0-9a-f]{64}/) != nil)
+        let licenses = String(decoding: try read("Config/licenses/herdr.txt"), as: UTF8.self)
+        #expect(licenses.hasPrefix("Desk contains Herdr \(version), https://github.com/herdrdev/herdr,"))
+        for part in ["Apache License", "MIT License", "ghostty", "simdutf", "highway"] {
+            #expect(licenses.localizedCaseInsensitiveContains(part), "\(part)")
+        }
     }
 
     @Test("Node and Desk Server are pinned exactly, for Apple silicon only")
