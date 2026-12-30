@@ -6,9 +6,17 @@ After an edit, run `python3 scripts/release_notes.py sync`, which copies this fi
 
 ## 1.6.1
 
+### New Features
+**Spaces & Sidebar**
+- Drag the Spaces and Agenda sidebar edges to resize.
+
+**Help & Getting Started**
+- Seven-step Help Tour on Mac and iPhone.
+
 ### Bug Fixes
 **Live Voice**
 - Desk asks for a session refresh after a Gemini update.
+
 **Updates & Changelog**
 - Changelog in Mac Settings follows Desk's light or dark theme.
 
