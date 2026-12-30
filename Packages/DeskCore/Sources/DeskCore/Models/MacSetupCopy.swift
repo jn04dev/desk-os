@@ -55,7 +55,6 @@ public enum MacSetupCopy {
         static let missing = "Herdr, the program your agents run in, was not found on this Mac."
         static let missingSteps = ["Open Terminal and install Herdr:", "Start Herdr:"]
         static let builtInNotRunning = "Herdr is built into Desk, but it is not running."
-        static let builtInNotRunningStep = "Quit Desk and open it again."
     }
 
     enum Agents {

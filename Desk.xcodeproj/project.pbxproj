@@ -80,6 +80,7 @@
 		C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */; };
 		08916A58620BFFC283924980 /* MacActiveVoiceBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */; };
 		0B6BCC4B4A8ADA8B6BE2685D /* MacAgendaRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFFB81E9826E83DD2CB2F685 /* MacAgendaRail.swift */; };
+		EECB9F290BEED7352591DA7F /* MacAgentHooksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92C90081FAACC5EC60A66BF0 /* MacAgentHooksView.swift */; };
 		D343440D7068EC4C8CD70359 /* MacAgentMemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C88A52925527FBBAB9B2817D /* MacAgentMemoryView.swift */; };
 		A926160412BD92A2E20D7533 /* MacApprovalsStack.swift in Sources */ = {isa = PBXBuildFile; fileRef = C72CE83EC3392020046656E0 /* MacApprovalsStack.swift */; };
 		870F59B364213160BE0434D2 /* MacArtifactPreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 742FDD1B8E9E9867847A923E /* MacArtifactPreviewSheet.swift */; };
@@ -97,6 +98,7 @@
 		6D80C8DD7159DBBEAE7F5E6C /* MacFilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */; };
 		DAB1B46CD7F561E5E925F23D /* MacFinishedMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */; };
 		FA3128012C98D09AE3A4D0D6 /* MacHeaderTokenPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */; };
+		D662C328C19B24B70F07B24A /* MacHerdrSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D6B17917B6FD9C7EEA48E7 /* MacHerdrSection.swift */; };
 		6235EBA272D104108050CB05 /* MacKrispGuardSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682952ACAC6D4869000CEC29 /* MacKrispGuardSection.swift */; };
 		77D747504F33F1951D8339FD /* MacMarkdownTableActionBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D611B5B01CE0E6EC8C8D652 /* MacMarkdownTableActionBar.swift */; };
 		59FD5E7A4EC2F9649C7EF277 /* MacMarkdownTableImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90D4D5187215E28108421D6 /* MacMarkdownTableImage.swift */; };
@@ -146,6 +148,7 @@
 		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
 		BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
+		ECB3E99A2410423CA228BAE9 /* TerminalSizeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */; };
 		CA18D5C03D167332983D2D54 /* AgendaItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */; };
 		2C05F0E9E4334ECF22D42CF9 /* AgendaSectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */; };
 		73DCFA237E7AED68E0501B2F /* AgendaTodaySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */; };
@@ -167,6 +170,7 @@
 		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
 		7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
+		469988EE3ABA9C998DA04C87 /* TerminalSizeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -272,6 +276,7 @@
 		5C555C8671707F7025B9D4C5 /* MacDeskTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDeskTheme.swift"; path = "DeskMacApp/Theme/MacDeskTheme.swift"; sourceTree = "<group>"; };
 		415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacActiveVoiceBar.swift"; path = "DeskMacApp/Views/MacActiveVoiceBar.swift"; sourceTree = "<group>"; };
 		FFFB81E9826E83DD2CB2F685 /* MacAgendaRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAgendaRail.swift"; path = "DeskMacApp/Views/MacAgendaRail.swift"; sourceTree = "<group>"; };
+		92C90081FAACC5EC60A66BF0 /* MacAgentHooksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAgentHooksView.swift"; path = "DeskMacApp/Views/MacAgentHooksView.swift"; sourceTree = "<group>"; };
 		C88A52925527FBBAB9B2817D /* MacAgentMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacAgentMemoryView.swift"; path = "DeskMacApp/Views/MacAgentMemoryView.swift"; sourceTree = "<group>"; };
 		C72CE83EC3392020046656E0 /* MacApprovalsStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacApprovalsStack.swift"; path = "DeskMacApp/Views/MacApprovalsStack.swift"; sourceTree = "<group>"; };
 		742FDD1B8E9E9867847A923E /* MacArtifactPreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacArtifactPreviewSheet.swift"; path = "DeskMacApp/Views/MacArtifactPreviewSheet.swift"; sourceTree = "<group>"; };
@@ -289,6 +294,7 @@
 		18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFilePreviewSheet.swift"; path = "DeskMacApp/Views/MacFilePreviewSheet.swift"; sourceTree = "<group>"; };
 		FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFinishedMarkdownView.swift"; path = "DeskMacApp/Views/MacFinishedMarkdownView.swift"; sourceTree = "<group>"; };
 		879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacHeaderTokenPopover.swift"; path = "DeskMacApp/Views/MacHeaderTokenPopover.swift"; sourceTree = "<group>"; };
+		B7D6B17917B6FD9C7EEA48E7 /* MacHerdrSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacHerdrSection.swift"; path = "DeskMacApp/Views/MacHerdrSection.swift"; sourceTree = "<group>"; };
 		682952ACAC6D4869000CEC29 /* MacKrispGuardSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacKrispGuardSection.swift"; path = "DeskMacApp/Views/MacKrispGuardSection.swift"; sourceTree = "<group>"; };
 		0D611B5B01CE0E6EC8C8D652 /* MacMarkdownTableActionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMarkdownTableActionBar.swift"; path = "DeskMacApp/Views/MacMarkdownTableActionBar.swift"; sourceTree = "<group>"; };
 		E90D4D5187215E28108421D6 /* MacMarkdownTableImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacMarkdownTableImage.swift"; path = "DeskMacApp/Views/MacMarkdownTableImage.swift"; sourceTree = "<group>"; };
@@ -338,6 +344,7 @@
 		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
 		2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceGroupViews.swift"; path = "DeskShared/SpaceGroupViews.swift"; sourceTree = "<group>"; };
 		FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceInboxViews.swift"; path = "DeskShared/SpaceInboxViews.swift"; sourceTree = "<group>"; };
+		62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalSizeViews.swift"; path = "DeskShared/TerminalSizeViews.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -428,6 +435,7 @@
 				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
 				2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */,
 				FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */,
+				62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */,
 				33669AD93C3286CC9A79C292 /* FileMap */,
 			);
 			name = DeskShared;
@@ -594,6 +602,7 @@
 			children = (
 				415DB05FA272623B84A9F0D5 /* MacActiveVoiceBar.swift */,
 				FFFB81E9826E83DD2CB2F685 /* MacAgendaRail.swift */,
+				92C90081FAACC5EC60A66BF0 /* MacAgentHooksView.swift */,
 				C88A52925527FBBAB9B2817D /* MacAgentMemoryView.swift */,
 				C72CE83EC3392020046656E0 /* MacApprovalsStack.swift */,
 				742FDD1B8E9E9867847A923E /* MacArtifactPreviewSheet.swift */,
@@ -611,6 +620,7 @@
 				18A3AEF1AE55A88638DE12F1 /* MacFilePreviewSheet.swift */,
 				FC77AC2D6A90E2878BCCBE7A /* MacFinishedMarkdownView.swift */,
 				879CFCCFB49CA43244C4B27F /* MacHeaderTokenPopover.swift */,
+				B7D6B17917B6FD9C7EEA48E7 /* MacHerdrSection.swift */,
 				682952ACAC6D4869000CEC29 /* MacKrispGuardSection.swift */,
 				0D611B5B01CE0E6EC8C8D652 /* MacMarkdownTableActionBar.swift */,
 				E90D4D5187215E28108421D6 /* MacMarkdownTableImage.swift */,
@@ -844,6 +854,7 @@
 				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
 				BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */,
 				5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */,
+				ECB3E99A2410423CA228BAE9 /* TerminalSizeViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -873,6 +884,7 @@
 				C1EC9C1DA516C18CF46A88FC /* MacDeskTheme.swift in Sources */,
 				08916A58620BFFC283924980 /* MacActiveVoiceBar.swift in Sources */,
 				0B6BCC4B4A8ADA8B6BE2685D /* MacAgendaRail.swift in Sources */,
+				EECB9F290BEED7352591DA7F /* MacAgentHooksView.swift in Sources */,
 				D343440D7068EC4C8CD70359 /* MacAgentMemoryView.swift in Sources */,
 				A926160412BD92A2E20D7533 /* MacApprovalsStack.swift in Sources */,
 				870F59B364213160BE0434D2 /* MacArtifactPreviewSheet.swift in Sources */,
@@ -890,6 +902,7 @@
 				6D80C8DD7159DBBEAE7F5E6C /* MacFilePreviewSheet.swift in Sources */,
 				DAB1B46CD7F561E5E925F23D /* MacFinishedMarkdownView.swift in Sources */,
 				FA3128012C98D09AE3A4D0D6 /* MacHeaderTokenPopover.swift in Sources */,
+				D662C328C19B24B70F07B24A /* MacHerdrSection.swift in Sources */,
 				6235EBA272D104108050CB05 /* MacKrispGuardSection.swift in Sources */,
 				77D747504F33F1951D8339FD /* MacMarkdownTableActionBar.swift in Sources */,
 				59FD5E7A4EC2F9649C7EF277 /* MacMarkdownTableImage.swift in Sources */,
@@ -938,6 +951,7 @@
 				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,
 				7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */,
 				A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */,
+				469988EE3ABA9C998DA04C87 /* TerminalSizeViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

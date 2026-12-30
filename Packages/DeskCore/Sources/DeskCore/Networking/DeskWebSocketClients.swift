@@ -402,6 +402,8 @@ public enum TerminalStreamEvent: Sendable, Equatable {
     case connected(paneId: String)
     case frame(paneId: String, lines: String, at: Double)
     case inputResult(ok: Bool, error: String?)
+    /// Only when it is another one than before.
+    case size(TerminalSizeStatus)
     case localUnlockRequired
     case disconnected(error: String?)
 }
@@ -434,6 +436,9 @@ public actor TerminalStreamClient {
     private var activeInputTasks: [UUID: Task<Void, Error>] = [:]
     private var activeBiometricSessionEpoch: UInt64?
     private var activePairingGeneration: UInt64?
+    private var size = TerminalSizeNegotiator()
+    private var reportSize: (@Sendable (TerminalSizeStatus) -> Void)?
+    private var lastSizeTask: Task<Void, Never>?
 
     public init(api: DeskAPIClient, wsFactory: DeskWebSocketFactory = URLSessionWebSocketFactory()) {
         self.api = api
@@ -453,6 +458,7 @@ public actor TerminalStreamClient {
         let myGen = generation
         activePaneId = paneId
         activeBiometricSessionEpoch = api.auth.currentBiometricSessionEpoch()
+        reportSize = { onEvent(.size($0)) }
         streamTask = Task { [weak self] in
             await self?.runStream(
                 generation: myGen,
@@ -474,14 +480,68 @@ public actor TerminalStreamClient {
         activeInputTasks.removeAll()
         lastInputTask?.cancel()
         lastInputTask = nil
-        streamTask?.cancel()
+        reportSize = nil
+        if let goodbye = size.leave(), let ws = activeTask {
+            releaseAndClose(ws, goodbye, stream: streamTask)
+        } else {
+            streamTask?.cancel()
+            activeTask?.close(code: 1000, reason: "terminal view closed")
+        }
+        lastSizeTask = nil
         streamTask = nil
-        activeTask?.close(code: 1000, reason: "terminal view closed")
         activeTask = nil
         activePaneId = nil
         activeBiometricSessionEpoch = nil
         activePairingGeneration = nil
         api.auth.invalidateBiometricSession()
+    }
+
+    /// Gives the size back before the socket closes. A connection that hangs is closed after a second all the same,
+    /// and the server then takes the size back by itself. `stream` reads the socket and would close it when cancelled.
+    private func releaseAndClose(_ ws: DeskWebSocketTaskProtocol, _ goodbye: TerminalSizeNegotiator.Command, stream: Task<Void, Never>?) {
+        let earlier = lastSizeTask
+        let close = { @Sendable in
+            stream?.cancel()
+            ws.close(code: 1000, reason: "terminal view closed")
+        }
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { close() }
+        }
+        Task {
+            await earlier?.value
+            try? await ws.sendText(goodbye.json)
+            limit.cancel()
+            close()
+        }
+    }
+
+    // MARK: - Size
+
+    /// What the view of `paneId` says about the size of the terminal. Ignored when the stream shows another pane.
+    public func handle(_ request: TerminalSizeRequest, paneId: String) {
+        guard activePaneId == paneId else { return }
+        updateSize {
+            switch request {
+            case .viewChanged(let new): $0.viewChanged(to: new)
+            case .activate: $0.activate()
+            case .switchOn(let takeover): $0.switchOn(takeover: takeover)
+            case .switchOff: $0.switchOff()
+            }
+        }
+    }
+
+    private func updateSize(_ change: (inout TerminalSizeNegotiator) -> TerminalSizeNegotiator.Command?) {
+        let before = size.status
+        let command = change(&size)
+        if size.status != before { reportSize?(size.status) }
+        guard let command, let ws = activeTask else { return }
+        // One after the other: two sends at once may arrive in the wrong order.
+        let earlier = lastSizeTask
+        lastSizeTask = Task {
+            await earlier?.value
+            try? await ws.sendText(command.json)
+        }
     }
 
     public func sendInput(text: String? = nil, keys: [TerminalAllowedKey]? = nil) async throws {
@@ -689,6 +749,7 @@ public actor TerminalStreamClient {
                     if connectedAt == nil {
                         connectedAt = .now
                         onEvent(.connected(paneId: paneId))
+                        updateSize { $0.connected() }
                     }
                     if case .text(let str) = msg, let data = str.data(using: .utf8) {
                         if let parsed = try? decoder.decode(TerminalWsServerMessage.self, from: data) {
@@ -721,6 +782,8 @@ public actor TerminalStreamClient {
                                 }
                             case .inputResult(let ok, _, let err):
                                 onEvent(.inputResult(ok: ok, error: err))
+                            case .controlState(let state):
+                                if state.paneId == paneId { updateSize { $0.received(state) } }
                             case .pong:
                                 break
                             case .error(let err):
@@ -758,12 +821,16 @@ public actor TerminalStreamClient {
             }
 
             pingTask.cancel()
+            // Otherwise `disconnect` closes the socket, after it gave the size back.
+            guard isCurrent(myGen, paneId: paneId) else { break }
             ws.close(code: 1000, reason: "terminal reconnect")
-            if generation == myGen {
-                activeTask = nil
+            activeTask = nil
+            lastSizeTask = nil
+            updateSize {
+                $0.disconnected()
+                return nil
             }
 
-            guard isCurrent(myGen, paneId: paneId) else { break }
             let retryDelay = if retriesAtOnce {
                 SessionRenewal.retrySeconds
             } else if renewal.isDue {

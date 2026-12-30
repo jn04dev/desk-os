@@ -155,14 +155,37 @@ private struct MacSetupCommandBox: View {
 /// The check opened from the Desk menu.
 struct MacSetupCheckSheet: View {
     let checker: MacSetupChecker
+    @State private var agentHooks: [AgentHookModel]
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
+
+    init(checker: MacSetupChecker, store: DeskStore) {
+        self.checker = checker
+        _agentHooks = State(initialValue: MacAgentHooksView.models(for: store))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                MacSetupCheckView(checker: checker)
-                    .padding(18)
+                VStack(spacing: 14) {
+                    MacSetupCheckView(checker: checker)
+                    if !agentHooks.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(AgentHooksCopy.sectionTitle)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.inkPrimary)
+                                .accessibilityAddTraits(.isHeader)
+                            MacAgentHooksView(models: agentHooks)
+                        }
+                        .padding(18)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(palette.hairline, lineWidth: 1)
+                        )
+                    }
+                }
+                .padding(18)
             }
             Divider()
             HStack {

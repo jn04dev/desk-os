@@ -33,6 +33,8 @@ problem() { echo "[verify] PROBLEM: $*" >&2; PROBLEMS=$((PROBLEMS + 1)); }
 CONTENTS="${APP}/Contents"
 DESK="${CONTENTS}/MacOS/Desk"
 NODE="${CONTENTS}/Helpers/node"
+HERDR="${CONTENTS}/Helpers/herdr"
+pin() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]][sys.argv[3]])' "${ROOT_DIR}/Config/backend-pins.json" "$1" "$2"; }
 
 # --- Files, checksums, licences ---------------------------------------------------------------------------------------
 
@@ -60,14 +62,18 @@ if len(listed) != len(manifest["files"]):
     problems.append("the manifest names a file twice")
 if manifest.get("nodeVersion") != pins["node"]["version"]:
     problems.append(f"Node {manifest.get('nodeVersion')} is not the pinned {pins['node']['version']}")
+if manifest.get("herdrVersion") != pins["herdr"]["version"]:
+    problems.append(f"Herdr {manifest.get('herdrVersion')} is not the pinned {pins['herdr']['version']}")
 if manifest.get("serverCommit") != pins["server"]["commit"]:
     problems.append(f"Desk Server {manifest.get('serverCommit')} is not the pinned {pins['server']['commit']}")
 
 LICENSES = "Resources/backend-licenses"
 expected = {
     "Helpers/node": "helper",
+    "Helpers/herdr": "helper",
     "Resources/desk-server/server.mjs": "data",
     f"{LICENSES}/node.txt": "data",
+    f"{LICENSES}/herdr.txt": "data",
     f"{LICENSES}/desk-server.txt": "data",
     f"{LICENSES}/packages.txt": "data",
 }
@@ -91,7 +97,7 @@ for path, file in listed.items():
         problems.append(f"{path} does not have the checksum in the manifest")
 
 server = listed.get("Resources/desk-server/server.mjs", {}).get("sha256", "")
-wanted_build = f"{pins['server']['commit'][:12]}-{server[:8]}-node{pins['node']['version']}"
+wanted_build = f"{pins['server']['commit'][:12]}-{server[:8]}-node{pins['node']['version']}-herdr{pins['herdr']['version']}"
 if build != wanted_build:
     problems.append(f"the build is named {build}, not {wanted_build}")
 
@@ -105,6 +111,10 @@ def text(name):
 
 if "Node.js is licensed for use as follows" not in text("node.txt"):
     problems.append("the licence of Node is missing")
+# The same bytes as in the repository, where a test checks what is in them.
+herdr_license = pathlib.Path(sys.argv[2]).parent / "licenses/herdr.txt"
+if text("herdr.txt") != herdr_license.read_text(encoding="utf-8") or "Apache License" not in text("herdr.txt"):
+    problems.append("the licence of Herdr is missing")
 if "Copyright" not in text("desk-server.txt"):
     problems.append("the licence of Desk Server is missing")
 if not packages:
@@ -122,8 +132,11 @@ PY
 # --- Processor types --------------------------------------------------------------------------------------------------
 
 archs() { lipo -archs "$1" 2>/dev/null | tr ' ' '\n' | sort | xargs; }
-[[ "$(archs "${NODE}")" == "arm64" ]] || problem "Helpers/node is for '$(archs "${NODE}")', not only for arm64"
-[[ -x "${NODE}" ]] || problem "Helpers/node is not executable"
+for helper in "${NODE}" "${HERDR}"; do
+  name="Helpers/$(basename "${helper}")"
+  [[ "$(archs "${helper}")" == "arm64" ]] || problem "${name} is for '$(archs "${helper}")', not only for arm64"
+  [[ -x "${helper}" ]] || problem "${name} is not executable"
+done
 [[ "$(archs "${DESK}")" == "arm64 x86_64" ]] || problem "Desk is for '$(archs "${DESK}")', not for arm64 and x86_64"
 
 # --- Signatures and entitlements --------------------------------------------------------------------------------------
@@ -134,8 +147,9 @@ entitlements() { # <program or app> <file>
   codesign --display --entitlements - --xml "$1" >"$2" 2>/dev/null || true
 }
 entitlements "${NODE}" "${WORK_DIR}/node.plist"
+entitlements "${HERDR}" "${WORK_DIR}/herdr.plist"
 entitlements "${APP}" "${WORK_DIR}/app.plist"
-python3 - "${WORK_DIR}/node.plist" "${WORK_DIR}/app.plist" <<'PY' || PROBLEMS=$((PROBLEMS + 1))
+python3 - "${WORK_DIR}/node.plist" "${WORK_DIR}/herdr.plist" "${WORK_DIR}/app.plist" <<'PY' || PROBLEMS=$((PROBLEMS + 1))
 import pathlib
 import plistlib
 import sys
@@ -146,10 +160,13 @@ def read(path):
     return plistlib.loads(data) if data.strip() else {}
 
 
-node, app = map(read, sys.argv[1:])
+node, herdr, app = map(read, sys.argv[1:])
 ok = True
 if node != {"com.apple.security.cs.allow-jit": True}:
     print(f"[verify] PROBLEM: Node may have only allow-jit, but it has {node}", file=sys.stderr)
+    ok = False
+if herdr:
+    print(f"[verify] PROBLEM: Herdr may have no entitlements, but it has {herdr}", file=sys.stderr)
     ok = False
 # Desk itself needs no exception from the Hardened Runtime, and a release must not be open to debuggers.
 extra = [key for key in app if key.startswith("com.apple.security.cs.") or key.endswith("get-task-allow")]
@@ -159,7 +176,7 @@ if extra:
 sys.exit(0 if ok else 1)
 PY
 
-for item in "${NODE}" "${APP}"; do
+for item in "${NODE}" "${HERDR}" "${APP}"; do
   name="$(basename "${item}")"
   codesign --display --verbose=4 "${item}" 2>"${WORK_DIR}/${name}.txt" || true
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(([a-z,-]+,)?runtime' "${WORK_DIR}/${name}.txt" || problem "${name} has no Hardened Runtime"
@@ -172,7 +189,9 @@ for item in "${NODE}" "${APP}"; do
 done
 # "TeamIdentifier=not set" and no "Authority" for ad-hoc signatures.
 signer() { grep -E '^(TeamIdentifier|Authority)=' "${WORK_DIR}/$1.txt" || true; }
-[[ "$(signer node)" == "$(signer "$(basename "${APP}")")" ]] || problem "Node and Desk have different signers"
+for helper in node herdr; do
+  [[ "$(signer "${helper}")" == "$(signer "$(basename "${APP}")")" ]] || problem "${helper} and Desk have different signers"
+done
 
 if [[ "${NEEDS_TICKET}" == 1 ]]; then
   xcrun stapler validate "${APP}" >/dev/null 2>&1 || problem "the app has no notarization ticket"
@@ -182,14 +201,18 @@ fi
 # --- Does it run ------------------------------------------------------------------------------------------------------
 
 if [[ "${PROBLEMS}" == 0 && "$(uname -m)" == "arm64" ]]; then
-  wanted="v$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["node"]["version"])' "${ROOT_DIR}/Config/backend-pins.json")"
+  wanted="v$(pin node version)"
   # Starts the just-in-time compiler too, which is what the entitlement is for.
   found="$("${NODE}" -p 'let sum = 0; for (let i = 0; i < 3e6; i++) sum += i % 7; sum > 0 ? process.version : ""' 2>/dev/null || true)"
   [[ "${found}" == "${wanted}" ]] || problem "Node does not run as ${wanted}: '${found}'"
+  wanted="herdr $(pin herdr version)"
+  # In an empty home folder, so that it neither reads nor writes the settings of the person who builds.
+  found="$(env -i HOME="${WORK_DIR}" PATH=/usr/bin:/bin "${HERDR}" --version 2>/dev/null | head -n 1 || true)"
+  [[ "${found}" == "${wanted}" ]] || problem "Herdr does not run as ${wanted}: '${found}'"
 fi
 
 if [[ "${PROBLEMS}" != 0 ]]; then
   echo "[verify] ${APP} is NOT ready for a release" >&2
   exit 1
 fi
-echo "[verify] ${APP} is good: arm64 helper, checksums, signatures, entitlements and licences"
+echo "[verify] ${APP} is good: arm64 helpers, checksums, signatures, entitlements and licences"
