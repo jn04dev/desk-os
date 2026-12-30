@@ -3,12 +3,12 @@ set -euo pipefail
 
 # Builds a Universal macOS Release `Desk.app` (arm64 + x86_64, macOS 15.0 Sequoia+)
 # targeting both Apple Silicon and Intel Macs,
-# verifies both slices with `lipo -info`, embeds Desk Server with its own Node for Apple Silicon
+# verifies both slices with `lipo -info`, embeds Desk Server with its own Node and Herdr for Apple Silicon
 # (`embed-backend.sh`, checked by `verify-bundle.sh`), and packages `.zip` and `.dmg` artifacts.
 #
 #   CODESIGN_IDENTITY       who signs, for example "Developer ID Application: Name (TEAMID)"; ad-hoc when not set
 #   NOTARY_PROFILE          notarize and staple with this `xcrun notarytool store-credentials` profile
-#   DESK_MAC_EMBED_BACKEND  0 leaves Desk Server and Node out
+#   DESK_MAC_EMBED_BACKEND  0 leaves Desk Server, Node and Herdr out
 #   DESK_MAC_PREBUILT_APP   package this Desk.app instead of building one
 #
 # Signing:
@@ -110,7 +110,7 @@ rm -rf "${STAGE_APP}" "${OUT_ZIP}" "${OUT_DMG}" "${OUT_MANIFEST}" "${DMG_STAGE}"
 ditto "${BUILT_APP}" "${STAGE_APP}"
 
 if [[ "${USE_XCODE_SIGNING}" == "1" ]]; then
-  # Xcode chose the certificate. Node gets the same one, or the updater would refuse the app.
+  # Xcode chose the certificate. The helpers get the same one, or the updater would refuse the app.
   SIGN_IDENTITY="$(codesign --display --verbose=2 "${STAGE_APP}" 2>&1 | sed -n 's/^Authority=//p' | head -n 1)"
   SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 fi

@@ -54,7 +54,7 @@ swift test
 ./scripts/build-mac-app.sh
 ```
 
-The script also puts `desk-server` and the Node that runs it into the app (`scripts/embed-backend.sh`), which needs Node 24 or newer, `pnpm` and, for the first build, the internet. `Config/backend-pins.json` pins both exactly. `DESK_MAC_EMBED_BACKEND=0` leaves them out. `scripts/verify-bundle.sh` checks the finished app, and `scripts/test-bundle.sh` tests these scripts without Xcode or a certificate.
+The script also puts `desk-server`, the Node that runs it and [Herdr](https://github.com/herdrdev/herdr) into the app (`scripts/embed-backend.sh`), which needs Node 24 or newer, `pnpm` and, for the first build, the internet. `Config/backend-pins.json` pins all three exactly. A new Herdr version also needs new licence texts: `python3 scripts/collect-herdr-licenses.py <download folder>`. `DESK_MAC_EMBED_BACKEND=0` leaves all three out. `scripts/verify-bundle.sh` checks the finished app, and `scripts/test-bundle.sh` tests these scripts without Xcode or a certificate.
 
 A build is signed ad-hoc unless you name a certificate. With a Developer ID and stored notary credentials the same command makes a notarized release:
 
