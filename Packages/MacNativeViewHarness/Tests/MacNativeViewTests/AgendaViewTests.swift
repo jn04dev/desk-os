@@ -14,12 +14,14 @@ import UIKit
 /// file is in both harness packages, through a symlink.
 @MainActor
 final class AgendaViewTests: XCTestCase {
-    /// The Mac rail can be dragged from 260 to 520 pt; an iPhone is between.
-    private static let widths: [CGFloat] = [260, 305, 390, 520]
     private static let sections = ["NEEDS YOU", "TODAY", "LIVE WORK"]
     #if os(macOS)
+    /// The rail can be dragged from 260 to 520 pt.
+    private static let widths: [CGFloat] = [260, 305, 390, 520]
     private static let margin: CGFloat = 10
     #else
+    /// The smallest iPhone, with a zoomed display, is 320 pt wide.
+    private static let widths: [CGFloat] = [320, 375, 440, 520]
     private static let margin: CGFloat = 16
     #endif
 
@@ -130,7 +132,7 @@ final class AgendaViewTests: XCTestCase {
             guard let frame = frames[name] else {
                 return XCTFail("no \(name) among \(frames.keys.sorted())", file: file, line: line)
             }
-            XCTAssertTrue(window.press(frame), "\(name) took no press", file: file, line: line)
+            XCTAssertTrue(window.press(name, at: frame), "\(name) took no press", file: file, line: line)
             rest()
         }
 
@@ -351,6 +353,20 @@ final class AgendaViewTests: XCTestCase {
         XCTAssertNil(stage.frames["link:plan"])
     }
 
+    func testTryAgainLoadsTheDetails() throws {
+        let stage = try Stage(.init(details: nil), width: 560) { store in
+            AnyView(AgendaItemSheet(store: store, itemID: "call", onOpenSpace: { _ in }, onOpenFile: { _ in }, onClose: {}))
+        }
+        defer { stage.close() }
+        Stage.wait(10) { stage.frames["retry"] != nil }
+        stage.server.change { $0.details = "Here now." }
+        stage.press("retry")
+        Stage.wait(10) { stage.shows("Here now.") }
+        XCTAssertTrue(stage.shows("Here now."))
+        XCTAssertNil(stage.frames["retry"])
+        XCTAssertEqual(stage.server.agendaRequests.count, 2)
+    }
+
     func testDetailsFromBeforeALockLeaveTheScreen() throws {
         let stage = try Stage(.init(isLockable: true), width: 560) { store in
             AnyView(AgendaItemSheet(store: store, itemID: "call", onOpenSpace: { _ in }, onOpenFile: { _ in }, onClose: {}))
@@ -431,12 +447,22 @@ private final class PlatformWindow {
     var texts: [String] { MacHarness.textViews(in: host).map(\.string) }
 
     /// The events go straight to the hosting view: a window does not pass made-up clicks on to SwiftUI.
-    func press(_ frame: CGRect) -> Bool {
+    func press(_ name: String, at frame: CGRect) -> Bool {
         let place = NSPoint(x: frame.midX, y: host.bounds.height - frame.midY)
+        // A button in the system's own style is an AppKit button, which takes no made-up events.
+        if let button = systemButton(at: place, in: host) {
+            button.performClick(nil)
+            return true
+        }
         host.mouseDown(with: MacHarness.mouseEvent(.leftMouseDown, at: place, in: window))
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         host.mouseUp(with: MacHarness.mouseEvent(.leftMouseUp, at: place, in: window))
         return true
+    }
+
+    private func systemButton(at place: NSPoint, in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.convert(button.bounds, to: nil).contains(place) { return button }
+        return view.subviews.lazy.compactMap { self.systemButton(at: place, in: $0) }.first
     }
 
     /// Types into the first text field, and presses Return.
@@ -476,21 +502,19 @@ private final class PlatformWindow {
         return texts(in: window)
     }
 
-    /// Activates the smallest button in `frame`.
-    func press(_ frame: CGRect) -> Bool {
-        var button: NSObject?
+    /// Activates the button with this name the way VoiceOver does it. Its place on the screen says nothing
+    /// here: this package runs without an app, so its windows are on no screen.
+    func press(_ name: String, at frame: CGRect) -> Bool {
+        var elements: [NSObject] = []
         let end = Date().addingTimeInterval(10)
-        while button == nil, Date() < end {
+        while Date() < end {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            button = Accessibility.elements(in: window)
-                .filter { element in
-                    let place = element.accessibilityFrame
-                    return element.accessibilityTraits.contains(.button) && !place.isEmpty
-                        && frame.insetBy(dx: -2, dy: -2).contains(CGPoint(x: place.midX, y: place.midY))
-                }
-                .min { $0.accessibilityFrame.width * $0.accessibilityFrame.height < $1.accessibilityFrame.width * $1.accessibilityFrame.height }
+            elements = Accessibility.elements(in: window)
+            if let button = elements.first(where: { Accessibility.identifier(of: $0) == name }) { return button.accessibilityActivate() }
         }
-        return button?.accessibilityActivate() ?? false
+        let offered = elements.filter { !($0 is UIView) }.map { Accessibility.identifier(of: $0) ?? $0.accessibilityLabel ?? "?" }
+        XCTFail("no \(name) among \(offered.count) elements in \(elements.count) objects: \(offered)")
+        return false
     }
 
     func close() {

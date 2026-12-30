@@ -146,11 +146,14 @@ extension EnvironmentValues {
 
 private struct AgendaMark: ViewModifier {
     let name: String
+    let isButton: Bool
     @Environment(\.agendaMarkReporter) private var reporter
 
     func body(content: Content) -> some View {
         if let reporter {
-            content.modifier(ReportedAgendaMark(name: name, reporter: reporter))
+            let reported = content.modifier(ReportedAgendaMark(name: name, reporter: reporter))
+            // Only on a button: on a container it would replace the names of everything inside.
+            if isButton { reported.accessibilityIdentifier(name) } else { reported }
         } else {
             content
         }
@@ -170,5 +173,6 @@ private struct ReportedAgendaMark: ViewModifier {
 }
 
 extension View {
-    func agendaMark(_ name: String) -> some View { modifier(AgendaMark(name: name)) }
+    /// `isButton` also gives the button its name for a test that presses it.
+    func agendaMark(_ name: String, isButton: Bool = false) -> some View { modifier(AgendaMark(name: name, isButton: isButton)) }
 }

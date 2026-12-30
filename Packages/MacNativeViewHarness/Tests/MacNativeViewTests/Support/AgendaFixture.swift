@@ -89,7 +89,8 @@ final class AgendaServer: HTTPTransport, @unchecked Sendable {
         var approvals: [DeferredApproval] = []
         var isWorking = false
         var feedTail = "Hello"
-        var details = "Read the [notes](file:///Users/demo/scratch/desk/notes.md) first."
+        /// Nil is a server that cannot give them.
+        var details: String? = "Read the [notes](file:///Users/demo/scratch/desk/notes.md) first."
         var isLockable = false
     }
 
@@ -128,6 +129,7 @@ final class AgendaServer: HTTPTransport, @unchecked Sendable {
             if let status = (fields["status"] as? String).flatMap(AgendaItemStatus.init) { item.status = status }
             if let horizon = (fields["horizon"] as? String).flatMap(AgendaHorizon.init) { item.horizon = horizon }
             if method == "DELETE" { items.remove(at: index) } else { items[index] = item }
+            if method == "GET", state.details == nil { return Data(#"{"ok":false,"error":"Not now."}"#.utf8) }
             if method == "GET" { item.detailsMarkdown = state.details }
         }
         state.items = items

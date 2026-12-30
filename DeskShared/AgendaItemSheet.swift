@@ -21,9 +21,12 @@ struct AgendaItemSheet: View {
     private struct LoadKey: Equatable {
         let updatedAt: String?
         let privateContentRevision: UInt64
+        let attempt: Int
     }
 
     @State private var details = Details.loading
+    /// Raised by Try Again, so that one request runs at a time and a newer one ends it.
+    @State private var attempt = 0
     @State private var title = ""
     @State private var newSubtask = ""
     @State private var busyIDs: Set<String> = []
@@ -45,7 +48,9 @@ struct AgendaItemSheet: View {
             // Another device renamed it: show that, unless this title is being edited.
             if let new, title == (old ?? "") || title.isEmpty { title = new }
         }
-        .task(id: LoadKey(updatedAt: item?.updatedAt, privateContentRevision: store.privateContentRevision)) { await load() }
+        .task(id: LoadKey(updatedAt: item?.updatedAt, privateContentRevision: store.privateContentRevision, attempt: attempt)) {
+            await load()
+        }
     }
 
     // MARK: Frame
@@ -166,7 +171,7 @@ struct AgendaItemSheet: View {
             HStack(spacing: 8) {
                 Text("Could not load the details.")
                     .foregroundStyle(palette.inkTertiary)
-                Button("Try Again") { Task { await load() } }
+                Button("Try Again") { attempt += 1 }.agendaMark("retry", isButton: true)
             }
             .font(.system(size: SharedMetrics.body))
         case .text(_, let revision) where item.hasDetails && revision != store.privateContentRevision:
@@ -221,7 +226,7 @@ struct AgendaItemSheet: View {
                     .buttonStyle(.plain)
                     .disabled(destination == nil)
                     .help(link.target)
-                    .agendaMark("link:\(link.id)")
+                    .agendaMark("link:\(link.id)", isButton: true)
                 }
             }
         }

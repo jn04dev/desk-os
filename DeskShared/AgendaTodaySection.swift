@@ -106,7 +106,7 @@ struct AgendaTodaySection: View {
                 if !objective.subtasks.isEmpty || space != nil {
                     HStack(spacing: 6) {
                         if !objective.subtasks.isEmpty { progress(objective) }
-                        if let space { spaceChip(space).agendaMark("space:\(item.id)") }
+                        if let space { spaceChip(space).agendaMark("space:\(item.id)", isButton: true) }
                     }
                 }
             }
@@ -117,7 +117,7 @@ struct AgendaTodaySection: View {
                     act(on: item) { await store.updateAgendaItem(item, AgendaItemPatch(horizon: .today)) }
                 }
                 .disabled(busyIDs.contains(item.id))
-                .agendaMark("promote:\(item.id)")
+                .agendaMark("promote:\(item.id)", isButton: true)
             }
             if !objective.subtasks.isEmpty {
                 Button { toggle(item.id) } label: {
@@ -128,7 +128,7 @@ struct AgendaTodaySection: View {
                 .buttonStyle(.plain)
                 .help(isOpen ? "Hide sub-tasks" : "Show sub-tasks")
                 .accessibilityLabel(isOpen ? "Hide sub-tasks" : "Show sub-tasks")
-                .agendaMark("chevron:\(item.id)")
+                .agendaMark("chevron:\(item.id)", isButton: true)
             }
         }
         .modifier(AgendaRowStyle(name: "row:\(item.id)", help: item.subtitle ?? item.title) { open(item) })
@@ -158,7 +158,7 @@ struct AgendaTodaySection: View {
             act(on: item) { await store.toggleAgendaItem(item) }
         }
         .disabled(item.isPending || busyIDs.contains(item.id))
-        .agendaMark("check:\(item.id)")
+        .agendaMark("check:\(item.id)", isButton: true)
     }
 
     private func title(_ item: AgendaItem, weight: Font.Weight) -> some View {
@@ -236,7 +236,7 @@ struct AgendaTodaySection: View {
         .buttonStyle(.plain)
         .overlay(alignment: .top) { Rectangle().fill(palette.hairline).frame(height: 1) }
         .accessibilityHint(isUpcomingExpanded ? "Hides them" : "Shows them")
-        .agendaMark("drawer")
+        .agendaMark("drawer", isButton: true)
         if isUpcomingExpanded {
             ForEach([AgendaHorizon.thisWeek, .later], id: \.self) { horizon in
                 let objectives = upcoming.filter { $0.item.horizon == horizon }
@@ -264,7 +264,7 @@ struct AgendaTodaySection: View {
                 }
             }
             .disabled(busyIDs.contains(item.id))
-            .agendaMark("check:\(item.id)")
+            .agendaMark("check:\(item.id)", isButton: true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if item.priority == .high {
@@ -305,7 +305,7 @@ struct AgendaSubtaskRow: View {
         HStack(alignment: .top, spacing: 4) {
             AgendaCheck(isDone: item.isDone, action: onToggle)
                 .disabled(isBusy || item.isPending)
-                .agendaMark("check:\(item.id)")
+                .agendaMark("check:\(item.id)", isButton: true)
             Text(item.title)
                 .font(.system(size: AgendaMetrics.title - 0.5))
                 .strikethrough(item.isDone)
