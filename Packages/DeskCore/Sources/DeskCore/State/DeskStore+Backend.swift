@@ -26,5 +26,27 @@ extension DeskStore {
         if isLocalLoopbackSession { await backend?.macDidWake() }
         guard isPaired, let health = try? await api.health(), health.ok else { return }
         await refreshNow()
+        await haveServerLookNow()
+    }
+
+    /// The app is in front again. After it was in the background, the server also looks at Herdr at once. After a
+    /// moment without the focus, for example under Control Center, there is nothing new to look for.
+    public func becameActive(afterBackground: Bool) async {
+        guard isPaired else { return }
+        await wakeLiveSync()
+        if isSnapshotStreamConnected {
+            // Tiny WS refresh probe tests suspended-socket liveness without a redundant HTTP GET.
+            await snapshotStream.requestRefresh()
+        } else {
+            await refreshNow()
+        }
+        if afterBackground { await haveServerLookNow() }
+    }
+
+    /// Without this the server notices only after its own delays what changed while the Mac slept. What it finds comes
+    /// over the live connection. A server from before this request knows no such path, and everything goes on as before.
+    private func haveServerLookNow() async {
+        guard isPaired, (try? await api.refreshSystem()) != nil else { return }
+        await refreshIfWebSocketDisconnected()
     }
 }
