@@ -1,15 +1,16 @@
 name: CI
 
+# No run on a push to main: every pull request runs all of this before it merges, and the second run
+# only queued for the same macOS runners. `workflow_dispatch` starts a run by hand on any branch.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # A new push to a pull request cancels that pull request's older run, so stale commits stop asking for
-# macOS runners. Pushes to main use their own run id as the group, so main runs never cancel each other.
+# macOS runners. A run started by hand uses its own run id as the group, so it cancels nothing.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true

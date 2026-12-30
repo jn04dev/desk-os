@@ -32,8 +32,8 @@ final class HeldTransport: HTTPTransport, @unchecked Sendable {
     }
 
     /// Returns once the held request for `path` has been made.
-    func waitForHeld(_ path: String) async -> Bool {
-        await pollUntil { self.lock.withLock { self.held[path] != nil } }
+    func waitForHeld(_ path: String, timeout: Duration = .seconds(5)) async -> Bool {
+        await pollUntil(timeout: timeout) { self.lock.withLock { self.held[path] != nil } }
     }
 
     func release(_ path: String, with reply: Reply) {
