@@ -171,7 +171,7 @@ struct AgendaItemSheet: View {
             HStack(spacing: 8) {
                 Text("Could not load the details.")
                     .foregroundStyle(palette.inkTertiary)
-                Button("Try Again") { attempt += 1 }.agendaMark("retry", isButton: true)
+                Button("Try Again") { attempt += 1 }.agendaMark("retry") { attempt += 1 }
             }
             .font(.system(size: SharedMetrics.body))
         case .text(_, _, let revision) where item.hasDetails && revision != store.privateContentRevision:
@@ -226,21 +226,23 @@ struct AgendaItemSheet: View {
                     .buttonStyle(.plain)
                     .disabled(destination == nil)
                     .help(link.target)
-                    .agendaMark("link:\(link.id)", isButton: true)
+                    .agendaMark("link:\(link.id)", press: destination)
                 }
             }
         }
     }
 
     /// Nil for a Space that is closed, and for a target that is no web page.
-    private func destination(of link: AgendaLink) -> (() -> Void)? {
+    private func destination(of link: AgendaLink) -> (@MainActor () -> Void)? {
         switch link.kind {
         case .file:
             return { onOpenFile(link.target) }
         case .space:
-            return store.chrome.summary(forSpaceId: link.target).map { space in { onOpenSpace(space.spaceKey) } }
+            guard let space = store.chrome.summary(forSpaceId: link.target) else { return nil }
+            return { onOpenSpace(space.spaceKey) }
         case .url, .linear:
-            return link.webURL.map { page in { openURL(page) } }
+            guard let page = link.webURL else { return nil }
+            return { openURL(page) }
         }
     }
 

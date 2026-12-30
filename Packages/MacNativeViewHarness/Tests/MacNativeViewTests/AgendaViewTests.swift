@@ -25,15 +25,18 @@ final class AgendaViewTests: XCTestCase {
     private static let margin: CGFloat = 16
     #endif
 
-    /// Where the marked parts are.
+    /// Where the marked parts are, and what the buttons among them do.
     @MainActor
     private final class Marks {
         private var views: [String: (id: UUID, frame: CGRect)] = [:]
+        private(set) var presses: [String: @MainActor () -> Void] = [:]
         var frames: [String: CGRect] { views.mapValues(\.frame) }
 
         var reporter: AgendaMarkReporter {
             AgendaMarkReporter { name, view, frame in
                 if let frame { self.views[name] = (view, frame) } else if self.views[name]?.id == view { self.views[name] = nil }
+            } reportPress: { name, press in
+                self.presses[name] = press
             }
         }
     }
@@ -66,9 +69,6 @@ final class AgendaViewTests: XCTestCase {
             self.server = server
             #if os(macOS)
             MacHarness.bootstrap()
-            #else
-            // Before the view is built: SwiftUI need not add its elements to a view that is already there.
-            XCTAssertTrue(Accessibility.turnOn(), "the simulator's accessibility switch is missing")
             #endif
             // The run loop turns while the store is made, so this works from a test that is not async.
             nonisolated(unsafe) var made: Result<DeskStore, Error>?
@@ -127,12 +127,19 @@ final class AgendaViewTests: XCTestCase {
             rest()
         }
 
-        /// A click on the Mac. On the iPhone the button is activated the way VoiceOver does it.
+        /// A click on the Mac. The iOS harness runs without an app, so it takes no touches, and SwiftUI offers it
+        /// nothing inside a `NavigationStack`: there the button's own action runs, if the button is in its place.
         func press(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
             guard let frame = frames[name] else {
                 return XCTFail("no \(name) among \(frames.keys.sorted())", file: file, line: line)
             }
-            XCTAssertTrue(window.press(name, at: frame), "\(name) took no press", file: file, line: line)
+            #if os(macOS)
+            window.press(frame)
+            #else
+            XCTAssertFalse(frame.isEmpty, file: file, line: line)
+            guard let press = marks.presses[name] else { return XCTFail("\(name) is no button", file: file, line: line) }
+            press()
+            #endif
             rest()
         }
 
@@ -447,17 +454,15 @@ private final class PlatformWindow {
     var texts: [String] { MacHarness.textViews(in: host).map(\.string) }
 
     /// The events go straight to the hosting view: a window does not pass made-up clicks on to SwiftUI.
-    func press(_ name: String, at frame: CGRect) -> Bool {
+    func press(_ frame: CGRect) {
         let place = NSPoint(x: frame.midX, y: host.bounds.height - frame.midY)
         // A button in the system's own style is an AppKit button, which takes no made-up events.
         if let button = systemButton(at: place, in: host) {
-            button.performClick(nil)
-            return true
+            return button.performClick(nil)
         }
         host.mouseDown(with: MacHarness.mouseEvent(.leftMouseDown, at: place, in: window))
         RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         host.mouseUp(with: MacHarness.mouseEvent(.leftMouseUp, at: place, in: window))
-        return true
     }
 
     private func systemButton(at place: NSPoint, in view: NSView) -> NSButton? {
@@ -500,21 +505,6 @@ private final class PlatformWindow {
             ((view as? UITextView)?.attributedText.map { [$0.string] } ?? []) + view.subviews.flatMap(texts(in:))
         }
         return texts(in: window)
-    }
-
-    /// Activates the button with this name the way VoiceOver does it. Its place on the screen says nothing
-    /// here: this package runs without an app, so its windows are on no screen.
-    func press(_ name: String, at frame: CGRect) -> Bool {
-        var elements: [NSObject] = []
-        let end = Date().addingTimeInterval(10)
-        while Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            elements = Accessibility.elements(in: window)
-            if let button = elements.first(where: { Accessibility.identifier(of: $0) == name }) { return button.accessibilityActivate() }
-        }
-        let offered = elements.filter { !($0 is UIView) }.map { Accessibility.identifier(of: $0) ?? $0.accessibilityLabel ?? "?" }
-        XCTFail("no \(name) among \(offered.count) elements in \(elements.count) objects: \(offered)")
-        return false
     }
 
     func close() {

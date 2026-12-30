@@ -126,11 +126,14 @@ struct AgendaQuietLine: View {
 
 // MARK: - Where things are
 
-/// Tells a layout test where the marked parts of the real Agenda stand. The apps never set it.
+/// Tells a layout test where the marked parts of the real Agenda stand, and lets it press the buttons among
+/// them where it can send no clicks (the iOS harness). The apps never set it.
 struct AgendaMarkReporter {
     /// `view` tells apart two views with one name, as when a row moves to another section: the new one can
     /// report its place before the old one reports, with a nil frame, that it is gone.
     let report: @MainActor (_ name: String, _ view: UUID, _ frame: CGRect?) -> Void
+    /// What the button does as it is drawn now.
+    let reportPress: @MainActor (_ name: String, _ press: @escaping @MainActor () -> Void) -> Void
 }
 
 private struct AgendaMarkReporterKey: EnvironmentKey {
@@ -146,14 +149,13 @@ extension EnvironmentValues {
 
 private struct AgendaMark: ViewModifier {
     let name: String
-    let isButton: Bool
+    let press: (@MainActor () -> Void)?
     @Environment(\.agendaMarkReporter) private var reporter
 
     func body(content: Content) -> some View {
         if let reporter {
-            let reported = content.modifier(ReportedAgendaMark(name: name, reporter: reporter))
-            // Only on a button: on a container it would replace the names of everything inside.
-            if isButton { reported.accessibilityIdentifier(name) } else { reported }
+            let _ = press.map { reporter.reportPress(name, $0) }
+            content.modifier(ReportedAgendaMark(name: name, reporter: reporter))
         } else {
             content
         }
@@ -173,6 +175,6 @@ private struct ReportedAgendaMark: ViewModifier {
 }
 
 extension View {
-    /// `isButton` also gives the button its name for a test that presses it.
-    func agendaMark(_ name: String, isButton: Bool = false) -> some View { modifier(AgendaMark(name: name, isButton: isButton)) }
+    /// `press` is the action of a marked button.
+    func agendaMark(_ name: String, press: (@MainActor () -> Void)? = nil) -> some View { modifier(AgendaMark(name: name, press: press)) }
 }

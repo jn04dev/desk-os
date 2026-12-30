@@ -106,18 +106,17 @@ struct AgendaTodaySection: View {
                 if !objective.subtasks.isEmpty || space != nil {
                     HStack(spacing: 6) {
                         if !objective.subtasks.isEmpty { progress(objective) }
-                        if let space { spaceChip(space).agendaMark("space:\(item.id)", isButton: true) }
+                        if let space { spaceChip(space).agendaMark("space:\(item.id)") }
                     }
                 }
             }
             .padding(.top, (AgendaMetrics.target - AgendaMetrics.title * 1.25) / 2)
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.horizon != .today, !item.isPending {
-                iconButton("arrow.up.to.line", help: "Move to today") {
+                iconButton("arrow.up.to.line", help: "Move to today", mark: "promote:\(item.id)") {
                     act(on: item) { await store.updateAgendaItem(item, AgendaItemPatch(horizon: .today)) }
                 }
                 .disabled(busyIDs.contains(item.id))
-                .agendaMark("promote:\(item.id)", isButton: true)
             }
             if !objective.subtasks.isEmpty {
                 Button { toggle(item.id) } label: {
@@ -128,7 +127,7 @@ struct AgendaTodaySection: View {
                 .buttonStyle(.plain)
                 .help(isOpen ? "Hide sub-tasks" : "Show sub-tasks")
                 .accessibilityLabel(isOpen ? "Hide sub-tasks" : "Show sub-tasks")
-                .agendaMark("chevron:\(item.id)", isButton: true)
+                .agendaMark("chevron:\(item.id)") { toggle(item.id) }
             }
         }
         .modifier(AgendaRowStyle(name: "row:\(item.id)", help: item.subtitle ?? item.title) { open(item) })
@@ -154,11 +153,10 @@ struct AgendaTodaySection: View {
     }
 
     private func check(_ item: AgendaItem) -> some View {
-        AgendaCheck(isDone: item.isDone) {
+        AgendaCheck(id: item.id, isDone: item.isDone) {
             act(on: item) { await store.toggleAgendaItem(item) }
         }
         .disabled(item.isPending || busyIDs.contains(item.id))
-        .agendaMark("check:\(item.id)", isButton: true)
     }
 
     private func title(_ item: AgendaItem, weight: Font.Weight) -> some View {
@@ -166,6 +164,7 @@ struct AgendaTodaySection: View {
             .font(.system(size: AgendaMetrics.title, weight: weight))
             .foregroundStyle(item.isPending ? palette.inkSecondary : palette.inkPrimary)
             .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func progress(_ objective: AgendaObjective) -> some View {
@@ -194,7 +193,7 @@ struct AgendaTodaySection: View {
         .accessibilityLabel("Open Space \(space.label)")
     }
 
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, help: String, mark: String, action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: AgendaMetrics.title - 1, weight: .semibold))
@@ -205,6 +204,7 @@ struct AgendaTodaySection: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
+        .agendaMark(mark, press: action)
     }
 
     /// One change per item at a time: a second tap before the answer sends nothing.
@@ -236,7 +236,7 @@ struct AgendaTodaySection: View {
         .buttonStyle(.plain)
         .overlay(alignment: .top) { Rectangle().fill(palette.hairline).frame(height: 1) }
         .accessibilityHint(isUpcomingExpanded ? "Hides them" : "Shows them")
-        .agendaMark("drawer", isButton: true)
+        .agendaMark("drawer") { isUpcomingExpanded.toggle() }
         if isUpcomingExpanded {
             ForEach([AgendaHorizon.thisWeek, .later], id: \.self) { horizon in
                 let objectives = upcoming.filter { $0.item.horizon == horizon }
@@ -256,7 +256,7 @@ struct AgendaTodaySection: View {
 
     private func review(_ item: ReviewQueueItem) -> some View {
         HStack(alignment: .top, spacing: 4) {
-            AgendaCheck(isDone: false) {
+            AgendaCheck(id: item.id, isDone: false) {
                 guard busyIDs.insert(item.id).inserted else { return }
                 Task {
                     await store.setReviewItemStatus(id: item.id, status: .done)
@@ -264,7 +264,6 @@ struct AgendaTodaySection: View {
                 }
             }
             .disabled(busyIDs.contains(item.id))
-            .agendaMark("check:\(item.id)", isButton: true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if item.priority == .high {
@@ -277,6 +276,7 @@ struct AgendaTodaySection: View {
                         .font(.system(size: AgendaMetrics.title, weight: .medium))
                         .foregroundStyle(palette.inkPrimary)
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let subtitle = item.subtitle ?? item.spaceLabel {
                     Text(subtitle)
@@ -296,21 +296,21 @@ struct AgendaTodaySection: View {
 struct AgendaSubtaskRow: View {
     let item: AgendaItem
     let isBusy: Bool
-    let onToggle: () -> Void
+    let onToggle: @MainActor () -> Void
     /// Nil where a tap on the row checks it off too.
     var onOpen: (() -> Void)?
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
         HStack(alignment: .top, spacing: 4) {
-            AgendaCheck(isDone: item.isDone, action: onToggle)
+            AgendaCheck(id: item.id, isDone: item.isDone, action: onToggle)
                 .disabled(isBusy || item.isPending)
-                .agendaMark("check:\(item.id)", isButton: true)
             Text(item.title)
                 .font(.system(size: AgendaMetrics.title - 0.5))
                 .strikethrough(item.isDone)
                 .foregroundStyle(item.isDone ? palette.inkTertiary : palette.inkSecondary)
                 .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, (AgendaMetrics.target - AgendaMetrics.title * 1.25) / 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -321,8 +321,9 @@ struct AgendaSubtaskRow: View {
 }
 
 struct AgendaCheck: View {
+    let id: String
     let isDone: Bool
-    let action: () -> Void
+    let action: @MainActor () -> Void
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -336,6 +337,7 @@ struct AgendaCheck: View {
         .buttonStyle(.plain)
         .help(isDone ? "Open again" : "Mark done")
         .accessibilityLabel(isDone ? "Open again" : "Mark done")
+        .agendaMark("check:\(id)", press: action)
     }
 }
 
