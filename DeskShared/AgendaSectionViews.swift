@@ -65,7 +65,8 @@ struct AgendaSectionCard<Content: View>: View {
             .agendaMark("header:\(title)")
             if isExpanded { content }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // With a minimum, so that a wrapped line that measures a point too much never makes the section wider.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(
             palette.surfaceElevated.opacity(AgendaMetrics.cardOpacity),
             in: RoundedRectangle(cornerRadius: AgendaMetrics.corner, style: .continuous)
