@@ -56,16 +56,30 @@ final class MacDeviceViewportView: NSView {
         let isDevice = viewport.pageSize != nil
         let script = """
         (() => {
-          if (!\(isDevice) && !window.deskNoScrollBars) return;
+          if (!\(isDevice) && !window.deskNoScrollBars) return false;
           if (!window.deskNoScrollBars) {
             window.deskNoScrollBars = new CSSStyleSheet();
             window.deskNoScrollBars.replaceSync('* { scrollbar-width: none !important; } *::-webkit-scrollbar { display: none !important; }');
           }
           const others = [...document.adoptedStyleSheets].filter(sheet => sheet !== window.deskNoScrollBars);
           document.adoptedStyleSheets = \(isDevice) ? [...others, window.deskNoScrollBars] : others;
+          return !\(isDevice);
         })()
         """
-        webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
+        webView.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
+            guard case .success(let value) = result, value as? Bool == true else { return }
+            self?.redrawReturningScrollBars()
+        }
+    }
+
+    /// WebKit draws scroll bars that come back 15 points too far to the left until the page has a new size.
+    private func redrawReturningScrollBars() {
+        guard viewport.pageSize == nil, webView.frame.height > 1 else { return }
+        webView.setFrameSize(NSSize(width: webView.frame.width, height: webView.frame.height - 1))
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            self?.place()
+        }
     }
 
     private func place() {

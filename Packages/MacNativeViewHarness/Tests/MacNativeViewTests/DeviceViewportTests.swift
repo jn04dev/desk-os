@@ -138,6 +138,9 @@ final class DeviceViewportTests: XCTestCase {
         let same = try await value("window.stillTheSamePage === true", in: web, as: Bool.self)
         XCTAssertEqual(same, true, "a change of device keeps the page")
         let sheets = try await value("document.adoptedStyleSheets.length", in: web, as: Int.self)
+        try await Task.sleep(for: .milliseconds(200))
+        try await waitForSize(Self.pane, in: web)
+        XCTAssertEqual(web.frame.size, Self.pane)
         XCTAssertEqual(sheets, 0, "Full shows the page as it is, with its scroll bars")
         XCTAssertEqual(server.count("index.html"), 1, "and never loads it again")
         XCTAssertEqual(server.count("style.css"), 1, "its style sheet came from the folder of the page")
@@ -337,11 +340,12 @@ final class DeviceViewportTests: XCTestCase {
         for palette in [DeskPalette.warmLight, .studioDark] {
             let (hosted, _) = try await openPane(server, size: NSSize(width: 900, height: 760), palette: palette)
             let web = try XCTUnwrap(find(WKWebView.self, in: hosted.host).first)
-            for (segment, device) in ViewportDevice.allCases.enumerated() {
-                try press(segment, in: hosted)
+            // Full comes twice: a preview as it opens, and Full after a device.
+            for (index, device) in (ViewportDevice.allCases + [.full]).enumerated() {
+                try press(try XCTUnwrap(ViewportDevice.allCases.firstIndex(of: device)), in: hosted)
                 if let size = device.size { try await waitForSize(size, in: web) }
                 try await Task.sleep(for: .milliseconds(900))
-                let name = "\(folder)/device-\(device.rawValue)-\(palette.isDark ? "dark" : "light").png"
+                let name = "\(folder)/device-\(index)-\(device.rawValue)-\(palette.isDark ? "dark" : "light").png"
                 let tool = Process()
                 tool.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
                 tool.arguments = ["-x", "-o", "-l\(hosted.window.windowNumber)", name]
