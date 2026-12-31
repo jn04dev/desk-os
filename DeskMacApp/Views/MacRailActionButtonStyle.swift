@@ -17,6 +17,8 @@ struct MacRailActionButton: View {
                 .truncationMode(.tail)
         }
         .buttonStyle(MacRailActionButtonStyle(tint: tint, prominent: prominent))
+        // Else a row that is short of height takes the second line away again.
+        .fixedSize(horizontal: false, vertical: lines > 1)
         .help(help ?? title)
     }
 }

@@ -180,6 +180,32 @@ final class PermissionPreviewTests: XCTestCase {
         }
     }
 
+    /// Approve names the answer it sends. Larger text gives it a second line, and only then (JND-229).
+    func testApproveTakesASecondLineOnlyWithLargerText() {
+        func height(_ scale: SidebarFontScale, width: CGFloat) -> CGFloat {
+            var height: CGFloat = 0
+            let host = NSHostingView(
+                rootView: MacRailActionButton(
+                    title: "Approve: Replace it tonight", tint: .orange, prominent: true, lines: scale.lines(1), action: {}
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                // The height of one line, as in a row that is short of height.
+                .frame(width: width, height: scale.size(24))
+                .environment(\.sidebarFontScale, scale)
+            )
+            let window = HarnessWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFrontRegardless()
+            MacHarness.settle(host, timeout: 0.3)
+            window.close()
+            return height
+        }
+        XCTAssertEqual(height(.standard, width: 150), 24, accuracy: 0.5, "one line, as before")
+        XCTAssertEqual(height(.extraLarge, width: 400), SidebarFontScale.extraLarge.size(24), accuracy: 0.5, "one line where it fits")
+        XCTAssertGreaterThan(height(.extraLarge, width: 170), SidebarFontScale.extraLarge.size(24) + 5, "two lines where it does not")
+    }
+
     /// The same prompt can come back with new words, and the old measurement must not speak for them.
     func testNewWordsUnderTheSameIDAreMeasuredAgain() {
         let model = Model("Run `ls`?", width: Self.column)

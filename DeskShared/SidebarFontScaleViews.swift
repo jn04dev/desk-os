@@ -38,9 +38,11 @@ extension View {
     /// The lines of a Space's name. Larger text gives it a second one, but a single word has no place to break:
     /// that one gets a little smaller instead of being split in the middle.
     func sidebarNameLines(_ name: String, _ scale: SidebarFontScale) -> some View {
-        let isOneWord = !name.contains(where: \.isWhitespace)
+        let isOneWord = !name.contains(where: \.isWhitespace), isLarger = scale != .standard
         return lineLimit(isOneWord ? 1 : scale.lines(1))
-            .minimumScaleFactor(isOneWord && scale != .standard ? 0.75 : 1)
+            .minimumScaleFactor(isOneWord && isLarger ? 0.75 : 1)
+            // Else a row that is short of height takes the second line away again.
+            .fixedSize(horizontal: false, vertical: !isOneWord && isLarger)
     }
 }
 

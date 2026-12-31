@@ -256,6 +256,7 @@ private struct AgendaRow<Title: View>: View {
                 VStack(alignment: .leading, spacing: scale.spacing(3)) {
                     title
                         .font(.system(size: scale.size(14), weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(scale.lines(2))
+                        .fixedSize(horizontal: false, vertical: scale != .standard)
                     Text(subtitle).font(.system(size: scale.size(11), design: .monospaced)).foregroundStyle(palette.inkTertiary).lineLimit(1)
                 }
                 Spacer()
