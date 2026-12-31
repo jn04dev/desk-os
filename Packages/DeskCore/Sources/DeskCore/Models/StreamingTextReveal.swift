@@ -64,7 +64,7 @@ public struct StreamingTextReveal: Equatable, Sendable {
 public extension MarkdownBlock {
     /// Reveal units of each text piece of the block, in drawing order: one piece for a heading,
     /// paragraph or code block, one per item for a list, one per row (header first) for a table, and one
-    /// atomic unit for a blockquote or a thematic break (shown whole once the reveal reaches it). Every
+    /// atomic unit for a draft message, a blockquote or a thematic break (shown whole once the reveal reaches it). Every
     /// piece counts at least 1 so an empty list item's marker appears when the reveal reaches it.
     var revealPieceLengths: [Int] {
         switch self {
@@ -76,7 +76,7 @@ public extension MarkdownBlock {
             return items.map { max(1, $0.text.count) }
         case .table(let table):
             return table.revealRowLengths
-        case .blockquote, .thematicBreak:
+        case .draftMessage, .blockquote, .thematicBreak:
             return [1]
         }
     }

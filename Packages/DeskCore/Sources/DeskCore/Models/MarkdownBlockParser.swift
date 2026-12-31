@@ -26,6 +26,7 @@ public enum MarkdownBlock: Equatable, Sendable {
     case list([MarkdownListItem])
     case blockquote([MarkdownBlock])
     case codeBlock(language: String, code: String)
+    case draftMessage(MarkdownDraftMessage)
     case table(MarkdownTable)
     case thematicBreak
 }
@@ -34,8 +35,9 @@ public enum MarkdownBlock: Equatable, Sendable {
 ///
 /// Supports ATX headings (`#`..`######`), unordered lists (`-`, `*`, `+`, `•` with nested indentation),
 /// ordered lists (`1.`, `2.`), blockquotes (`>`), thematic breaks (`---`, `***`, `___`), fenced code
-/// blocks (```` ``` ```` and `~~~`), GFM pipe tables (`MarkdownTableParser`), tables drawn with box
-/// characters (`MarkdownBoxTableParser`), and multi-line paragraphs while preserving inline Markdown spans.
+/// blocks (```` ``` ```` and `~~~`), fenced draft messages (`MarkdownDraftMessage`), GFM pipe tables
+/// (`MarkdownTableParser`), tables drawn with box characters (`MarkdownBoxTableParser`), and multi-line
+/// paragraphs while preserving inline Markdown spans.
 public enum MarkdownBlockParser {
     private static let maxBlockquoteDepth = 4
     private static let maxListIndentLevel = 4
@@ -48,8 +50,8 @@ public enum MarkdownBlockParser {
         )
         defer { DeskSignpost.signposter.endInterval(DeskSignpost.markdownParse, signpostState) }
         var tracker: SafeResumeTracker?
-        var spans: [TableSpan]?
-        return parseLines(sourceLines(input[...]).lines, blockquoteDepth: 0, tracker: &tracker, tableSpans: &spans)
+        var spans: [CardSpan]?
+        return parseLines(sourceLines(input[...]).lines, blockquoteDepth: 0, tracker: &tracker, cardSpans: &spans)
     }
 
     // MARK: - Source Lines
@@ -147,8 +149,8 @@ public enum MarkdownBlockParser {
         guard !tail.isEmpty else { return OpenTailParse(blocks: [], resumePoint: nil) }
         let source = sourceLines(tail)
         var tracker: SafeResumeTracker? = SafeResumeTracker(completeLineCount: source.completeLineCount)
-        var spans: [TableSpan]?
-        let blocks = parseLines(source.lines, blockquoteDepth: 0, tracker: &tracker, tableSpans: &spans)
+        var spans: [CardSpan]?
+        let blocks = parseLines(source.lines, blockquoteDepth: 0, tracker: &tracker, cardSpans: &spans)
         let resume = tracker?.latest.map { point in
             (utf8Offset: source.lineStartOffsets[point.nextLine], blockCount: point.blockCount)
         }
@@ -180,35 +182,44 @@ public enum MarkdownBlockParser {
         }
     }
 
-    // MARK: - Tables in the source
+    // MARK: - Cards in the source
 
-    /// The lines of one top-level table, or of a top-level blockquote with a table inside.
-    struct TableSpan {
+    /// The lines of one top-level block that gets a view of its own in a finished message: a table, a draft
+    /// message, a blockquote with one of those inside, or a blockquote long enough to be worth copying.
+    struct CardSpan {
         enum Content {
             case table(MarkdownTable)
-            /// The quoted source, without its `>` markers.
-            case quote(String)
+            case draft(MarkdownDraftMessage)
+            /// The quoted source, without its `>` markers. A quote around another card leaves the copying
+            /// to that card.
+            case quote(String, isCopyable: Bool)
         }
 
         let lines: Range<Int>
         let content: Content
     }
 
-    /// Where the tables are in `lines`, for `MarkdownFeedSegment`. `blockquoteDepth` is how many quotes the
+    /// Where the cards are in `lines`, for `MarkdownFeedSegment`. `blockquoteDepth` is how many quotes the
     /// lines were taken out of, so the nesting limit holds for the whole message.
-    static func tableSpans(in lines: [String], blockquoteDepth: Int = 0) -> [TableSpan] {
+    static func cardSpans(in lines: [String], blockquoteDepth: Int = 0) -> [CardSpan] {
         var tracker: SafeResumeTracker?
-        var spans: [TableSpan]? = []
-        _ = parseLines(lines, blockquoteDepth: blockquoteDepth, tracker: &tracker, tableSpans: &spans)
+        var spans: [CardSpan]? = []
+        _ = parseLines(lines, blockquoteDepth: blockquoteDepth, tracker: &tracker, cardSpans: &spans)
         return spans ?? []
     }
 
-    private static func containsTable(_ block: MarkdownBlock) -> Bool {
+    private static func containsCard(_ block: MarkdownBlock) -> Bool {
         switch block {
-        case .table: return true
-        case .blockquote(let inner): return inner.contains(where: containsTable)
+        case .table, .draftMessage: return true
+        case .blockquote(let inner): return inner.contains(where: containsCard)
         case .heading, .paragraph, .list, .codeBlock, .thematicBreak: return false
         }
+    }
+
+    /// Whether a quote is long enough that somebody may want to copy it: two lines, or 120 characters.
+    private static func isWorthCopying(_ quotedLines: [String]) -> Bool {
+        let lines = quotedLines.map(trimSpacesAndTabs).filter { !$0.isEmpty }
+        return lines.count >= 2 || (lines.first?.count ?? 0) >= 120
     }
 
     // MARK: - Core Line Scanner
@@ -217,7 +228,7 @@ public enum MarkdownBlockParser {
         _ lines: [String],
         blockquoteDepth: Int,
         tracker: inout SafeResumeTracker?,
-        tableSpans: inout [TableSpan]?
+        cardSpans: inout [CardSpan]?
     ) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraphLines: [String] = []
@@ -266,6 +277,7 @@ public enum MarkdownBlockParser {
                 flushList()
                 var codeLines: [String] = []
                 var closerLine: Int?
+                let openerLine = index
                 index += 1
                 while index < lines.count {
                     let codeLine = lines[index]
@@ -277,7 +289,13 @@ public enum MarkdownBlockParser {
                     codeLines.append(stripLeadingSpaces(codeLine, maxSpaces: fence.leadingSpaces))
                     index += 1
                 }
-                blocks.append(.codeBlock(language: fence.language, code: codeLines.joined(separator: "\n")))
+                let code = codeLines.joined(separator: "\n")
+                if let draft = MarkdownDraftMessage(infoString: fence.language, source: code) {
+                    blocks.append(.draftMessage(draft))
+                    cardSpans?.append(CardSpan(lines: openerLine..<index, content: .draft(draft)))
+                } else {
+                    blocks.append(.codeBlock(language: fence.language, code: code))
+                }
                 if let closerLine {
                     tracker?.record(nextLine: index, lastExaminedLine: closerLine, blockCount: blocks.count)
                 }
@@ -316,18 +334,26 @@ public enum MarkdownBlockParser {
                     index += 1
                 }
                 var innerTracker: SafeResumeTracker?
-                var innerSpans: [TableSpan]?
+                var innerSpans: [CardSpan]?
                 let innerBlocks = parseLines(
                     quotedLines,
                     blockquoteDepth: blockquoteDepth + 1,
                     tracker: &innerTracker,
-                    tableSpans: &innerSpans
+                    cardSpans: &innerSpans
                 )
                 if !innerBlocks.isEmpty {
                     blocks.append(.blockquote(innerBlocks))
                 }
-                if tableSpans != nil, innerBlocks.contains(where: containsTable) {
-                    tableSpans?.append(TableSpan(lines: quoteStart..<index, content: .quote(quotedLines.joined(separator: "\n"))))
+                if cardSpans != nil {
+                    let holdsCard = innerBlocks.contains(where: containsCard)
+                    // A quote inside a quote is copied with the one around it.
+                    let isCopyable = !holdsCard && blockquoteDepth == 0 && isWorthCopying(quotedLines)
+                    if holdsCard || isCopyable {
+                        cardSpans?.append(CardSpan(
+                            lines: quoteStart..<index,
+                            content: .quote(quotedLines.joined(separator: "\n"), isCopyable: isCopyable)
+                        ))
+                    }
                 }
                 // The quote ended because line `index` is not quoted, so that line was examined too.
                 if index < lines.count {
@@ -388,7 +414,7 @@ public enum MarkdownBlockParser {
                 flushParagraph()
                 flushList()
                 blocks.append(.table(match.table))
-                tableSpans?.append(TableSpan(lines: index..<match.endLine, content: .table(match.table)))
+                cardSpans?.append(CardSpan(lines: index..<match.endLine, content: .table(match.table)))
                 index = match.endLine
                 // Line `index` ended the table, so it was examined too; a table may look further.
                 tracker?.record(nextLine: index, lastExaminedLine: max(index, match.lastExaminedLine), blockCount: blocks.count)
@@ -423,14 +449,14 @@ public enum MarkdownBlockParser {
 
     // MARK: - Block Matchers
 
-    private struct CodeFenceOpener {
+    struct CodeFenceOpener {
         let char: Character
         let length: Int
         let leadingSpaces: Int
         let language: String
     }
 
-    private static func parseCodeFenceOpener(_ line: String) -> CodeFenceOpener? {
+    static func parseCodeFenceOpener(_ line: String) -> CodeFenceOpener? {
         var idx = line.startIndex
         var leadingSpaces = 0
         while idx < line.endIndex && line[idx] == " " {
@@ -458,7 +484,7 @@ public enum MarkdownBlockParser {
         return CodeFenceOpener(char: fenceChar, length: count, leadingSpaces: leadingSpaces, language: language)
     }
 
-    private static func isCodeFenceCloser(_ line: String, fenceChar: Character, minLength: Int) -> Bool {
+    static func isCodeFenceCloser(_ line: String, fenceChar: Character, minLength: Int) -> Bool {
         var idx = line.startIndex
         while idx < line.endIndex && line[idx] == " " {
             idx = line.index(after: idx)
@@ -479,12 +505,12 @@ public enum MarkdownBlockParser {
         return true
     }
 
-    private struct ATXHeading {
+    struct ATXHeading {
         let level: Int
         let text: String
     }
 
-    private static func parseATXHeading(_ line: String) -> ATXHeading? {
+    static func parseATXHeading(_ line: String) -> ATXHeading? {
         var idx = line.startIndex
         var leadingSpaces = 0
         while idx < line.endIndex && line[idx] == " " {
@@ -533,7 +559,7 @@ public enum MarkdownBlockParser {
         return ATXHeading(level: level, text: content)
     }
 
-    private static func isThematicBreak(_ line: String) -> Bool {
+    static func isThematicBreak(_ line: String) -> Bool {
         var idx = line.startIndex
         var leadingSpaces = 0
         while idx < line.endIndex && line[idx] == " " {

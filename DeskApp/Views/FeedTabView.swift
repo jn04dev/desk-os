@@ -2474,7 +2474,7 @@ enum IOSInlineMarkdown {
             return [makeAttributedString(for: text, palette: palette)]
         case .list(let items):
             return items.map { makeAttributedString(for: $0.text, palette: palette) }
-        case .codeBlock, .blockquote, .table, .thematicBreak:
+        case .codeBlock, .draftMessage, .blockquote, .table, .thematicBreak:
             return []
         }
     }
@@ -2772,16 +2772,13 @@ private struct MarkdownBlockContent: View {
             }
 
         case .blockquote(let innerBlocks):
-            AnyView(RichMarkdownBlocksView(blocks: innerBlocks, isQuoted: true).equatable())
-                .padding(.vertical, 6)
-                .padding(.leading, 12)
-                .padding(.trailing, 10)
-                .background(palette.surfaceElevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(palette.accent.opacity(0.75))
-                        .frame(width: 3)
-                }
+            // Copy comes with the finished message, when the quote is whole.
+            QuoteCard(plainText: nil) {
+                AnyView(RichMarkdownBlocksView(blocks: innerBlocks, isQuoted: true).equatable())
+            }
+
+        case .draftMessage(let draft):
+            DraftMessageCard(draft: draft)
 
         case .thematicBreak:
             Rectangle()

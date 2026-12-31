@@ -141,7 +141,7 @@ struct IOSMarkdownTableStack: Layout {
 }
 
 /// The native view behind a SwiftUI one, for UIKit calls that need a view to point at.
-private struct IOSViewAnchor: UIViewRepresentable {
+struct IOSViewAnchor: UIViewRepresentable {
     @MainActor
     final class Holder {
         weak var view: UIView?

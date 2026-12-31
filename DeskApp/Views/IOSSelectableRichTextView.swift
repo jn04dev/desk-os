@@ -199,6 +199,9 @@ struct IOSSelectableRichTextView: UIViewRepresentable {
                 attributes: [.font: UIFont.monospacedSystemFont(ofSize: fontSize - 0.5, weight: .regular)]
             ))
             excludedRanges.append(NSRange(location: start, length: result.length - start))
+        case .draftMessage(let draft):
+            // Messages with a draft are split first (`MarkdownFeedSegment`), so this only keeps the text.
+            result.append(NSAttributedString(string: draft.text, attributes: [.font: UIFont.systemFont(ofSize: fontSize)]))
         case .table(let table):
             // Messages with a table are split first (`MarkdownFeedSegment`), so this only keeps the text.
             let font = UIFont.systemFont(ofSize: fontSize)

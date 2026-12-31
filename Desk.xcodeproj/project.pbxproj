@@ -133,6 +133,7 @@
 		F16D2E576696CE94556BE04C /* AgendaItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */; };
 		0D3E58B0204E212D61AE6ECC /* AgendaSectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */; };
 		94B3D03E74158FA606C69F25 /* AgendaTodaySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */; };
+		2CAB3C5C7C965D40A77E04FE /* CopyableTextCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF410CCD1F777BFF8CD0DAC /* CopyableTextCard.swift */; };
 		26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		391E005A61187855A4D4A48F /* DeskAlertWithdrawal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */; };
 		D1C6A16C53F7F60E8EF8A29F /* FileMapChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */; };
@@ -157,6 +158,7 @@
 		CA18D5C03D167332983D2D54 /* AgendaItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */; };
 		2C05F0E9E4334ECF22D42CF9 /* AgendaSectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */; };
 		73DCFA237E7AED68E0501B2F /* AgendaTodaySection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */; };
+		8B1589B9235184EB5218879B /* CopyableTextCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF410CCD1F777BFF8CD0DAC /* CopyableTextCard.swift */; };
 		2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */; };
 		38F0A1F9051D6E8AC8DBBE37 /* DeskAlertWithdrawal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */; };
 		2A034BC6A62E9E00F460EFA4 /* FileMapChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */; };
@@ -336,6 +338,7 @@
 		D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaItemSheet.swift"; path = "DeskShared/AgendaItemSheet.swift"; sourceTree = "<group>"; };
 		F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaSectionViews.swift"; path = "DeskShared/AgendaSectionViews.swift"; sourceTree = "<group>"; };
 		609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AgendaTodaySection.swift"; path = "DeskShared/AgendaTodaySection.swift"; sourceTree = "<group>"; };
+		DDF410CCD1F777BFF8CD0DAC /* CopyableTextCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CopyableTextCard.swift"; path = "DeskShared/CopyableTextCard.swift"; sourceTree = "<group>"; };
 		9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionThreadView.swift"; path = "DeskShared/DecisionThreadView.swift"; sourceTree = "<group>"; };
 		7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskAlertWithdrawal.swift"; path = "DeskShared/DeskAlertWithdrawal.swift"; sourceTree = "<group>"; };
 		9B1FF320CFFBB6069DED0BDE /* FileMapChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapChrome.swift"; path = "DeskShared/FileMap/FileMapChrome.swift"; sourceTree = "<group>"; };
@@ -436,6 +439,7 @@
 				D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */,
 				F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */,
 				609FAB3B52E0DEF918241E5F /* AgendaTodaySection.swift */,
+				DDF410CCD1F777BFF8CD0DAC /* CopyableTextCard.swift */,
 				9C3DBB63A217675EC88539F9 /* DecisionThreadView.swift */,
 				7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */,
 				6E76451B154674AB2545F726 /* HelpWizardView.swift */,
@@ -854,6 +858,7 @@
 				F16D2E576696CE94556BE04C /* AgendaItemSheet.swift in Sources */,
 				0D3E58B0204E212D61AE6ECC /* AgendaSectionViews.swift in Sources */,
 				94B3D03E74158FA606C69F25 /* AgendaTodaySection.swift in Sources */,
+				2CAB3C5C7C965D40A77E04FE /* CopyableTextCard.swift in Sources */,
 				26CC874530DDFCFDEAFEEC56 /* DecisionThreadView.swift in Sources */,
 				391E005A61187855A4D4A48F /* DeskAlertWithdrawal.swift in Sources */,
 				D1C6A16C53F7F60E8EF8A29F /* FileMapChrome.swift in Sources */,
@@ -955,6 +960,7 @@
 				CA18D5C03D167332983D2D54 /* AgendaItemSheet.swift in Sources */,
 				2C05F0E9E4334ECF22D42CF9 /* AgendaSectionViews.swift in Sources */,
 				73DCFA237E7AED68E0501B2F /* AgendaTodaySection.swift in Sources */,
+				8B1589B9235184EB5218879B /* CopyableTextCard.swift in Sources */,
 				2721D34730489A385E20A401 /* DecisionThreadView.swift in Sources */,
 				38F0A1F9051D6E8AC8DBBE37 /* DeskAlertWithdrawal.swift in Sources */,
 				2A034BC6A62E9E00F460EFA4 /* FileMapChrome.swift in Sources */,
