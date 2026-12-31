@@ -33,6 +33,7 @@ struct DeskMacApp: App {
     @State private var updater: MacUpdateManager
     @State private var backend: EmbeddedBackendManager
     @State private var setupChecker: MacSetupChecker
+    @State private var agentSignIn = AgentSignInChecker(probe: MacAgentSignInProbe())
     @State private var quitController: MacQuitController
     @State private var showSetupCheck = false
 
@@ -46,6 +47,8 @@ struct DeskMacApp: App {
     private let attendanceMonitor = MacAttendanceMonitor()
 
     init() {
+        // Before anything here saves a setting: it looks whether Desk was used on this Mac before.
+        let onboarding = OnboardingStore.forThisApp()
         let serviceId = Bundle.main.bundleIdentifier ?? "dev.jn04.desk.mac"
         let keychain = MacKeychainSecretStore(service: serviceId)
         let hardwareKeys = KeychainHardwareKeyStore(
@@ -55,7 +58,7 @@ struct DeskMacApp: App {
         let auth = DeskAuthManager(secretStore: keychain, hardwareKeyStore: hardwareKeys)
         let audioEngine = MacAudioDuplexEngine()
         let deskStore = DeskStore(auth: auth, audioEngine: audioEngine)
-        let deskRouter = DeskMacRouter()
+        let deskRouter = DeskMacRouter(onboarding: onboarding)
         deskStore.voice.remoteControlBridge = nowPlayingController
         deskStore.notifier = notificationManager
         let openSpace: (String) -> Void = { [weak deskStore, weak deskRouter] spaceKey in
@@ -91,6 +94,7 @@ struct DeskMacApp: App {
                 notificationManager: notificationManager,
                 backend: backend,
                 setupChecker: setupChecker,
+                agentSignIn: agentSignIn,
                 showSetupCheck: $showSetupCheck
             )
             .onAppear {
@@ -114,6 +118,7 @@ struct DeskMacApp: App {
                 store: store,
                 updater: updater,
                 quitController: quitController,
+                setup: router.setup,
                 showSetupCheck: $showSetupCheck
             )
         }
@@ -125,10 +130,12 @@ private struct DeskMacAppMenuCommands: Commands {
     let store: DeskStore
     let updater: MacUpdateManager
     let quitController: MacQuitController
+    let setup: SetupWizardState
     @Binding var showSetupCheck: Bool
 
     var body: some Commands {
         CommandGroup(before: .appSettings) {
+            Button(TourCopy.menuItem) { setup.open() }
             Button(MacSetupCopy.menuItem) { showSetupCheck = true }
         }
         CommandGroup(after: .appTermination) {

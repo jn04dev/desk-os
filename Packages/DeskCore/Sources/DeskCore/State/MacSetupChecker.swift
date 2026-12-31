@@ -16,6 +16,12 @@ public protocol MacSetupProbing: Sendable {
 public final class MacSetupChecker {
     public private(set) var report: MacSetupReport?
     public private(set) var isChecking = false
+    /// About the other Mac this one is paired with, when it could also run the agents itself. The setup shows this
+    /// in place of `report`, because the agents are over there.
+    public private(set) var otherMacReport: MacSetupReport?
+    public private(set) var isConnecting = false
+    /// Why the last try to connect to this Mac failed.
+    public private(set) var connectProblem: String?
 
     public let host: MacCPUArchitecture
     public var role: MacHostRole { DeskBackendArchitecture.role(of: host) }
@@ -51,9 +57,27 @@ public final class MacSetupChecker {
         case .hub: MacSetupReport(hub: await hubFacts())
         case .remoteClient: MacSetupReport(remote: await remoteFacts())
         }
+        let other = role == .hub && store.remoteHubName != nil ? MacSetupReport(remote: await remoteFacts()) : nil
         // A closed window ends its requests, which then look like a server that does not answer.
         guard !Task.isCancelled else { return }
         report = result
+        otherMacReport = other
+    }
+
+    /// The setup's one button: starts the built-in server where there is one, connects Desk to this Mac, and looks again.
+    /// - Parameter prepare: `EmbeddedBackendManager.prepareToConnect`.
+    public func connectThisMac(label: String, prepare: @MainActor (URL) async throws -> Void) async {
+        guard !isConnecting, !store.isPaired else { return }
+        isConnecting = true
+        connectProblem = nil
+        defer { isConnecting = false }
+        do {
+            try await prepare(Self.localServerURL)
+            try await store.connectLocalLoopback(serverURLText: Self.localServerURL.absoluteString, deviceLabel: label)
+        } catch {
+            connectProblem = error.localizedDescription
+        }
+        await check()
     }
 
     private func hubFacts() async -> MacHubFacts {

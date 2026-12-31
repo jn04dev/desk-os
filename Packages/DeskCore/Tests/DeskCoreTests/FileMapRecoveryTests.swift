@@ -130,11 +130,11 @@ struct FileMapRecoveryTests {
 
 @Suite("File Map is called File Map (JND-210)")
 struct FileMapLabelTests {
-    @Test("The tour uses the new name", arguments: HelpWizardPlatform.allCases)
-    func tour(platform: HelpWizardPlatform) throws {
-        let step = try #require(HelpWizardContent.steps(for: platform).first { $0.id == .files })
-        #expect(step.title == "File Map")
-        #expect(step.summary.hasPrefix("File Map, "))
+    @Test("The tour uses the new name", arguments: TourPlatform.allCases)
+    func tour(platform: TourPlatform) throws {
+        let stop = try #require(TourContent.stops(for: platform).first { $0.id == .fileMap })
+        #expect(stop.title == "File Map")
+        #expect(stop.body.hasPrefix("File Map, "))
     }
 
     @Test("Every notice names File Map")

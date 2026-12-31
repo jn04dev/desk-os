@@ -21,7 +21,10 @@ final class DeskMacRouter {
     var showSettings: Bool = false
     var showBookmarks: Bool = false
     var showCreateSpace: Bool = false
-    let helpWizard = HelpWizardState(steps: HelpWizardContent.steps(for: .mac), store: UserDefaultsHelpWizardStore())
+    let tour: TourState
+    let setup: SetupWizardState
+    /// Where the person was when the tour asked them to open File Map. Next goes back there.
+    private var destinationBeforeFileMap: MacSidebarDestination?
     private(set) var sidebars = WorkspaceSidebars()
     var isAgendaNeedsYouExpanded: Bool = true
 
@@ -37,6 +40,11 @@ final class DeskMacRouter {
     var roadmapExpandedProjectIds: Set<String> = []
     var roadmapExpandedMilestoneIds: Set<String> = []
     var roadmapExpandedParentIds: Set<String> = []
+
+    init(onboarding: OnboardingStore = .forThisApp()) {
+        tour = TourState(stops: TourContent.stops(for: .mac), store: onboarding)
+        setup = SetupWizardState(store: onboarding, tour: tour)
+    }
 
     /// The Spaces sidebar. Setting it is the user's choice, which an open file preview respects.
     var isSidebarExpanded: Bool {
@@ -57,6 +65,41 @@ final class DeskMacRouter {
     /// Hides the sidebars for a file preview, or brings back the ones the last preview hid.
     func filePreviewChanged(isOpen: Bool) {
         sidebars.filePreviewChanged(isOpen: isOpen, autoHides: AutoHideSidebarsSetting.isOn(in: .standard))
+    }
+
+    // MARK: - Guided tour
+
+    /// "Show It" on the tour's card: brings the control back that the tour wants to show.
+    func revealForTour(_ region: TourRegion, store: DeskStore) {
+        switch region {
+        case .spaces, .sidebarEdge, .newSpace, .appearance, .settings:
+            isSidebarExpanded = true
+        case .agenda, .feedSwitch, .voice:
+            if region == .agenda { isAgendaRailExpanded = true }
+            if region == .voice { store.selectedTab = .feed }
+            destination = spaceDestination(store)
+        case .stats, .roadmap, .fileMap:
+            break // always in the top bar
+        }
+    }
+
+    /// The File Map that was opened as a task closes again when the tour moves on. Nil: the tour is closed.
+    func tourMoved(from old: TourStop.ID?, to new: TourStop.ID?, store: DeskStore) {
+        if new == .fileMap {
+            if destination == .files {
+                // Already there, so there is nothing left to click.
+                destinationBeforeFileMap = spaceDestination(store)
+                tour.record(.openedFileMap)
+            } else {
+                destinationBeforeFileMap = destination
+            }
+        } else if old == .fileMap, new != nil, destination == .files, let before = destinationBeforeFileMap {
+            destination = before
+        }
+    }
+
+    private func spaceDestination(_ store: DeskStore) -> MacSidebarDestination? {
+        (store.chrome.currentSpace ?? store.chrome.sortedSpaces.first).map { .space($0.spaceKey) }
     }
 
     /// Opens the rail on Needs You with no text filter, so the rows shown match the "Needs N" count.
