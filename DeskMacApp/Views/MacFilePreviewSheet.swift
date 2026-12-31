@@ -79,6 +79,8 @@ struct MacServerFileWebLoad: Equatable {
 /// non-persistent data store, so nothing a page stores crosses sessions.
 struct MacServerFileWebView: NSViewRepresentable {
     let load: MacServerFileWebLoad?
+    /// The device the page is shown as. A change keeps the web view and its page (JND-219).
+    var viewport = PreviewViewport()
     let onOpenLocalFile: (URL) -> Void
     let onOpenExternal: (URL) -> Void
     let onBlockedNavigation: (String) -> Void
@@ -98,7 +100,7 @@ struct MacServerFileWebView: NSViewRepresentable {
         )
     }
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> MacDeviceViewportView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.suppressesIncrementalRendering = false
@@ -122,10 +124,13 @@ struct MacServerFileWebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.underPageBackgroundColor = .clear
-        return webView
+        let view = MacDeviceViewportView(webView: webView)
+        context.coordinator.deviceView = view
+        return view
     }
 
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: MacDeviceViewportView, coordinator: Coordinator) {
+        let webView = view.webView
         coordinator.isDismantled = true
         coordinator.loadGeneration &+= 1
         webView.stopLoading()
@@ -136,7 +141,13 @@ struct MacServerFileWebView: NSViewRepresentable {
         webView.configuration.userContentController.removeAllUserScripts()
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ view: MacDeviceViewportView, context: Context) {
+        view.show(
+            viewport,
+            outlineColor: NSColor(context.environment.deskPalette.hairlineStrong),
+            animated: !context.environment.accessibilityReduceMotion
+        )
+        let webView = view.webView
         let coordinator = context.coordinator
         coordinator.onOpenLocalFile = onOpenLocalFile
         coordinator.onOpenExternal = onOpenExternal
@@ -205,6 +216,7 @@ struct MacServerFileWebView: NSViewRepresentable {
         var loadedRequestKey: String?
         var loadGeneration: UInt64 = 0
         var isDismantled: Bool = false
+        weak var deviceView: MacDeviceViewportView?
 
         init(
             allowedOrigin: URL,
@@ -220,6 +232,10 @@ struct MacServerFileWebView: NSViewRepresentable {
             self.onOpenLocalFile = onOpenLocalFile
             self.onOpenExternal = onOpenExternal
             self.onBlockedNavigation = onBlockedNavigation
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            deviceView?.updateScrollBars()
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

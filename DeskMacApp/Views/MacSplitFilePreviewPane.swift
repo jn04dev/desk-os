@@ -38,6 +38,10 @@ struct MacSplitFilePreviewPane: View {
     @State private var blockedNavigationNote: String?
     @State private var loadGeneration: UInt64 = 0
     @State private var reloadToken: UInt64 = 0
+    /// The device an HTML page is shown as (JND-219). It stays for the whole preview session, through Back,
+    /// Forward, Reload and links; every new preview starts in Full.
+    @State private var viewport = PreviewViewport()
+    @State private var pageAreaSize = CGSize.zero
 
     private var effectivePath: String {
         if let p = response?.path?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
@@ -102,6 +106,10 @@ struct MacSplitFilePreviewPane: View {
         return webLoad
     }
 
+    private var showsDeviceBar: Bool {
+        effectiveKind == .html && !isLocked && errorMessage == nil
+    }
+
     private var showsWebPage: Bool {
         sessionWebLoad != nil && !isLocked && errorMessage == nil
     }
@@ -114,6 +122,13 @@ struct MacSplitFilePreviewPane: View {
             Rectangle()
                 .fill(palette.hairline)
                 .frame(height: 1)
+
+            if showsDeviceBar {
+                MacPreviewDeviceBar(
+                    viewport: $viewport,
+                    zoomLabel: PreviewViewportFit(viewport, in: pageAreaSize).zoomLabel
+                )
+            }
 
             if let blockedNavigationNote {
                 HStack(spacing: 6) {
@@ -142,9 +157,11 @@ struct MacSplitFilePreviewPane: View {
 
             contentBody
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { pageAreaSize = $0 }
                 .background(palette.canvas)
         }
         .background(palette.canvas)
+        .onChange(of: sessionID) { viewport = PreviewViewport() }
         .task(id: "\(request.id.uuidString):\(reloadToken)") {
             await loadPreview()
         }
@@ -332,6 +349,7 @@ struct MacSplitFilePreviewPane: View {
             if let sessionID, sessionID == mountedWebSessionID {
                 MacServerFileWebView(
                     load: sessionWebLoad,
+                    viewport: viewport,
                     onOpenLocalFile: { fileURL in
                         _ = store.openFileLink(fileURL)
                     },
@@ -444,6 +462,7 @@ struct MacSplitFilePreviewPane: View {
                 if let rawHTML = textContent ?? response?.content {
                     MacSandboxedArtifactWebView(
                         rawHTML: rawHTML,
+                        viewport: viewport,
                         onBlockedNavigation: { blocked in
                             blockedNavigationNote = "Blocked external navigation: \(blocked)"
                         }
