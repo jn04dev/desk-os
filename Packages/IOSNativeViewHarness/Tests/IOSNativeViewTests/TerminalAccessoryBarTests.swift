@@ -21,13 +21,23 @@ final class TerminalAccessoryBarTests: XCTestCase {
         let pasteboard = UIPasteboard.withUniqueName()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
         private(set) var barHeight: CGFloat = 0
+        private var frames: [String: CGRect] = [:]
+        /// What the keys do. A key that is disabled does nothing.
+        private(set) var presses: [String: @MainActor () -> Void] = [:]
 
         init(kind: TerminalPaneKind) {
             input.start(channel: channel, gate: nil, remoteKind: { kind })
+            let reporter = AgendaMarkReporter { [weak self] name, _, frame in
+                self?.frames[name] = frame
+            } reportPress: { [weak self] name, press in
+                self?.presses[name] = press
+            }
             let bar = TerminalAccessoryBar(input: input, isPlainShell: kind == .plainShell, pasteboard: pasteboard)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] in self?.barHeight = $0 }
+                .environment(\.agendaMarkReporter, reporter)
             window.rootViewController = UIHostingController(rootView: VStack(spacing: 0) { Color.clear; bar })
             window.isHidden = false
+            for _ in 0..<50 where frames.isEmpty { spin(0.1) }
             spin()
         }
 
@@ -43,23 +53,32 @@ final class TerminalAccessoryBarTests: XCTestCase {
             UIPasteboard.remove(withName: pasteboard.name)
         }
 
-        /// The labels of the buttons, from left to right, with where they are.
-        func buttons() -> [(label: String, element: NSObject)] {
-            var found: [(label: String, element: NSObject)] = []
+        /// What the keys are called, from left to right.
+        var keys: [String] { frames.sorted { $0.value.minX < $1.value.minX }.map(\.key) }
+        /// The keys that are on the screen before the bar is scrolled.
+        var keysInSight: [String] { keys.filter { frames[$0].map(window.bounds.contains) == true } }
+
+        /// The buttons as VoiceOver has them. The simulator offers this test, which runs without an app, none of them.
+        func elements() -> [String: NSObject] {
+            var found: [String: NSObject] = [:]
             for _ in 0..<50 where found.isEmpty {
                 spin(0.1)
-                found = Accessibility.elements(in: window).compactMap { element in
-                    guard !(element is UIView), element.accessibilityTraits.contains(.button), let label = element.accessibilityLabel else { return nil }
-                    return (label, element)
+                for element in Accessibility.elements(in: window) where !(element is UIView) && element.accessibilityTraits.contains(.button) {
+                    if let label = element.accessibilityLabel { found[label] = element }
                 }
             }
-            return found.sorted { $0.element.accessibilityFrame.minX < $1.element.accessibilityFrame.minX }
+            return found
         }
 
-        func tap(_ label: String, file: StaticString = #filePath, line: UInt = #line) throws {
-            let offered = buttons()
-            let button = try XCTUnwrap(offered.first { $0.label == label }?.element, "no \(label) in \(offered.map(\.label))", file: file, line: line)
+        func tap(_ key: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            XCTAssertEqual(frames[key]?.isEmpty, false, "\(key) is not among \(keys)", file: file, line: line)
+            #if targetEnvironment(macCatalyst)
+            let offered = elements()
+            let button = try XCTUnwrap(offered[key], "no \(key) in \(offered.keys.sorted())", file: file, line: line)
             XCTAssertTrue(button.accessibilityActivate(), file: file, line: line)
+            #else
+            try XCTUnwrap(presses[key], "\(key) cannot be pressed", file: file, line: line)()
+            #endif
             spin()
         }
 
@@ -71,11 +90,18 @@ final class TerminalAccessoryBarTests: XCTestCase {
         }
     }
 
+    override func setUp() async throws {
+        #if targetEnvironment(macCatalyst)
+        // Before a page is built: SwiftUI need not add its elements to one that is already there.
+        _ = await Accessibility.turnOn()
+        #endif
+    }
+
     func testPasteIsTheFirstKeyAndSendsTheClipboardAsItIs() throws {
-        XCTAssertTrue(Accessibility.turnOn(), "the simulator's accessibility switch is missing")
         let bench = Bench(kind: .plainShell)
         defer { bench.close() }
-        XCTAssertEqual(bench.buttons().first?.label, PlainTerminalCopy.pasteSpoken)
+        XCTAssertEqual(bench.keys, [PlainTerminalCopy.pasteSpoken] + TerminalKeyCatalog.shellAccessoryItems.map(\.accessibilityLabel))
+        XCTAssertEqual(bench.keysInSight.first, PlainTerminalCopy.pasteSpoken, "one tap away")
         let height = bench.barHeight
         XCTAssertGreaterThan(height, 30)
 
@@ -89,33 +115,38 @@ final class TerminalAccessoryBarTests: XCTestCase {
 
         let script = "echo \"hi!\"\necho b!!"
         bench.pasteboard.string = script
-        // A simulator has one. A Mac Catalyst run over ssh does not.
+        #if targetEnvironment(macCatalyst)
         try XCTSkipUnless(bench.pasteboard.string == script, "this login session has no pasteboard server (ssh)")
+        #endif
         try bench.tap(PlainTerminalCopy.pasteSpoken)
         XCTAssertEqual(bench.sent(), ["<ctrl+d>", "<ctrl+z>", script])
     }
 
     func testAnAgentKeepsItsKeys() {
-        XCTAssertTrue(Accessibility.turnOn(), "the simulator's accessibility switch is missing")
         let bench = Bench(kind: .agent)
         defer { bench.close() }
-        XCTAssertEqual(
-            Set(bench.buttons().map(\.label)),
-            Set([PlainTerminalCopy.pasteSpoken] + TerminalKeyCatalog.accessoryItems.map(\.accessibilityLabel))
-        )
+        let keys = [PlainTerminalCopy.pasteSpoken] + TerminalKeyCatalog.accessoryItems.map(\.accessibilityLabel)
+        XCTAssertEqual(bench.keys, keys)
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(Set(bench.elements().keys), Set(keys))
+        #endif
     }
 
-    func testNothingCanBePressedInATerminalToWatch() throws {
-        XCTAssertTrue(Accessibility.turnOn(), "the simulator's accessibility switch is missing")
+    func testNothingCanBePressedInATerminalToWatch() {
         let bench = Bench(kind: .deskServer)
         defer { bench.close() }
         bench.pasteboard.string = "rm"
-        let buttons = bench.buttons()
-        XCTAssertTrue(buttons.contains { $0.label == PlainTerminalCopy.pasteSpoken } && buttons.count > 5, "\(buttons.map(\.label))")
+        XCTAssertEqual(bench.keys.first, PlainTerminalCopy.pasteSpoken)
+        XCTAssertGreaterThan(bench.keys.count, 5)
+        XCTAssertEqual(bench.presses.keys.sorted(), [])
+        #if targetEnvironment(macCatalyst)
+        let buttons = bench.elements()
+        XCTAssertEqual(Set(buttons.keys), Set(bench.keys))
         for (label, element) in buttons {
             XCTAssertTrue(element.accessibilityTraits.contains(.notEnabled), label)
             _ = element.accessibilityActivate()
         }
+        #endif
         bench.spin()
         XCTAssertEqual(bench.sent(), [])
     }

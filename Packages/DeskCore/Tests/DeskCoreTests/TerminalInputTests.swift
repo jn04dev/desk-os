@@ -304,19 +304,22 @@ struct TerminalInputModelTests {
         #expect(await next.sent == ["ls"])
     }
 
-    @Test("A connection that ends right after the check leaves the terminal locked, and keeps what was typed")
+    @Test("A connection that ends right after the check leaves the terminal locked, and what is typed then waits for the next check")
     func dropsWhileUnlocking() async throws {
         let bench = try await Bench(gate: true, kind: .plainShell)
         await bench.channel.hold(unlock: true)
         bench.model.type(Array("ls".utf8))
         try await bench.channel.waitForUnlock()
         bench.model.received(unlocked: true)
+        await bench.sent(["ls"])
         bench.model.received(unlocked: false)
-        await bench.channel.hold(input: true)
+        bench.model.type(Array("pwd".utf8))
         await bench.channel.release()
         await settled("locked again") { bench.model.access == .locked }
+        #expect(await bench.channel.sent == ["ls"])
         bench.model.unlock()
-        await settled("unlocked") { bench.model.access == .open }
+        await bench.sent(["ls", "pwd"])
+        #expect(bench.model.access == .open)
         #expect(await bench.channel.unlocks == 2)
     }
 

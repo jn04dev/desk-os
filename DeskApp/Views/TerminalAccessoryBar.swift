@@ -21,26 +21,17 @@ struct TerminalAccessoryBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                Button {
-                    DeskHaptics.light()
+                key(PlainTerminalCopy.pasteSpoken) {
                     input.paste(pasteboard.string)
                 } label: {
-                    Label(PlainTerminalCopy.paste, systemImage: "doc.on.clipboard")
-                        .labelStyle(.titleAndIcon)
-                        .modifier(KeyCap(isEmphasized: false))
+                    Label(PlainTerminalCopy.paste, systemImage: "doc.on.clipboard").labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(ScalePressButtonStyle())
-                .accessibilityLabel(PlainTerminalCopy.pasteSpoken)
-
                 ForEach(isPlainShell ? TerminalKeyCatalog.shellAccessoryItems : TerminalKeyCatalog.accessoryItems) { item in
-                    Button {
-                        DeskHaptics.light()
+                    key(item.accessibilityLabel, isEmphasized: item.isEmphasized) {
                         input.press(item.key)
                     } label: {
-                        Text(item.label).modifier(KeyCap(isEmphasized: item.isEmphasized))
+                        Text(item.label)
                     }
-                    .buttonStyle(ScalePressButtonStyle())
-                    .accessibilityLabel(item.accessibilityLabel)
                 }
             }
             .padding(.horizontal, 10)
@@ -52,6 +43,20 @@ struct TerminalAccessoryBar: View {
         .overlay(alignment: .top) {
             Rectangle().fill(palette.hairline).frame(height: 1)
         }
+    }
+
+    /// The mark lets the iOS harness find and press the key: on the simulator SwiftUI offers it no elements of this bar.
+    private func key(
+        _ spoken: String, isEmphasized: Bool = false, action: @escaping @MainActor () -> Void, @ViewBuilder label: () -> some View
+    ) -> some View {
+        let press: @MainActor () -> Void = {
+            DeskHaptics.light()
+            action()
+        }
+        return Button(action: press) { label().modifier(KeyCap(isEmphasized: isEmphasized)) }
+            .buttonStyle(ScalePressButtonStyle())
+            .accessibilityLabel(spoken)
+            .agendaMark(spoken, press: canType ? press : nil)
     }
 }
 
