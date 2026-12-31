@@ -138,6 +138,20 @@ enum TerminalCheck {
         server.role("controller", generation: 3)
         check("the notice goes and the terminal gets its place back", wait { server.sizeMessages.last == "resize \(size())" }, [size()] + server.sizeMessages)
 
+        // --- Paste (JND-218) ---
+        let script = "echo \"hi!\"\necho b!!", inputs = server.inputs.count
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(script, forType: .string) {
+            check("the view takes the Paste of the menu", view.tryToPerform(#selector(NSText.paste(_:)), with: nil))
+            check("a paste arrives as it is, in one piece, and presses no Enter", wait { server.inputs.count > inputs } && server.inputs.dropFirst(inputs) == [script], server.inputs)
+        } else { print("skip a paste with text: this login session has no pasteboard server (ssh)") }
+        NSPasteboard.general.clearContents()
+        let full = view.frame.height
+        _ = view.tryToPerform(#selector(NSText.paste(_:)), with: nil)
+        check("an empty clipboard says so above the terminal", wait { view.frame.height < full - 15 } && MacTerminalFrames.areStacked(view, in: host), view.frame)
+        type("b", 11, in: window)
+        check("and typing goes on and takes the line away", wait { server.inputs.last == "b" && view.frame.height == full }, [full, view.frame.height])
+
         // --- Leaving ---
         shown.pane = nil
         check("a Space without a terminal gives the size back and then closes", wait { server.sizeMessages.suffix(2) == ["release", "closed"] }, server.sizeMessages)

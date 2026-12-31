@@ -208,6 +208,26 @@ struct NavigationShelfView: View {
                         .accessibilityLabel(isReorderingSpaces ? "Finish reordering Spaces" : "Reorder Spaces")
                     }
 
+                    // Offline it could do nothing, and the badge needs the room.
+                    if store.isConnected {
+                        Button {
+                            DeskHaptics.light()
+                            isReorderingSpaces = false
+                            onDismiss()
+                            Task { await store.createTerminal() }
+                        } label: {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.inkPrimary)
+                                .frame(width: 32, height: 32)
+                                .background(palette.surfaceElevated, in: Circle())
+                                .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                        .disabled(store.isCreatingTerminal)
+                        .accessibilityLabel(PlainTerminalCopy.newTerminal)
+                    }
+
                     Button {
                         DeskHaptics.light()
                         isReorderingSpaces = false

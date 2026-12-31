@@ -11,6 +11,7 @@ struct MacCreateSpaceSheet: View {
     @State private var brief: String = ""
     @State private var model: String = "gemini-4-neon-xhigh"
     @State private var isSubmitting: Bool = false
+    @State private var mode: SpaceMode = .agent
 
     private let modelPresets = [
         "gemini-4-neon-xhigh",
@@ -26,25 +27,28 @@ struct MacCreateSpaceSheet: View {
                 .foregroundStyle(palette.inkPrimary)
 
             Form {
+                SpaceModePicker(mode: $mode)
                 TextField("Space Label (e.g. WEB APP)", text: $label)
                 TextField("Working Directory (optional Mac path)", text: $cwd)
                     .font(.system(size: 12.5, design: .monospaced))
-                Picker("Lead Model", selection: $model) {
-                    ForEach(modelPresets, id: \.self) { m in
-                        Text(m).tag(m)
+                if mode == .agent {
+                    Picker("Lead Model", selection: $model) {
+                        ForEach(modelPresets, id: \.self) { m in
+                            Text(m).tag(m)
+                        }
                     }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Optional Kickoff Brief")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.inkSecondary)
-                    TextEditor(text: $brief)
-                        .font(.system(size: 12.5))
-                        .frame(height: 96)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.hairline, lineWidth: 1)
-                        )
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Optional Kickoff Brief")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.inkSecondary)
+                        TextEditor(text: $brief)
+                            .font(.system(size: 12.5))
+                            .frame(height: 96)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(palette.hairline, lineWidth: 1)
+                            )
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -75,7 +79,10 @@ struct MacCreateSpaceSheet: View {
         guard !isSubmitting else { return }
         isSubmitting = true
         defer { isSubmitting = false }
-        let ok = await store.createSpace(label: label, cwd: cwd, brief: brief, model: model)
+        let ok = switch mode {
+        case .agent: await store.createSpace(label: label, cwd: cwd, brief: brief, model: model)
+        case .shell: await store.createTerminal(label: label, cwd: cwd)
+        }
         if ok {
             dismiss()
         }

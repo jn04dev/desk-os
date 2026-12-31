@@ -196,6 +196,8 @@ struct SettingsSheet: View {
                     }
                 }
 
+                RemoteShellGateSection(store: store)
+
                 Section("Connection") {
                     LabeledContent("Server URL", value: store.serverURLString)
                     LabeledContent("Status", value: store.isConnected ? "Connected" : "Reconnecting")
@@ -254,6 +256,7 @@ struct SettingsSheet: View {
             .task {
                 await store.loadSpeakerGate(force: true)
             }
+            .task { await store.shellGate.refresh() }
             .onAppear {
                 activeMicModeName = IOSAudioDuplexEngine.currentMicrophoneModeName()
             }

@@ -154,6 +154,13 @@ public struct TerminalSizeNegotiator: Sendable {
         return wantsControl ? ask(takeover: false) : nil
     }
 
+    /// The person passed the biometric check to use this terminal, so a refusal for want of it no longer stands
+    /// (JND-218). Goes before `connected()`, which then asks for the size.
+    mutating func unlocked() {
+        if status == .notAllowed { status = .watching }
+        if !isSwitchedOff, !status.isRefused { wantsControl = true }
+    }
+
     public mutating func disconnected() {
         isConnected = false
         hasAsked = false

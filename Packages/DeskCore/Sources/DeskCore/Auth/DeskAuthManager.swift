@@ -310,6 +310,75 @@ public actor DeskAuthManager {
         }.value
     }
 
+    public nonisolated func hasBiometricKey() -> Bool {
+        hardwareKeyStore.hasKey(for: .biometric)
+    }
+
+    /// Both sides have the key: this device its private half, and the server the public one.
+    func canPassBiometricCheck() -> Bool {
+        currentDevice()?.hasBiometricKey == true && hasBiometricKey()
+    }
+
+    /// Signs `${challengeId}:${nonce}:${METHOD}:${path}` with the biometric key. The system asks for Face ID or Touch ID
+    /// with `reason`, every time: a proof counts for one request.
+    nonisolated func signBiometricChallenge(
+        challengeId: String,
+        nonce: String,
+        method: String,
+        path: String,
+        reason: String,
+        expectedBiometricSessionEpoch: UInt64?
+    ) async throws -> String {
+        let keyStore = hardwareKeyStore
+        let message = Data("\(challengeId):\(nonce):\(method):\(path)".utf8)
+        return try await Task.detached(priority: .userInitiated) {
+            let rawSignature = try keyStore.sign(
+                payload: message,
+                with: .biometric,
+                biometricPrompt: reason,
+                biometricReuseDuration: nil,
+                expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
+            )
+            return DeskBase64URL.encode(rawSignature)
+        }.value
+    }
+
+    /// Claims a pairing code together with new hardware keys of this device, so that it can prove later that its owner
+    /// is there (JND-218). Making the keys asks the person nothing. The server takes both keys or none: a device without
+    /// Face ID or Touch ID, or an unsigned build, pairs without keys, as every device did before. Keys that could not be
+    /// made for another reason, such as Face ID locked after too many tries, end the pairing: the person would find out
+    /// only later that this device can never pass the check.
+    ///
+    /// The keys of the current pairing stay until the claim has succeeded and `check` has let its answer pass. The caller
+    /// saves the pairing right after this.
+    func claimWithKeys(
+        _ claim: @Sendable (_ keys: DeskDeviceKeyBundle?) async throws -> ClaimDeviceResponse,
+        check: @Sendable (ClaimDeviceResponse) async throws -> Void
+    ) async throws -> ClaimDeviceResponse {
+        let claimId = UUID()
+        let keys = try hardwareKeyStore.stageFreshKeyBundle(claimId: claimId)
+        guard keys.hasDeviceKey, keys.hasBiometricKey else {
+            hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
+            let response = try await claim(nil)
+            try await check(response)
+            return response
+        }
+        do {
+            let response = try await claim(keys)
+            try await check(response)
+            // A server that does not say it has the keys goes on with the pairing token alone.
+            if response.ok, response.device?.hasDeviceKey == true, response.device?.hasBiometricKey == true {
+                try hardwareKeyStore.commitStagedKeyBundle(claimId: claimId)
+            } else {
+                hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
+            }
+            return response
+        } catch {
+            hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
+            throw error
+        }
+    }
+
     @discardableResult
     public func setDeviceSession(
         token: String,

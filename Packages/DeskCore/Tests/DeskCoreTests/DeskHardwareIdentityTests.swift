@@ -63,6 +63,12 @@ final class InMemoryHardwareKeyStore: DeskHardwareKeyStore, @unchecked Sendable 
         }
     }
 
+    func discardStagedKeyBundle(claimId: UUID) {
+        lock.withLock { _ = staged.removeValue(forKey: claimId) }
+    }
+
+    var stagedCount: Int { lock.withLock { staged.count } }
+
     func hasKey(for kind: DeskHardwareKeyKind) -> Bool {
         lock.withLock {
             switch kind {
@@ -215,7 +221,7 @@ struct DeskHardwareIdentityTests {
         return Data(json.utf8)
     }
 
-    @Test("Pairing uses clean Tailscale Bearer claim with zero biometric enrollment friction and wipes credentials on unpair")
+    @Test("Pairing offers its keys without asking for Face ID, works with a server that takes none, and wipes credentials on unpair")
     @MainActor
     func pairingUsesCleanBearerClaimAndWipesOnUnpair() async throws {
         let secretStore = InMemorySecretStore()
@@ -301,8 +307,10 @@ struct DeskHardwareIdentityTests {
         #expect(keyStore.biometricPromptCount == 0)
 
         let claimBody = try #require(captured.lock.withLock { captured.claimBody })
-        #expect(claimBody["devicePublicKey"] == nil)
-        #expect(claimBody["biometricPublicKey"] == nil)
+        // Without these keys the device could never pass the check for plain terminals (JND-218).
+        #expect(claimBody["devicePublicKey"] is String)
+        #expect(claimBody["biometricPublicKey"] is String)
+        #expect(!keyStore.hasKey(for: .biometric)) // this server did not take them
 
         // 3) Unpair wipes credentials cleanly
         await store.unpair()

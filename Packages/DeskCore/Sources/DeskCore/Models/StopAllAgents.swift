@@ -52,9 +52,9 @@ public enum StopAllAgentsOutcome: Sendable, Equatable {
         case .httpError(let status, _) where [404, 405, 501].contains(status):
             self = .serverTooOld
         case .httpError(_, let message), .unauthorized(let message), .forbidden(let message),
-             .conflict(let message), .rateLimited(let message), .biometricRequired(let message):
+             .conflict(let message), .rateLimited(let message):
             self = Self.refusal(message)
-        case .network, .invalidResponse, .decodingFailed, .incompatibleProtocol, nil:
+        case .network, .invalidResponse, .decodingFailed, .incompatibleProtocol, .biometricRefused, nil:
             self = .unconfirmed
         }
     }

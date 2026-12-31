@@ -1243,6 +1243,19 @@ private struct MacSidebarView: View {
                                 .buttonStyle(.plain)
                         }
                         Button {
+                            Task { await store.createTerminal() }
+                        } label: {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.inkSecondary)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isCreatingTerminal)
+                        .help("\(PlainTerminalCopy.newTerminal) (⇧⌘T)")
+                        .accessibilityLabel(PlainTerminalCopy.newTerminal)
+                        Button {
                             router.showCreateSpace = true
                         } label: {
                             Image(systemName: "plus")

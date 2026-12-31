@@ -11,7 +11,8 @@ public enum DeskAPIError: Error, LocalizedError, Equatable, Sendable {
     case httpError(status: Int, message: String)
     case decodingFailed(String)
     case incompatibleProtocol(String)
-    case biometricRequired(String)
+    /// Desk Server wants a biometric check first (JND-218).
+    case biometricRefused(BiometricRefusal)
     case network(String)
 
     public var errorDescription: String? {
@@ -42,8 +43,8 @@ public enum DeskAPIError: Error, LocalizedError, Equatable, Sendable {
             return "Could not decode Desk v2 payload: \(detail)"
         case .incompatibleProtocol(let version):
             return "Incompatible Desk v2 protocol version (\(version)). Update Desk to continue."
-        case .biometricRequired(let detail):
-            return detail
+        case .biometricRefused(let refusal):
+            return RemoteShellCopy.refused(refusal)
         case .network(let detail):
             return detail
         }
@@ -482,18 +483,16 @@ public final class DeskAPIClient: Sendable {
         baseURL: URL,
         code: String,
         label: String,
-        devicePublicKey: String? = nil,
-        biometricPublicKey: String? = nil,
-        keyAlgorithm: String? = nil
+        keys: DeskDeviceKeyBundle? = nil
     ) async throws -> ClaimDeviceResponse {
         let payload = try encoder.encode(
             ClaimDeviceRequest(
                 code: code,
                 label: label,
                 returnToken: true,
-                devicePublicKey: devicePublicKey,
-                biometricPublicKey: biometricPublicKey,
-                keyAlgorithm: keyAlgorithm
+                devicePublicKey: keys?.devicePublicKeySPKIBase64,
+                biometricPublicKey: keys?.biometricPublicKeySPKIBase64,
+                keyAlgorithm: keys?.keyAlgorithm
             )
         )
         let built = try await buildRequest(
@@ -986,14 +985,23 @@ public final class DeskAPIClient: Sendable {
         let encodedPane = encodePathSegment(paneId)
         let path = "/api/terminal/\(encodedPane)/input"
         let payload = try encoder.encode(TerminalInputRequest(text: text, keys: keys, requestId: requestId))
-        let built = try await buildRequest(
+        return try await withBiometricProof(
             method: "POST",
             path: path,
-            body: payload,
+            reason: RemoteShellCopy.askType,
             expectedPairingGeneration: actionGeneration,
             expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
-        )
-        return try await execute(built, decode: TerminalInputResponse.self)
+        ) { proof in
+            let built = try await buildRequest(
+                method: "POST",
+                path: path,
+                body: payload,
+                expectedPairingGeneration: actionGeneration,
+                expectedBiometricSessionEpoch: expectedBiometricSessionEpoch,
+                extraHeaders: proof
+            )
+            return try await execute(built, decode: TerminalInputResponse.self)
+        }
     }
 
     // MARK: - Artifacts & File Previews
@@ -1239,7 +1247,9 @@ public final class DeskAPIClient: Sendable {
 
     /// Builds an authenticated `URLRequest` for `GET /api/files/view/:token/*` (used by in-app `WKWebView` HTML previews).
     public func makeFileViewURLRequest(viewUrl: String, fragment: String? = nil) async throws -> URLRequest {
-        let baseURL = await auth.currentServerURL()
+        // Address and credentials of one pairing: getting a session takes time, and the pairing can change meanwhile.
+        let snapshot = await auth.currentRequestSnapshot()
+        let baseURL = snapshot.serverURL
         guard let resolved = FileLinkRouter.resolvedViewURL(baseURL: baseURL, viewUrl: viewUrl, fragment: fragment) else {
             throw DeskAPIError.forbidden("Invalid file preview path.")
         }
@@ -1253,7 +1263,7 @@ public final class DeskAPIClient: Sendable {
             req.setValue(origin, forHTTPHeaderField: "Origin")
         }
 
-        guard let token = await auth.currentBearerToken() else {
+        guard let token = snapshot.bearerToken else {
             throw DeskAPIError.notPaired
         }
         if token == DeskProtocolConstants.localLoopbackToken {
@@ -1261,10 +1271,20 @@ public final class DeskAPIClient: Sendable {
                 throw DeskAPIError.notPaired
             }
         } else {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            // A device with a hardware key is refused with its pairing token.
+            let sessionToken = isLoopback ? nil : try await resolveDeviceSessionTokenIfApplicable(
+                forceRefresh: false,
+                expectedGeneration: snapshot.generation,
+                expectedBaseURL: baseURL,
+                expectedDevice: snapshot.device
+            )
+            guard await auth.currentPairingGeneration() == snapshot.generation else {
+                throw DeskAPIError.unauthorized("Pairing changed while preparing request.")
+            }
+            req.setValue("Bearer \(sessionToken ?? token)", forHTTPHeaderField: "Authorization")
         }
 
-        if !isLoopback, let unlockToken = await auth.activeLocalUnlockToken() {
+        if !isLoopback, let unlockToken = try await auth.activeLocalUnlockToken(expectedGeneration: snapshot.generation) {
             req.setValue(unlockToken, forHTTPHeaderField: DeskProtocolConstants.localUnlockHeader)
         }
         return req
@@ -1291,13 +1311,18 @@ public final class DeskAPIClient: Sendable {
         let actionGeneration = await auth.currentPairingGeneration()
         let path = "/api/spaces/create"
         let payload = try encoder.encode(request)
-        let built = try await buildRequest(
-            method: "POST",
-            path: path,
-            body: payload,
-            expectedPairingGeneration: actionGeneration
-        )
-        return try await execute(built, decode: SpaceLifecycleResult.self)
+        return try await withBiometricProof(
+            method: "POST", path: path, reason: RemoteShellCopy.askOpen, expectedPairingGeneration: actionGeneration
+        ) { proof in
+            let built = try await buildRequest(
+                method: "POST",
+                path: path,
+                body: payload,
+                expectedPairingGeneration: actionGeneration,
+                extraHeaders: proof
+            )
+            return try await execute(built, decode: SpaceLifecycleResult.self)
+        }
     }
 
     public func renameSpace(spaceKey: String, label: String) async throws -> SpaceLifecycleResult {
@@ -1544,6 +1569,33 @@ public final class DeskAPIClient: Sendable {
         let built = try await buildRequest(method: method, path: path, body: body, allowLocalUnlockHeader: false)
         let (data, http) = try await executeRaw(built)
         return (data, http.statusCode)
+    }
+
+    // MARK: - Security settings (JND-218)
+
+    func securitySettings() async throws -> SecuritySettingsAnswer {
+        let built = try await buildRequest(method: "GET", path: "/api/settings/security", allowLocalUnlockHeader: false)
+        return try await execute(built, decode: SecuritySettingsAnswer.self)
+    }
+
+    /// Off, from a paired device, needs the check that this setting is about. This Mac never does.
+    func setRequireBiometricForRemoteShell(_ isOn: Bool) async throws -> SecuritySettingsAnswer {
+        let generation = await auth.currentPairingGeneration()
+        let path = "/api/settings/security"
+        let payload = try encoder.encode(["requireBiometricForRemoteShell": isOn])
+        return try await withBiometricProof(
+            method: "PATCH", path: path, reason: RemoteShellCopy.askTurnOff, expectedPairingGeneration: generation
+        ) { proof in
+            let built = try await buildRequest(
+                method: "PATCH",
+                path: path,
+                body: payload,
+                allowLocalUnlockHeader: false,
+                expectedPairingGeneration: generation,
+                extraHeaders: proof
+            )
+            return try await execute(built, decode: SecuritySettingsAnswer.self)
+        }
     }
 
     // MARK: - Agenda v2 (JND-215)
@@ -2105,6 +2157,7 @@ public final class DeskAPIClient: Sendable {
         case 401:
             return .unauthorized(msg)
         case 403:
+            if let refusal = Self.biometricRefusal(in: data) { return .biometricRefused(refusal) }
             return .forbidden(msg)
         case 409:
             return .conflict(msg)
@@ -2113,6 +2166,11 @@ public final class DeskAPIClient: Sendable {
         default:
             return .httpError(status: status, message: msg)
         }
+    }
+
+    private static func biometricRefusal(in data: Data) -> BiometricRefusal? {
+        struct Refusal: Decodable { let reason: String? }
+        return (try? JSONDecoder().decode(Refusal.self, from: data))?.reason.flatMap(BiometricRefusal.init)
     }
 
     private static func extractServerErrorMessage(from data: Data) -> String? {

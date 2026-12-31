@@ -11,6 +11,7 @@ struct CreateSpaceSheet: View {
     @State private var brief: String = ""
     @State private var model: String = "gemini-4-neon-xhigh"
     @State private var isSubmitting: Bool = false
+    @State private var mode: SpaceMode = .agent
 
     private let modelPresets = [
         "gemini-4-neon-xhigh",
@@ -22,6 +23,8 @@ struct CreateSpaceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section { SpaceModePicker(mode: $mode) }
+
                 Section("Space Identity") {
                     TextField("Space Label (e.g. WEB APP)", text: $label)
                         .textInputAutocapitalization(.characters)
@@ -31,17 +34,19 @@ struct CreateSpaceSheet: View {
                         .font(.system(size: 13, design: .monospaced))
                 }
 
-                Section("Lead Model") {
-                    Picker("Model", selection: $model) {
-                        ForEach(modelPresets, id: \.self) { m in
-                            Text(m).tag(m)
+                if mode == .agent {
+                    Section("Lead Model") {
+                        Picker("Model", selection: $model) {
+                            ForEach(modelPresets, id: \.self) { m in
+                                Text(m).tag(m)
+                            }
                         }
                     }
-                }
 
-                Section("Optional Kickoff Brief") {
-                    TextEditor(text: $brief)
-                        .frame(minHeight: 90)
+                    Section("Optional Kickoff Brief") {
+                        TextEditor(text: $brief)
+                            .frame(minHeight: 90)
+                    }
                 }
             }
             .navigationTitle("New Space")
@@ -69,7 +74,10 @@ struct CreateSpaceSheet: View {
     private func submit() async {
         isSubmitting = true
         defer { isSubmitting = false }
-        let ok = await store.createSpace(label: label, cwd: cwd, brief: brief, model: model)
+        let ok = switch mode {
+        case .agent: await store.createSpace(label: label, cwd: cwd, brief: brief, model: model)
+        case .shell: await store.createTerminal(label: label, cwd: cwd)
+        }
         if ok {
             DeskHaptics.success()
             dismiss()

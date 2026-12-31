@@ -121,6 +121,17 @@ struct TerminalSizeNegotiatorTests {
         #expect(size.connected() == nil)
     }
 
+    @Test("A connection with a biometric proof asks again after a refusal for want of one, and after no other (JND-218)", arguments: [
+        (TerminalControlState.Reason.notAllowed, true), (.takenOver, false), (.heldElsewhere, false),
+    ])
+    func unlocked(reason: TerminalControlState.Reason, asks: Bool) {
+        var size = controlling()
+        _ = size.received(state(.observer, generation: 2, reason: reason))
+        size.disconnected()
+        size.unlocked()
+        #expect(size.connected() == (asks ? .control(grid(100, 30), takeover: false) : nil))
+    }
+
     @Test("Switched off, the size is given back, and typing does not take it again")
     func switchedOff() {
         var size = controlling()

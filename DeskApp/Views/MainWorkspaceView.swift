@@ -125,7 +125,7 @@ struct MainWorkspaceView: View {
                     onDismiss: { closeShelf() },
                     onSelectSpace: { space in
                         store.selectSpace(space)
-                        store.selectedTab = .feed
+                        store.selectedTab = store.preferredTab(for: space)
                         closeShelf()
                     },
                     onCreateSpace: { showCreateSpace = true },
