@@ -60,7 +60,7 @@ public enum MacRemoteFacts: Sendable, Equatable {
     case silent(hub: String)
 }
 
-public struct MacSetupStep: Sendable, Equatable {
+public struct MacSetupStep: Sendable, Hashable {
     public let text: String
     /// A Terminal command for this step.
     public let command: String?
@@ -71,7 +71,7 @@ public struct MacSetupStep: Sendable, Equatable {
     }
 }
 
-public struct MacSetupItem: Sendable, Equatable, Identifiable {
+public struct MacSetupItem: Sendable, Hashable, Identifiable {
     public enum Kind: String, Sendable {
         case server, herdr, agents, hub
     }
@@ -93,6 +93,8 @@ public struct MacSetupItem: Sendable, Equatable, Identifiable {
 public struct MacSetupReport: Sendable, Equatable {
     public let role: MacHostRole
     public let items: [MacSetupItem]
+    /// Desk can connect to the server on this Mac now: it answers, or Desk starts the built-in one.
+    public let canConnectHere: Bool
 
     public var isReady: Bool { items.allSatisfy { $0.status == .ready } }
 
@@ -100,6 +102,11 @@ public struct MacSetupReport: Sendable, Equatable {
 
     public init(hub facts: MacHubFacts) {
         role = .hub
+        canConnectHere = switch facts.server {
+        case .answers: true
+        case .otherProgram: false
+        case .silent: facts.hasBuiltInServer
+        }
         items = [Self.server(facts), Self.herdr(facts), Self.agents(facts)]
     }
 
@@ -174,6 +181,7 @@ public struct MacSetupReport: Sendable, Equatable {
     public init(remote facts: MacRemoteFacts) {
         typealias Copy = MacSetupCopy.Hub
         role = .remoteClient
+        canConnectHere = false
         let item: (MacSetupItem.Status, String, [String]) -> MacSetupItem = { status, detail, steps in
             MacSetupItem(kind: .hub, status: status, title: Copy.title, detail: detail, steps: steps.map { MacSetupStep($0) })
         }

@@ -8,6 +8,7 @@ struct MacRootView: View {
     let notificationManager: MacNotificationManager
     let backend: EmbeddedBackendManager
     let setupChecker: MacSetupChecker
+    let agentSignIn: AgentSignInChecker
     @Binding var showSetupCheck: Bool
 
     private var palette: DeskPalette {
@@ -63,6 +64,17 @@ struct MacRootView: View {
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
+        // Also before pairing: the setup is what gets a new Mac connected.
+        .sheet(
+            isPresented: Binding(get: { router.setup.isPresented }, set: { if !$0 { router.setup.later() } }),
+            onDismiss: { openAwaitedTour() }
+        ) {
+            MacSetupWizardView(
+                wizard: router.setup, store: store, checker: setupChecker, agents: agentSignIn, backend: backend
+            )
+            .environment(\.deskPalette, palette)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
         .task {
             await notificationManager.refreshStatus()
             await store.bootstrap()
@@ -73,6 +85,7 @@ struct MacRootView: View {
             // Calm, silent check: Desk Server when connected, plus the public signed feed.
             updater.scheduleStartupCheckIfNeeded()
             // Only now is it known whether this Mac is paired.
+            router.setup.openIfNew(isPaired: store.isPaired, isVoiceCallActive: store.voice.isOpen)
             await setupChecker.checkOnFirstRun()
         }
         .onChange(of: store.isPaired) { _, paired in
@@ -115,6 +128,7 @@ struct MacRootView: View {
                 // Also at launch, when the saved pairing has been read.
                 Task { await store.useBackend(backend) }
                 router.syncSelectionFromStore(store)
+                router.setup.didPair()
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
                 if store.isConnected {
                     updater.scheduleStartupCheckIfNeeded()
@@ -123,11 +137,20 @@ struct MacRootView: View {
                 router.destination = nil
                 router.showQuickJump = false
                 router.showSettings = false
-                router.helpWizard.close()
+                router.tour.end()
+                router.setup.didUnpair()
                 updater.resetForUnpair()
                 updater.scheduleStartupCheckIfNeeded()
             }
         }
+    }
+
+    /// The setup's window has closed. Where this Mac is not connected yet, the tour waits for the workspace.
+    private func openAwaitedTour() {
+        router.tour.openIfAwaited(
+            isPaired: store.isPaired,
+            isVoiceCallActive: store.voice.isOpen || store.voice.busyTakeoverPending
+        )
     }
 }
 

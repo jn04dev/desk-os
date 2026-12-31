@@ -1346,6 +1346,7 @@ struct MacFeedView: View, Equatable {
                                     : "Live Voice requires a Gemini session")
                             : "Start Live Voice (⌘⇧V)"
                     )
+                    .tourRegion(.voice)
                 }
             }
             .frame(maxWidth: .infinity)

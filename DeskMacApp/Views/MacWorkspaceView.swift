@@ -75,13 +75,27 @@ struct MacWorkspaceView: View {
         ) { fit in
             workspace(fit)
         }
-        .modifier(HelpWizardSheet(store: store, wizard: router.helpWizard, palette: palette))
-        .sheet(isPresented: $router.showSettings, onDismiss: { router.helpWizard.settingsDidClose() }) {
+        .modifier(MacTourTasks(store: store, router: router))
+        .modifier(TourHost(
+            store: store,
+            tour: router.tour,
+            isCovered: router.showQuickJump,
+            reveal: { region in
+                // At full width a file preview lies over everything that belongs to a Space.
+                if [.agenda, .feedSwitch, .voice].contains(region) { isFilePreviewFullWidth = false }
+                router.revealForTour(region, store: store)
+            }
+        ))
+        .sheet(isPresented: $router.showSettings, onDismiss: {
+            router.tour.settingsDidClose()
+            router.setup.settingsDidClose()
+        }) {
             MacSettingsSheet(
                 store: store,
                 updater: updater,
                 notificationManager: notificationManager,
-                onReplayHelpTour: { router.helpWizard.replayAfterSettings() }
+                onStartTour: { router.tour.restartAfterSettings() },
+                onRunSetup: { router.setup.openAfterSettings() }
             )
                 .environment(\.deskPalette, palette)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
@@ -202,8 +216,10 @@ struct MacWorkspaceView: View {
             HStack(spacing: 0) {
                 MacSidebarView(store: store, router: router)
                     .frame(width: CGFloat(fit.spaces))
+                    .tourRegion(.spaces, isVisible: router.isSidebarExpanded)
                 resizeDivider(.spaces, fit)
                     .background(palette.sidebarBG)
+                    .tourRegion(.sidebarEdge, isVisible: router.isSidebarExpanded)
             }
             .modifier(MacClosedPanel(isClosed: !router.isSidebarExpanded))
         }
@@ -212,6 +228,7 @@ struct MacWorkspaceView: View {
     private func resizeDivider(_ sidebar: WorkspaceSidebars.Sidebar, _ fit: SidebarFit) -> some View {
         MacEdgeResizeDivider(sidebar: sidebar, fit: fit, widths: $sidebarWidths, isMoving: $isDividerMoving) {
             sidebarWidths.save($0, to: .standard)
+            router.tour.record(.resizedSidebar)
         }
     }
 
@@ -264,6 +281,7 @@ struct MacWorkspaceView: View {
                     .allowsHitTesting(!isFull)
                     .accessibilityHidden(isFull)
                     .deskSurfaceCovered(when: isFull)
+                    .environment(\.isTourAreaCovered, isFull)
             } panel: {
                 if let preview = shownFilePreview {
                     HStack(spacing: 0) {
@@ -346,6 +364,7 @@ struct MacWorkspaceView: View {
                     .background(palette.surface)
                     .overlay(alignment: .leading) { resizeDivider(.agenda, fit) }
                     .modifier(MacClosedPanel(isClosed: !router.isAgendaRailExpanded))
+                    .tourRegion(.agenda, isVisible: router.isAgendaRailExpanded && isViewingSpace)
             }
             .opacity(isViewingSpace ? 1 : 0)
             .allowsHitTesting(isViewingSpace)
@@ -394,6 +413,7 @@ struct MacWorkspaceView: View {
                     )
                     .equatable()
                 }
+                .environment(\.isTourAreaCovered, !isFeedActive)
                 .environment(\.openURL, resolvedFeedOpenURLAction())
                 .opacity(store.selectedTab == .feed ? 1 : 0)
                 .deskSurfaceCovered(when: store.selectedTab != .feed)
@@ -409,6 +429,34 @@ struct MacWorkspaceView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// Tells the tour what the person did, whichever way they did it: the button, its shortcut or the menu.
+private struct MacTourTasks: ViewModifier {
+    let store: DeskStore
+    let router: DeskMacRouter
+
+    func body(content: Content) -> some View {
+        content
+            // Not the terminal icon beside it: that one makes something at once.
+            .onChange(of: router.showCreateSpace) { _, isOpen in
+                if isOpen { router.tour.record(.openedNewSpace) }
+            }
+            .onChange(of: router.showSettings) { _, isOpen in
+                if isOpen { router.tour.record(.openedSettings) }
+            }
+            // Apart, because a preview may be open already when the person clicks File Map.
+            .onChange(of: router.destination == .files) { _, isOpen in
+                if isOpen { router.tour.record(.openedFileMap) }
+            }
+            .onChange(of: store.activeFilePreviewRequest != nil) { _, isOpen in
+                if isOpen { router.tour.record(.openedFileMap) }
+            }
+            .onChange(of: store.appearance) { router.tour.record(.changedAppearance) }
+            .onChange(of: router.tour.isPresented ? router.tour.stop.id : nil) { old, new in
+                router.tourMoved(from: old, to: new, store: store)
+            }
     }
 }
 
@@ -612,6 +660,7 @@ private struct MacOperationsTopHeaderBar: View {
                 ) {
                     router.openTopLevel(.roadmap)
                 }
+                .tourRegion(.roadmap)
 
                 topNavItem(
                     title: "File Map",
@@ -623,6 +672,7 @@ private struct MacOperationsTopHeaderBar: View {
                 ) {
                     router.openTopLevel(.files)
                 }
+                .tourRegion(.fileMap)
             }
             .padding(2.5)
             .background(palette.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
@@ -632,7 +682,7 @@ private struct MacOperationsTopHeaderBar: View {
             )
 
             // Lowest layout priority: the strip compresses (ViewThatFits) before the buttons clip.
-            MacTelemetryHeaderStrip(store: store)
+            MacTelemetryHeaderStrip(store: store) { router.tour.record(.openedStats) }
                 .frame(minWidth: 0, maxWidth: .infinity)
                 .layoutPriority(-1)
 
@@ -735,7 +785,7 @@ private struct MacOperationsTopHeaderBar: View {
                 .help("Bookmarks (⌘⇧B)")
 
                 Button {
-                    router.helpWizard.open()
+                    router.tour.open()
                 } label: {
                     Image(systemName: "questionmark.circle")
                         .font(.system(size: 11.5, weight: .medium))
@@ -744,8 +794,8 @@ private struct MacOperationsTopHeaderBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Help Tour")
-                .accessibilityLabel("Help Tour")
+                .help(TourCopy.helpButton)
+                .accessibilityLabel(TourCopy.helpButton)
             }
             // The action buttons never compress or clip; the telemetry strip gives way first.
             .fixedSize(horizontal: true, vertical: false)
@@ -960,6 +1010,7 @@ private struct MacSpaceTopBar: View {
 
             // Center/Right: Compact segmented tab bar (Feed | Terminal)
             compactHeaderTabBar
+                .tourRegion(.feedSwitch, isVisible: isViewingSpace)
 
             // Space-specific right-side utility actions
             HStack(spacing: 4) {
@@ -1255,6 +1306,7 @@ private struct MacSidebarView: View {
                         .disabled(store.isCreatingTerminal)
                         .help("\(PlainTerminalCopy.newTerminal) (⇧⌘T)")
                         .accessibilityLabel(PlainTerminalCopy.newTerminal)
+                        .tourRegion(.newSpace, isVisible: router.isSidebarExpanded)
                         Button {
                             router.showCreateSpace = true
                         } label: {
@@ -1266,6 +1318,7 @@ private struct MacSidebarView: View {
                         }
                         .buttonStyle(.plain)
                         .help("New Space (⌘N)")
+                        .tourRegion(.newSpace, isVisible: router.isSidebarExpanded)
                     }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 2)
@@ -1348,6 +1401,7 @@ private struct MacSidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Toggle Studio Dark / Warm Light (⌘⇧A)")
+                .tourRegion(.appearance, isVisible: router.isSidebarExpanded)
 
                 Button {
                     router.showSettings = true
@@ -1360,6 +1414,7 @@ private struct MacSidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Settings & Pairing (⌘,)")
+                .tourRegion(.settings, isVisible: router.isSidebarExpanded)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
