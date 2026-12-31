@@ -80,7 +80,11 @@ struct MacWorkspaceView: View {
             store: store,
             tour: router.tour,
             isCovered: router.showQuickJump,
-            reveal: { router.revealForTour($0, store: store) }
+            reveal: { region in
+                // At full width a file preview lies over everything that belongs to a Space.
+                if [.agenda, .feedSwitch, .voice].contains(region) { isFilePreviewFullWidth = false }
+                router.revealForTour(region, store: store)
+            }
         ))
         .sheet(isPresented: $router.showSettings, onDismiss: {
             router.tour.settingsDidClose()
