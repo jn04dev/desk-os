@@ -147,13 +147,18 @@ final class TourViewTests: XCTestCase {
                 }
             }
         }
+        /// A new Mac: nothing answers yet.
+        struct NoServer: HTTPTransport {
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw DeskAPIError.network("refused") }
+        }
         MacHarness.bootstrap()
-        let store = try await FileMapFixture.store(FileMapServer())
+        let store = try await FileMapFixture.store(NoServer())
         await store.unpair()
         let checker = MacSetupChecker(store: store, probe: Setup(), host: .arm64, hasBuiltInServer: { true })
         let agents = AgentSignInChecker(probe: SignIn())
         await checker.check()
         await agents.check()
+        XCTAssertEqual(checker.report?.canConnectHere, true)
         for palette in [DeskPalette.warmLight, .studioDark] {
             for page in SetupWizardState.Page.allCases {
                 let suite = "desk.tests.setup-view.\(UUID().uuidString)"

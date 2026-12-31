@@ -35,9 +35,13 @@ struct TourCard: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // On the shape and not on the card: there the text and the buttons would each cast a shadow too.
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.surface)
+                .shadow(color: .black.opacity(palette.isDark ? 0.5 : 0.22), radius: 20, y: 8)
+        }
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.hairlineStrong, lineWidth: 1))
-        .shadow(color: .black.opacity(palette.isDark ? 0.5 : 0.22), radius: 20, y: 8)
         // A click on the card is not a click on what lies under it.
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture {}
