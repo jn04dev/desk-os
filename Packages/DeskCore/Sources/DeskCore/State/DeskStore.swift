@@ -972,11 +972,13 @@ public final class DeskStore {
     }
 
     /// For a store `CompanionFailover` throws away when the phone is unpaired: nothing it has in flight may
-    /// apply or connect again. Saved state is left alone, as it may belong to a newer pairing by then.
+    /// apply or connect again, and its widget glance and alerts go. Saved state is left alone, as it may belong
+    /// to a newer pairing by then.
     func abandon() async {
         pairingGeneration &+= 1
         snapshotStreamGeneration &+= 1
         isPaired = false
+        dropAlertsAndGlance()
         wakeAllStartupSnapshotWaiters()
         lazyFeedFallbackTask?.cancel()
         feedPrefetchTask?.cancel()
@@ -1074,8 +1076,13 @@ public final class DeskStore {
         forgettingDeviceId = nil
         pairedDevicesError = nil
         pairedDevicesGeneration &+= 1
-        alertTracker.reset()
         needsYouOverlay.dismissAll()
+        dropAlertsAndGlance()
+    }
+
+    /// Takes back what this store put outside the app: shown, waiting and held alerts, and the widget's glance.
+    private func dropAlertsAndGlance() {
+        alertTracker.reset()
         alertDelivery = DeskAlertDelivery()
         recheckHeldAlerts()
         notifier?.withdrawAlerts(exceptOpen: [])
