@@ -184,6 +184,9 @@ public final class CompanionFailover {
             // Unpaired or revoked by the primary: the companion goes with it, and the pairing screen shows.
             await forgetCompanion()
             guard unpairs == unpairsBefore else { return }
+            // The companion's widget glance and alerts go with it.
+            await old.abandon()
+            guard unpairs == unpairsBefore else { return }
             publish(build(.primary), as: .primary, after: old)
             return
         }

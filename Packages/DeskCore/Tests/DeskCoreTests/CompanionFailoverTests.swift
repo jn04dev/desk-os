@@ -71,6 +71,24 @@ private final class BuiltStores {
     var all: [DeskStore] = []
 }
 
+/// What the iPhone holds outside the app: the widget's glance and the delivered or waiting alerts. Like the app,
+/// a test attaches it to the store on screen only.
+@MainActor
+private final class Phone: DeskAlertNotifier {
+    var widget: DeskGlance?
+    var hasAlerts = true
+
+    func attach(to store: DeskStore) throws {
+        store.notifier = self
+        store.onGlance = { [self] in widget = $0 }
+        widget = try #require(DeskGlance(snapshot, now: Date(timeIntervalSince1970: 1)))
+    }
+
+    func notifyNewDecision(_ card: DecisionCard) {}
+    func notifySpaceBlocked(_ space: Space, prompt: PermissionPrompt?) {}
+    func withdrawAlerts(exceptOpen names: Set<String>) { if names.isEmpty { hasAlerts = false } }
+}
+
 @MainActor
 private struct Rig {
     let hosts = TwoHosts()
@@ -433,16 +451,58 @@ struct CompanionFailoverTests {
         #expect(!rig.companionSecrets.hasStoredValue(for: .bearerToken))
     }
 
+    @Test(
+        "Unpair on the companion clears its widget glance and alerts without waiting for a switch back",
+        arguments: [false, true]
+    )
+    func unpairClearsCompanionLeftovers(whileSwitchingBack: Bool) async throws {
+        let held = HeldTransport()
+        let rig = try await Rig(stores: held)
+        try await rig.pairCompanion()
+        rig.hosts.set(primaryURL, up: false)
+        await rig.probe(1)
+        held.holdNext("/api/snapshot")
+        let failingOver = Task { await rig.failover.probe() }
+        #expect(await held.waitForHeld("/api/snapshot"))
+        held.release("/api/snapshot", with: (try JSONEncoder().encode(snapshot), 200))
+        await failingOver.value
+        #expect(rig.failover.role == .companion)
+        let phone = Phone()
+        try phone.attach(to: rig.failover.store)
+
+        var switching: Task<Void, Never>?
+        if whileSwitchingBack {
+            rig.hosts.set(primaryURL, up: true)
+            await rig.probe(1)
+            held.holdNext("/api/snapshot")
+            switching = Task { await rig.failover.probe() }
+            #expect(await held.waitForHeld("/api/snapshot"))
+        }
+        await rig.failover.unpairAll()
+
+        #expect(phone.widget == nil)
+        #expect(!phone.hasAlerts)
+        if let switching {
+            held.release("/api/snapshot", with: (try JSONEncoder().encode(snapshot), 200))
+            await switching.value
+            #expect(phone.widget == nil)
+        }
+    }
+
     @Test("A primary pairing found gone on the way back takes the companion with it")
     func primaryGoneOnReturn() async throws {
         let rig = try await Rig()
         try await rig.pairCompanion()
         rig.hosts.set(primaryURL, up: false)
         await rig.probe(2)
+        let phone = Phone()
+        try phone.attach(to: rig.failover.store)
         try await rig.primaryAuth.unpair()
         rig.hosts.set(primaryURL, up: true)
         await rig.probe(2)
 
+        #expect(phone.widget == nil)
+        #expect(!phone.hasAlerts)
         #expect(rig.failover.role == .primary)
         #expect(!rig.failover.store.isPaired)
         #expect(rig.failover.companionURL == nil)
