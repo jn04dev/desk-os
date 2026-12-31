@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan pairing QR codes from Desk v2 Settings on your Mac.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Desk asks for Face ID before you open a plain terminal on your Mac or type into one. It asks only if you turned this check on in Settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Stream your voice to your Mac Antigravity Live Voice session over Tailscale.</string>
 	<key>UIApplicationSceneManifest</key>

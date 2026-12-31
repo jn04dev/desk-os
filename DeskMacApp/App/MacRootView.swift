@@ -82,6 +82,9 @@ struct MacRootView: View {
         .onChange(of: store.spaceKeys) { _, _ in
             router.syncSelectionFromStore(store)
         }
+        .onChange(of: store.newSpacesShown) {
+            if let key = store.selectedSpaceKey { router.destination = .space(key) }
+        }
         .onChange(of: store.voice.errorMessage) { _, nextError in
             guard let nextError, !nextError.isEmpty, !store.voice.busyTakeoverPending else { return }
             let activeSpaceKey: String? = switch router.destination {

@@ -241,11 +241,15 @@ public final class CompanionFailover {
         }
         let label = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let removalsBefore = removals
-        let response = try await api.claim(
-            baseURL: server,
-            code: parsed.code,
-            label: label.isEmpty ? "Desk iPhone" : label
-        )
+        let response: ClaimDeviceResponse
+        do {
+            response = try await companionAuth.claimWithKeys { [api] keys in
+                try await api.claim(baseURL: server, code: parsed.code, label: label.isEmpty ? "Desk iPhone" : label, keys: keys)
+            }
+        } catch {
+            // Removing the companion meanwhile also throws the new keys away, which is what failed then.
+            throw removals == removalsBefore ? error : CompanionPairingError.cancelled
+        }
         guard response.ok, let token = response.token, !token.isEmpty else {
             throw AuthStateError.serverRejected(response.error ?? "Pairing failed. Get a fresh code on the companion.")
         }

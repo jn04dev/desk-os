@@ -71,6 +71,12 @@ public final class DeskStore {
     public let masterFiles: MasterFileIndexStore
     /// Past agent sessions and their storage limits (JND-149).
     public let agentMemory: AgentMemoryStore
+    /// Whether paired devices need a biometric check for a plain terminal (JND-218).
+    public let shellGate: RemoteShellGate
+    /// A second press of New Terminal must not make a second one.
+    public internal(set) var isCreatingTerminal = false
+    /// Goes up when a Space that was just made here is selected, so that the sidebar of the Mac goes there too.
+    public private(set) var newSpacesShown = 0
     public weak var notifier: DeskAlertNotifier?
     /// Gets what the widget of the iPhone should show, and nil once this device is unpaired. When nothing needs
     /// the person, that is a glance with a count of 0.
@@ -121,6 +127,7 @@ public final class DeskStore {
     @ObservationIgnored private var snapshotStreamGeneration: UInt64 = 0
     @ObservationIgnored private var hasAppliedInitialSnapshot: Bool = false
     @ObservationIgnored private var pendingSelectSpaceKey: String?
+    @ObservationIgnored private var pendingSelectTab: SpaceTab?
     @ObservationIgnored private var startupSnapshotWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored private var feedSlicesBySpace: [String: SpaceFeedSlice] = [:]
     @ObservationIgnored private var protocolSnapshot: DeskSnapshot = .empty
@@ -405,6 +412,7 @@ public final class DeskStore {
         self.terminalStream = TerminalStreamClient(api: self.api, wsFactory: wsFactory)
         self.masterFiles = MasterFileIndexStore(api: self.api, defaults: defaults)
         self.agentMemory = AgentMemoryStore(api: self.api)
+        self.shellGate = RemoteShellGate(api: self.api)
         self.voice = VoiceSessionController(api: self.api, wsFactory: wsFactory, audioEngine: audioEngine)
         self.defaults = defaults
         self.nowProvider = nowProvider
@@ -873,14 +881,9 @@ public final class DeskStore {
         let validatedServer = try DeskURLPolicy.validateBaseURL(parsed.serverURL.absoluteString, allowLoopbackHTTP: false)
         let label = deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Desk iPhone" : deviceLabel
 
-        let resp = try await api.claim(
-            baseURL: validatedServer,
-            code: parsed.code,
-            label: label,
-            devicePublicKey: nil,
-            biometricPublicKey: nil,
-            keyAlgorithm: nil
-        )
+        let resp = try await auth.claimWithKeys { [api] keys in
+            try await api.claim(baseURL: validatedServer, code: parsed.code, label: label, keys: keys)
+        }
         guard resp.ok, let token = resp.token, !token.isEmpty else {
             throw AuthStateError.serverRejected(resp.error ?? "Pairing failed. Generate a fresh code on your Mac.")
         }
@@ -902,6 +905,7 @@ public final class DeskStore {
         isLocalUnlocked = false
         masterFiles.reset()
         agentMemory.reset()
+        shellGate.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -953,6 +957,7 @@ public final class DeskStore {
         isLocalUnlocked = false
         masterFiles.reset()
         agentMemory.reset()
+        shellGate.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         roadmapGeneration &+= 1
@@ -1005,6 +1010,7 @@ public final class DeskStore {
         isSnapshotStreamConnected = false
         hasAppliedInitialSnapshot = false
         pendingSelectSpaceKey = nil
+        pendingSelectTab = nil
         localLockMode = .off
         securityPolicyEpoch &+= 1
         snapshotStreamGeneration &+= 1
@@ -1037,6 +1043,7 @@ public final class DeskStore {
         filePreviewHistory.clear()
         masterFiles.erase()
         agentMemory.reset()
+        shellGate.reset()
         linearRoadmap = nil
         linearRoadmapETag = nil
         isLoadingRoadmap = false
@@ -2343,13 +2350,7 @@ public final class DeskStore {
             if res.ok {
                 showToast("Created Space \(res.label ?? label)")
                 await refreshIfWebSocketDisconnected()
-                if let newKey = res.spaceKey {
-                    if let match = snapshot.spaces.first(where: { $0.spaceKey == newKey }) {
-                        selectSpace(match)
-                    } else {
-                        pendingSelectSpaceKey = newKey
-                    }
-                }
+                if let newKey = res.spaceKey { showNewSpace(key: newKey) }
                 return true
             }
             showToast(res.error ?? "Could not create Space.", isError: true)
@@ -2357,6 +2358,19 @@ public final class DeskStore {
         } catch {
             showToast(error.localizedDescription, isError: true)
             return false
+        }
+    }
+
+    /// Selects a Space that was just made: now, or as soon as a snapshot has it. `tab` changes only together with the
+    /// Space, so the one on screen does not switch over first.
+    func showNewSpace(key: String, tab: SpaceTab? = nil) {
+        if let match = snapshot.spaces.first(where: { $0.spaceKey == key }) {
+            selectSpace(match)
+            if let tab { selectedTab = tab }
+            newSpacesShown += 1
+        } else {
+            pendingSelectSpaceKey = key
+            pendingSelectTab = tab
         }
     }
 
@@ -3000,6 +3014,11 @@ public final class DeskStore {
             pendingSelectSpaceKey = nil
             selectedSpaceKey = createdSpace.spaceKey
             selectedPaneId = createdSpace.primaryPaneId
+            if let tab = pendingSelectTab {
+                pendingSelectTab = nil
+                selectedTab = tab
+            }
+            newSpacesShown += 1
             defaults.set(createdSpace.spaceKey, forKey: DefaultsKeys.lastSpaceKey)
         }
 

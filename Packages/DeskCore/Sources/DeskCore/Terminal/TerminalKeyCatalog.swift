@@ -57,6 +57,19 @@ public enum TerminalKeyCatalog {
         TerminalAccessoryItem(label: "↵", accessibilityLabel: "Enter", key: .enter, isEmphasized: true),
     ]
 
+    /// For a plain terminal: the control keys of a shell, which an on-screen keyboard does not have, in place of the
+    /// answers to an agent (JND-218).
+    public static let shellAccessoryItems: [TerminalAccessoryItem] = {
+        let answers: Set<TerminalAllowedKey> = [.one, .two, .three, .y, .n]
+        var items = accessoryItems.filter { !answers.contains($0.key) }
+        let afterControlC = items.firstIndex { $0.key == .ctrlC }.map { $0 + 1 } ?? items.endIndex
+        items.insert(contentsOf: [
+            TerminalAccessoryItem(label: "^D", accessibilityLabel: "Control D", key: .ctrlD),
+            TerminalAccessoryItem(label: "^Z", accessibilityLabel: "Control Z", key: .ctrlZ),
+        ], at: afterControlC)
+        return items
+    }()
+
     /// Translates raw VT100/UTF-8 bytes emitted by SwiftTerm's `TerminalViewDelegate.send(source:data:)`
     /// into safe Desk v2 `TerminalInputRequest` chunks (splitting plain printable text vs allowlisted control keys).
     public static func translateTerminalBytes(_ bytes: [UInt8]) -> [TerminalDispatchChunk] {

@@ -203,6 +203,7 @@ struct MacSettingsSheet: View {
                 if store.isLocalLoopbackSession {
                     remoteDevicesPairingSection
                 }
+                RemoteShellGateSection(store: store)
 
                 Section("Notifications") {
                     Toggle(isOn: Binding(
@@ -376,6 +377,7 @@ struct MacSettingsSheet: View {
                 await store.loadPairedDevices()
             }
         }
+        .task { await store.shellGate.refresh() }
         .task {
             agentHooks = MacAgentHooksView.models(for: store)
             guard store.isLocalLoopbackSession else { return }

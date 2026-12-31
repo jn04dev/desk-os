@@ -38,7 +38,16 @@ final class ScriptedTerminal: DeskWebSocketTaskProtocol, DeskWebSocketFactory, @
         }
     }
 
-    var typed: String { lock.withLock { entries.compactMap { $0["text"] as? String }.joined() } }
+    var typed: String { inputs.joined() }
+
+    /// Every message with input, as its text and then its keys, such as `ls<enter>`.
+    var inputs: [String] {
+        lock.withLock {
+            entries.filter { $0["type"] as? String == "input" }.map { message in
+                (message["text"] as? String ?? "") + (message["keys"] as? [String] ?? []).map { "<\($0)>" }.joined()
+            }
+        }
+    }
 
     func role(_ role: String, generation: Int, reason: String? = nil) {
         var message: [String: Any] = ["type": "control_state", "paneId": "w1:p1", "role": role, "generation": generation, "streaming": true]
@@ -62,6 +71,8 @@ final class ScriptedTerminal: DeskWebSocketTaskProtocol, DeskWebSocketFactory, @
     func sendText(_ text: String) async throws {
         guard let message = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
         lock.withLock { entries.append(message) }
+        // The next piece of input waits for this answer.
+        if message["type"] as? String == "input" { push(["type": "input_result", "paneId": "w1:p1", "ok": true]) }
     }
 
     func receive() async throws -> WebSocketIncomingMessage {

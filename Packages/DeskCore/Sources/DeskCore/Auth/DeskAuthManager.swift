@@ -310,6 +310,69 @@ public actor DeskAuthManager {
         }.value
     }
 
+    public nonisolated func hasBiometricKey() -> Bool {
+        hardwareKeyStore.hasKey(for: .biometric)
+    }
+
+    /// Both sides have the key: this device its private half, and the server the public one.
+    func canPassBiometricCheck() -> Bool {
+        currentDevice()?.hasBiometricKey == true && hasBiometricKey()
+    }
+
+    /// Signs `${challengeId}:${nonce}:${METHOD}:${path}` with the biometric key. The system asks for Face ID or Touch ID
+    /// with `reason`, every time: a proof counts for one request.
+    nonisolated func signBiometricChallenge(
+        challengeId: String,
+        nonce: String,
+        method: String,
+        path: String,
+        reason: String,
+        expectedBiometricSessionEpoch: UInt64?
+    ) async throws -> String {
+        let keyStore = hardwareKeyStore
+        let message = Data("\(challengeId):\(nonce):\(method):\(path)".utf8)
+        return try await Task.detached(priority: .userInitiated) {
+            let rawSignature = try keyStore.sign(
+                payload: message,
+                with: .biometric,
+                biometricPrompt: reason,
+                biometricReuseDuration: nil,
+                expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
+            )
+            return DeskBase64URL.encode(rawSignature)
+        }.value
+    }
+
+    /// Claims a pairing code together with new hardware keys of this device, so that it can prove later that its owner
+    /// is there (JND-218). Making the keys asks the person nothing. The server takes both keys or none: a device without
+    /// Face ID or Touch ID, or an unsigned build, pairs without keys, as every device did before.
+    ///
+    /// The keys of the current pairing stay until the claim has succeeded.
+    func claimWithKeys(
+        _ claim: @Sendable (_ keys: DeskDeviceKeyBundle?) async throws -> ClaimDeviceResponse
+    ) async throws -> ClaimDeviceResponse {
+        let claimId = UUID()
+        let staged = try? hardwareKeyStore.stageFreshKeyBundle(claimId: claimId)
+        let keys = staged.flatMap { $0.hasDeviceKey && $0.hasBiometricKey ? $0 : nil }
+        guard let keys else {
+            hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
+            return try await claim(nil)
+        }
+        do {
+            let response = try await claim(keys)
+            // A server that does not say it has the keys goes on with the pairing token alone.
+            if response.ok, response.device?.hasDeviceKey == true, response.device?.hasBiometricKey == true {
+                try hardwareKeyStore.commitStagedKeyBundle(claimId: claimId)
+            } else {
+                hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
+            }
+            return response
+        } catch {
+            hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
+            throw error
+        }
+    }
+
     @discardableResult
     public func setDeviceSession(
         token: String,

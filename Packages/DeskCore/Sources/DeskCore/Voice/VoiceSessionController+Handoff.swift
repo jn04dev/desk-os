@@ -124,7 +124,7 @@ extension VoiceSessionController {
         } catch {
             guard handoff.isCurrent(token: token) else { return }
             switch error as? DeskAPIError {
-            case .notPaired, .unauthorized, .forbidden, .incompatibleProtocol, .biometricRequired:
+            case .notPaired, .unauthorized, .forbidden, .incompatibleProtocol, .biometricRefused:
                 endCall(message: friendlyMessage(error.localizedDescription))
             default:
                 perform(handoff.attemptFailed(token: token, now: monotonicClock()))

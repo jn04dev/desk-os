@@ -18,6 +18,7 @@ struct TerminalTabView: View {
     @State private var hasAttemptedRestFallback: Bool = false
     @State private var restFallbackTask: Task<Void, Never>?
     @State private var sizeModel = TerminalSizeModel()
+    @State private var inputModel = TerminalInputModel()
 
     private static let initialFrameFallbackGraceSeconds: Double = 1.5
 
@@ -30,25 +31,15 @@ struct TerminalTabView: View {
                 sealedOverlay
             } else if let pane {
                 terminalStatusHeader(pane: pane)
-                TerminalSizeNotice(model: sizeModel)
+                TerminalNotices(input: inputModel, size: sizeModel)
 
                 SwiftTermContainerView(
+                    inputModel: inputModel,
                     sizeModel: sizeModel,
                     ansiContent: latestAnsiFrame,
                     frameSequence: frameSequence,
                     fontSize: fontSize,
-                    backgroundColor: UIColor(palette.terminalBG),
-                    onSendBytes: { bytes in
-                        let chunks = TerminalKeyCatalog.translateTerminalBytes(bytes)
-                        Task {
-                            for chunk in chunks where !chunk.isEmpty {
-                                try? await store.terminalStream.sendInput(
-                                    text: chunk.text,
-                                    keys: chunk.keys.isEmpty ? nil : chunk.keys
-                                )
-                            }
-                        }
-                    }
+                    backgroundColor: UIColor(palette.terminalBG)
                 )
                 .gesture(
                     MagnificationGesture()
@@ -63,8 +54,7 @@ struct TerminalTabView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.terminalBG)
 
-                // Slim Keyboard Accessory Toolbar (Esc, Tab, Shift+Tab, Ctrl+C, Arrows, 1/2/3/Y/N, Backspace, Enter)
-                accessoryToolbar
+                TerminalAccessoryBar(input: inputModel, isPlainShell: pane.isPlainShell)
             } else {
                 ContentUnavailableView(
                     "No Active Pane",
@@ -81,6 +71,7 @@ struct TerminalTabView: View {
             restFallbackTask?.cancel()
             restFallbackTask = nil
             sizeModel.stop()
+            inputModel.stop()
             Task { await store.terminalStream.disconnect() }
         }
     }
@@ -154,43 +145,6 @@ struct TerminalTabView: View {
         }
     }
 
-    private var accessoryToolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(TerminalKeyCatalog.accessoryItems) { item in
-                    Button {
-                        DeskHaptics.light()
-                        Task {
-                            try? await store.terminalStream.sendInput(text: nil, keys: [item.key])
-                        }
-                    } label: {
-                        Text(item.label)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(item.isEmphasized ? .black : palette.inkPrimary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                item.isEmphasized ? palette.accent : palette.surfaceElevated,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(item.isEmphasized ? Color.clear : palette.hairlineStrong, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(ScalePressButtonStyle())
-                    .accessibilityLabel(item.accessibilityLabel)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-        }
-        .background(palette.surface)
-        .overlay(alignment: .top) {
-            Rectangle().fill(palette.hairline).frame(height: 1)
-        }
-    }
-
     private var sealedOverlay: some View {
         VStack(spacing: 12) {
             Image(systemName: "lock.fill")
@@ -215,6 +169,7 @@ struct TerminalTabView: View {
         restFallbackTask?.cancel()
         restFallbackTask = nil
         sizeModel.stop()
+        inputModel.stop()
 
         isSealedOnMac = false
         streamError = nil
@@ -249,10 +204,10 @@ struct TerminalTabView: View {
                     frameSequence += 1
                     isStreamConnected = true
                     streamError = nil
-                case .inputResult(let ok, let error):
-                    if !ok, let error {
-                        streamError = error
-                    }
+                case .inputResult:
+                    break // `inputModel` gets it as the answer to what it sent
+                case .unlocked(let isUnlocked):
+                    inputModel.received(unlocked: isUnlocked)
                 case .size(let status):
                     sizeModel.received(status)
                 case .localUnlockRequired:
@@ -276,6 +231,7 @@ struct TerminalTabView: View {
 
         guard !Task.isCancelled, streamGeneration == currentGen else { return }
         let stream = store.terminalStream
+        store.startInput(inputModel, paneId: targetPaneId)
         sizeModel.start { await stream.handle($0, paneId: targetPaneId) }
         guard !hasReceivedFrameForCurrentStream, !isSealedOnMac else { return }
 
@@ -333,21 +289,25 @@ struct TerminalTabView: View {
 
 /// Real `SwiftTerm.TerminalView` bridged into SwiftUI with live ANSI frame updates and direct interactive keystroke forwarding.
 private struct SwiftTermContainerView: UIViewRepresentable {
+    let inputModel: TerminalInputModel
     let sizeModel: TerminalSizeModel
     let ansiContent: String
     let frameSequence: Int
     let fontSize: CGFloat
     let backgroundColor: UIColor
-    let onSendBytes: ([UInt8]) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(sizeModel: sizeModel, onSendBytes: onSendBytes)
+        Coordinator(inputModel: inputModel, sizeModel: sizeModel)
     }
 
     func makeUIView(context: Context) -> SwiftTerm.TerminalView {
         let tv = DeskIOSTerminalView(frame: .zero)
         tv.terminalDelegate = context.coordinator
         tv.onFocus = { [weak coordinator = context.coordinator] in coordinator?.isUsed() }
+        tv.onPaste = { [weak coordinator = context.coordinator] in
+            coordinator?.isUsed()
+            coordinator?.inputModel.paste(UIPasteboard.general.string)
+        }
         tv.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         tv.nativeBackgroundColor = backgroundColor
         tv.nativeForegroundColor = UIColor(red: 0.94, green: 0.93, blue: 0.91, alpha: 1)
@@ -362,7 +322,6 @@ private struct SwiftTermContainerView: UIViewRepresentable {
     }
 
     func updateUIView(_ tv: SwiftTerm.TerminalView, context: Context) {
-        context.coordinator.onSendBytes = onSendBytes
         context.coordinator.terminalView = tv
 
         if context.coordinator.lastFontSize != fontSize {
@@ -382,7 +341,7 @@ private struct SwiftTermContainerView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, SwiftTerm.TerminalViewDelegate {
-        var onSendBytes: ([UInt8]) -> Void
+        let inputModel: TerminalInputModel
         weak var terminalView: SwiftTerm.TerminalView?
         var lastSequence: Int = -1
         var lastFontSize: CGFloat = 0
@@ -392,13 +351,15 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         private var patcher = TerminalRowPatcher()
         private let sizeModel: TerminalSizeModel
 
-        init(sizeModel: TerminalSizeModel, onSendBytes: @escaping ([UInt8]) -> Void) {
+        init(inputModel: TerminalInputModel, sizeModel: TerminalSizeModel) {
+            self.inputModel = inputModel
             self.sizeModel = sizeModel
-            self.onSendBytes = onSendBytes
         }
 
         /// The person tapped into the terminal or typed.
         func isUsed() {
+            // Who may not type is refused the size too, and then would not get it after the unlock.
+            guard inputModel.access == .open else { return }
             if let size = terminalView?.terminalInputStateSnapshot()?.dimensions {
                 sizeModel.viewChanged(cols: size.cols, rows: size.rows)
             }
@@ -456,7 +417,7 @@ private struct SwiftTermContainerView: UIViewRepresentable {
         func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
         func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
             isUsed()
-            onSendBytes(Array(data))
+            inputModel.type(Array(data))
         }
         func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
         func requestOpenLink(source: SwiftTerm.TerminalView, request: SwiftTerm.TerminalLinkRequest) {}
@@ -475,6 +436,11 @@ private struct SwiftTermContainerView: UIViewRepresentable {
 /// pill is added here.
 private final class DeskIOSTerminalView: SwiftTerm.TerminalView {
     var onFocus: () -> Void = {}
+    var onPaste: () -> Void = {}
+
+    /// From the edit menu or a keyboard with a Command key. SwiftTerm would type the text byte by byte and press Enter
+    /// at every line break.
+    override func paste(_ sender: Any?) { onPaste() }
 
     /// SwiftTerm calls this for a tap and a long press. Nothing in Desk calls it.
     override func becomeFirstResponder() -> Bool {

@@ -1,0 +1,1 @@
+../../../../DeskApp/Views/TerminalAccessoryBar.swift

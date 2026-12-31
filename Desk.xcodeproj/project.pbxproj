@@ -56,6 +56,7 @@
 		E58CEDD6FA8F7DAA3B88E8E9 /* SurfaceVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 796B5424AC7E9F071E471542 /* SurfaceVisibility.swift */; };
 		7256A2C54F085D96F7DFF33B /* TelemetryDashboardSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B891744493CFA1276A4192C /* TelemetryDashboardSections.swift */; };
 		92D2C39A0A562B0396B4491F /* TelemetrySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CCD47D4619A6DCC1261BDF2 /* TelemetrySheet.swift */; };
+		6D61DCE958FB57F51855615D /* TerminalAccessoryBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F4340E19C7FE16747054144 /* TerminalAccessoryBar.swift */; };
 		B92F77206C64400DF2384D77 /* TerminalTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A498D5FE9726FB4D157C739A /* TerminalTabView.swift */; };
 		A4FFD4C530EBA7D3C10670AA /* VoiceDockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3905802CD7FF34A0FDF42C45 /* VoiceDockView.swift */; };
 		D40C4FC0BFDFC95449E387D1 /* DeskMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D1A43849F1D73288AF0A329 /* DeskMacApp.swift */; };
@@ -141,6 +142,7 @@
 		B9FE0B9FFDF501303460FB9C /* FileMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */; };
 		F650B17CFF8E8C3D2640B564 /* HelpWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E76451B154674AB2545F726 /* HelpWizardView.swift */; };
 		E6F3654188F5474E036D4987 /* PermissionRequestText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3459D3013E96C5378C61732 /* PermissionRequestText.swift */; };
+		283B200171CE0AC5902DF585 /* PlainTerminalViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6C90C53335F86EF1910507A /* PlainTerminalViews.swift */; };
 		D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		257A08543461EA49119F6E9A /* ReleaseChangelogViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */; };
@@ -148,6 +150,7 @@
 		7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
 		BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
+		D5ACB6FA920A7E46BB8F7F72 /* TerminalNotices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C3A85D408FB8692DE153C0 /* TerminalNotices.swift */; };
 		ECB3E99A2410423CA228BAE9 /* TerminalSizeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */; };
 		CA18D5C03D167332983D2D54 /* AgendaItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BE1424F2F95954F6F0EB92 /* AgendaItemSheet.swift */; };
 		2C05F0E9E4334ECF22D42CF9 /* AgendaSectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F493666ACDBF9CB817E6684C /* AgendaSectionViews.swift */; };
@@ -163,6 +166,7 @@
 		C533AFFEE099F372CE8E8714 /* FileMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */; };
 		8839D0569AF719630649924C /* HelpWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E76451B154674AB2545F726 /* HelpWizardView.swift */; };
 		1EDEF5B8AAE98C08D7BE9457 /* PermissionRequestText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3459D3013E96C5378C61732 /* PermissionRequestText.swift */; };
+		F0808E2DACA8314DB8A012BA /* PlainTerminalViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6C90C53335F86EF1910507A /* PlainTerminalViews.swift */; };
 		358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC502A0D326473CC8248D76 /* PointAtViews.swift */; };
 		6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */; };
 		D6D1F7591A3B95ABD3AB9B5F /* ReleaseChangelogViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */; };
@@ -170,6 +174,7 @@
 		C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */; };
 		7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */; };
 		A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */; };
+		4BC1C520AECF205C13BA97BA /* TerminalNotices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C3A85D408FB8692DE153C0 /* TerminalNotices.swift */; };
 		469988EE3ABA9C998DA04C87 /* TerminalSizeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */; };
 /* End PBXBuildFile section */
 
@@ -252,6 +257,7 @@
 		796B5424AC7E9F071E471542 /* SurfaceVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SurfaceVisibility.swift"; path = "DeskApp/Views/SurfaceVisibility.swift"; sourceTree = "<group>"; };
 		8B891744493CFA1276A4192C /* TelemetryDashboardSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TelemetryDashboardSections.swift"; path = "DeskApp/Views/TelemetryDashboardSections.swift"; sourceTree = "<group>"; };
 		1CCD47D4619A6DCC1261BDF2 /* TelemetrySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TelemetrySheet.swift"; path = "DeskApp/Views/TelemetrySheet.swift"; sourceTree = "<group>"; };
+		9F4340E19C7FE16747054144 /* TerminalAccessoryBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalAccessoryBar.swift"; path = "DeskApp/Views/TerminalAccessoryBar.swift"; sourceTree = "<group>"; };
 		A498D5FE9726FB4D157C739A /* TerminalTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalTabView.swift"; path = "DeskApp/Views/TerminalTabView.swift"; sourceTree = "<group>"; };
 		3905802CD7FF34A0FDF42C45 /* VoiceDockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VoiceDockView.swift"; path = "DeskApp/Views/VoiceDockView.swift"; sourceTree = "<group>"; };
 		6D1A43849F1D73288AF0A329 /* DeskMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DeskMacApp.swift"; path = "DeskMacApp/App/DeskMacApp.swift"; sourceTree = "<group>"; };
@@ -337,6 +343,7 @@
 		256C466FDCBDFB2FAC7047E3 /* FileMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileMapView.swift"; path = "DeskShared/FileMap/FileMapView.swift"; sourceTree = "<group>"; };
 		6E76451B154674AB2545F726 /* HelpWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HelpWizardView.swift"; path = "DeskShared/HelpWizardView.swift"; sourceTree = "<group>"; };
 		A3459D3013E96C5378C61732 /* PermissionRequestText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PermissionRequestText.swift"; path = "DeskShared/PermissionRequestText.swift"; sourceTree = "<group>"; };
+		F6C90C53335F86EF1910507A /* PlainTerminalViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PlainTerminalViews.swift"; path = "DeskShared/PlainTerminalViews.swift"; sourceTree = "<group>"; };
 		8EC502A0D326473CC8248D76 /* PointAtViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PointAtViews.swift"; path = "DeskShared/PointAtViews.swift"; sourceTree = "<group>"; };
 		162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QuietStandbyToggle.swift"; path = "DeskShared/QuietStandbyToggle.swift"; sourceTree = "<group>"; };
 		806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReleaseChangelogViews.swift"; path = "DeskShared/ReleaseChangelogViews.swift"; sourceTree = "<group>"; };
@@ -344,6 +351,7 @@
 		87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceCalendarView.swift"; path = "DeskShared/SpaceCalendarView.swift"; sourceTree = "<group>"; };
 		2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceGroupViews.swift"; path = "DeskShared/SpaceGroupViews.swift"; sourceTree = "<group>"; };
 		FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SpaceInboxViews.swift"; path = "DeskShared/SpaceInboxViews.swift"; sourceTree = "<group>"; };
+		17C3A85D408FB8692DE153C0 /* TerminalNotices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalNotices.swift"; path = "DeskShared/TerminalNotices.swift"; sourceTree = "<group>"; };
 		62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalSizeViews.swift"; path = "DeskShared/TerminalSizeViews.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -428,6 +436,7 @@
 				7F0C78B92D74D19F14104D45 /* DeskAlertWithdrawal.swift */,
 				6E76451B154674AB2545F726 /* HelpWizardView.swift */,
 				A3459D3013E96C5378C61732 /* PermissionRequestText.swift */,
+				F6C90C53335F86EF1910507A /* PlainTerminalViews.swift */,
 				8EC502A0D326473CC8248D76 /* PointAtViews.swift */,
 				162A11FA2A66C6CC31DF50EA /* QuietStandbyToggle.swift */,
 				806A4FC6BB74C7FC47C8AEB3 /* ReleaseChangelogViews.swift */,
@@ -435,6 +444,7 @@
 				87BEFFFD78193DF98BAB4CB7 /* SpaceCalendarView.swift */,
 				2F24738CAD0798BEF4993DE1 /* SpaceGroupViews.swift */,
 				FA96D448136A68F6AD3938D1 /* SpaceInboxViews.swift */,
+				17C3A85D408FB8692DE153C0 /* TerminalNotices.swift */,
 				62DA363F0A37A2AEA5907105 /* TerminalSizeViews.swift */,
 				33669AD93C3286CC9A79C292 /* FileMap */,
 			);
@@ -536,6 +546,7 @@
 				796B5424AC7E9F071E471542 /* SurfaceVisibility.swift */,
 				8B891744493CFA1276A4192C /* TelemetryDashboardSections.swift */,
 				1CCD47D4619A6DCC1261BDF2 /* TelemetrySheet.swift */,
+				9F4340E19C7FE16747054144 /* TerminalAccessoryBar.swift */,
 				A498D5FE9726FB4D157C739A /* TerminalTabView.swift */,
 				3905802CD7FF34A0FDF42C45 /* VoiceDockView.swift */,
 			);
@@ -831,6 +842,7 @@
 				E58CEDD6FA8F7DAA3B88E8E9 /* SurfaceVisibility.swift in Sources */,
 				7256A2C54F085D96F7DFF33B /* TelemetryDashboardSections.swift in Sources */,
 				92D2C39A0A562B0396B4491F /* TelemetrySheet.swift in Sources */,
+				6D61DCE958FB57F51855615D /* TerminalAccessoryBar.swift in Sources */,
 				B92F77206C64400DF2384D77 /* TerminalTabView.swift in Sources */,
 				A4FFD4C530EBA7D3C10670AA /* VoiceDockView.swift in Sources */,
 				F16D2E576696CE94556BE04C /* AgendaItemSheet.swift in Sources */,
@@ -847,6 +859,7 @@
 				B9FE0B9FFDF501303460FB9C /* FileMapView.swift in Sources */,
 				F650B17CFF8E8C3D2640B564 /* HelpWizardView.swift in Sources */,
 				E6F3654188F5474E036D4987 /* PermissionRequestText.swift in Sources */,
+				283B200171CE0AC5902DF585 /* PlainTerminalViews.swift in Sources */,
 				D9FFFD71C1532C50539BEE20 /* PointAtViews.swift in Sources */,
 				E2A4D0820606858A4E71C545 /* QuietStandbyToggle.swift in Sources */,
 				257A08543461EA49119F6E9A /* ReleaseChangelogViews.swift in Sources */,
@@ -854,6 +867,7 @@
 				7C3A94DF63CFD5BD0018DAF0 /* SpaceCalendarView.swift in Sources */,
 				BDF7CF4980460E4E4EAE9320 /* SpaceGroupViews.swift in Sources */,
 				5100981354C6369DBA77498C /* SpaceInboxViews.swift in Sources */,
+				D5ACB6FA920A7E46BB8F7F72 /* TerminalNotices.swift in Sources */,
 				ECB3E99A2410423CA228BAE9 /* TerminalSizeViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -944,6 +958,7 @@
 				C533AFFEE099F372CE8E8714 /* FileMapView.swift in Sources */,
 				8839D0569AF719630649924C /* HelpWizardView.swift in Sources */,
 				1EDEF5B8AAE98C08D7BE9457 /* PermissionRequestText.swift in Sources */,
+				F0808E2DACA8314DB8A012BA /* PlainTerminalViews.swift in Sources */,
 				358EFA9EC8C2FB940DF00BEE /* PointAtViews.swift in Sources */,
 				6D71150EFF1B0DB322FEBD59 /* QuietStandbyToggle.swift in Sources */,
 				D6D1F7591A3B95ABD3AB9B5F /* ReleaseChangelogViews.swift in Sources */,
@@ -951,6 +966,7 @@
 				C155CBC616D5F789F7484A95 /* SpaceCalendarView.swift in Sources */,
 				7EEE3FA0825A17805C4EF968 /* SpaceGroupViews.swift in Sources */,
 				A0790D3DE7D8B18490CD6E95 /* SpaceInboxViews.swift in Sources */,
+				4BC1C520AECF205C13BA97BA /* TerminalNotices.swift in Sources */,
 				469988EE3ABA9C998DA04C87 /* TerminalSizeViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

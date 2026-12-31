@@ -122,6 +122,9 @@ public protocol DeskHardwareKeyStore: Sendable {
     /// Promotes the staged key bundle for `claimId` to become the active pairing keys, replacing prior active keys.
     func commitStagedKeyBundle(claimId: UUID) throws
 
+    /// Deletes a staged key bundle whose claim did not go through. The active keys stay.
+    func discardStagedKeyBundle(claimId: UUID)
+
     /// Re-synchronizes the active claim pointer from a persisted pairing record (e.g. on restart recovery).
     func syncActiveClaimId(_ claimId: UUID?)
 
@@ -190,6 +193,10 @@ public extension DeskHardwareKeyStore {
     }
 
     func commitStagedKeyBundle(claimId: UUID) throws {
+        _ = claimId
+    }
+
+    func discardStagedKeyBundle(claimId: UUID) {
         _ = claimId
     }
 
@@ -339,6 +346,11 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
             deviceKeyHardwareBacked: deviceHardwareBacked,
             biometricKeyAvailable: biometricPubDER != nil
         )
+    }
+
+    public func discardStagedKeyBundle(claimId: UUID) {
+        guard sessionLock.withLock({ stagedClaims.removeValue(forKey: claimId) }) != nil else { return }
+        deleteClaimKeys(claimId: claimId)
     }
 
     public func syncActiveClaimId(_ claimId: UUID?) {

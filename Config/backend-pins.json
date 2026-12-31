@@ -13,6 +13,6 @@
   },
   "server": {
     "repository": "https://github.com/jn04dev/desk-server.git",
-    "commit": "b1e969b522753afc43cdbf2313556b12c8e966ad"
+    "commit": "5205cfe0393333ad37ac7d8e89991a19f7c4acdb"
   }
 }

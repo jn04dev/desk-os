@@ -189,6 +189,12 @@ private struct DeskMacCommands: Commands {
             .keyboardShortcut("n", modifiers: .command)
             .disabled(!store.isPaired)
 
+            Button(PlainTerminalCopy.newTerminal) {
+                Task { await store.createTerminal() }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!store.isPaired || store.isCreatingTerminal)
+
             Divider()
 
             Button("Roadmap") {

@@ -891,12 +891,24 @@ public struct SpaceCreateRequest: Codable, Sendable, Equatable {
     public let cwd: String?
     public let brief: String?
     public let model: String?
+    /// Left out for an agent, as before there was a choice.
+    public let mode: SpaceMode?
 
     public init(label: String, cwd: String? = nil, brief: String? = nil, model: String? = nil) {
         self.label = label
         self.cwd = cwd
         self.brief = brief
         self.model = model
+        mode = nil
+    }
+
+    /// A Space with a plain shell. It takes no model, and the server refuses a brief, because nobody would read it.
+    public init(shellLabel: String, cwd: String? = nil) {
+        label = shellLabel
+        self.cwd = cwd
+        brief = nil
+        model = nil
+        mode = .shell
     }
 }
 
@@ -931,6 +943,8 @@ public struct SpaceLifecycleResult: Codable, Sendable, Equatable {
     public let label: String?
     public let spaceKey: String?
     public let paneId: String?
+    /// `shell` for a new Space with a plain shell, otherwise nil.
+    public let mode: SpaceMode?
     public let closed: Bool?
     public let output: String?
     public let refused: Bool?
