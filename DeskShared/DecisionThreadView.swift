@@ -101,14 +101,23 @@ struct DecisionThreadContent: View {
         VStack(alignment: .leading, spacing: scale.spacing(4)) {
             title(checkedText, palette.inkTertiary)
             ForEach(thread.facts) { fact in
-                HStack(alignment: .firstTextBaseline, spacing: scale.spacing(6)) {
-                    Circle().fill(color(for: fact.tone)).frame(width: scale.size(6), height: scale.size(6))
-                    Text(fact.label)
-                        .foregroundStyle(palette.inkTertiary)
-                        .frame(width: scale.size(SharedMetrics.body) * 7.5, alignment: .leading)
-                    Text(fact.value)
-                        .foregroundStyle(palette.inkPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                let dot = Circle().fill(color(for: fact.tone)).frame(width: scale.size(6), height: scale.size(6))
+                let label = Text(fact.label).foregroundStyle(palette.inkTertiary)
+                let value = Text(fact.value).foregroundStyle(palette.inkPrimary).fixedSize(horizontal: false, vertical: true)
+                SidebarLine {
+                    HStack(alignment: .firstTextBaseline, spacing: scale.spacing(6)) {
+                        dot
+                        label.frame(width: scale.size(SharedMetrics.body) * 7.5, alignment: .leading)
+                        value
+                    }
+                } stacked: {
+                    HStack(alignment: .firstTextBaseline, spacing: scale.spacing(6)) {
+                        dot
+                        VStack(alignment: .leading, spacing: scale.spacing(1)) {
+                            label
+                            value
+                        }
+                    }
                 }
                 .font(.system(size: scale.size(SharedMetrics.body)))
                 .accessibilityElement(children: .combine)

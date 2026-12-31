@@ -270,6 +270,24 @@ final class SharedViewsTests: XCTestCase {
 
     // MARK: - Decision thread
 
+    /// Beside its label a fact has no room left in a narrow card with larger text, so it goes below it (JND-229).
+    func testAFactIsNeverSqueezedByItsLabel() {
+        let facts = [DecisionFact(key: "pr", label: "Pull request", value: "14 checks passed", tone: .good)]
+        let thread = DecisionThread(decisionId: "d", facts: facts, factsCheckedAt: 1)
+        let model = Model(SidebarFontScale.standard)
+        host(model, width: 190) { scale in
+            DecisionThreadContent(thread: thread, changes: []).environment(\.sidebarFontScale, scale)
+        } body: { settle in
+            for scale in SidebarFontScale.allCases.dropFirst() {
+                model.value = scale
+                settle()
+                let content = model.frames["content"] ?? .zero
+                XCTAssertEqual(content.width, 190, accuracy: 0.5, "\(scale)")
+                XCTAssertLessThan(content.height, 7 * 1.3 * scale.size(SharedMetrics.body), "\(scale): the value has whole words in a line")
+            }
+        }
+    }
+
     func testAThreadGrowsDownwardsAndNeverWidensItsCard() {
         let fact = DecisionFact(key: "ci", label: "CI", value: "14 checks passed", tone: .good)
         let first = DecisionThread(decisionId: "d", facts: [fact], factsCheckedAt: 1)

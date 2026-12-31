@@ -1695,31 +1695,13 @@ struct PermissionAlertCard: View {
 
                         Spacer(minLength: 2)
 
-                        if !compact {
-                            Button {
-                                onOpenTerminal()
-                            } label: {
-                                HStack(spacing: scale.spacing(4)) {
-                                    Image(systemName: "terminal")
-                                        .font(.system(size: scale.size(11), weight: .semibold))
-                                    Text("Terminal")
-                                        .font(.system(size: scale.size(11.5), weight: .semibold))
-                                }
-                                .foregroundStyle(palette.inkSecondary)
-                                .padding(.horizontal, scale.spacing(9))
-                                .padding(.vertical, scale.spacing(7))
-                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(palette.hairline, lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(ScalePressButtonStyle())
-                        }
+                        if !compact { terminalButton }
                     }
                 } stacked: {
-                    // Only the compact card of the Agenda is ever drawn with larger text.
-                    VStack(alignment: .leading, spacing: scale.spacing(6)) { answerButtons }
+                    VStack(alignment: .leading, spacing: scale.spacing(6)) {
+                        answerButtons
+                        if !compact { terminalButton }
+                    }
                 }
                 .opacity(isResponding ? 0.55 : 1.0)
             }
@@ -1764,6 +1746,28 @@ struct PermissionAlertCard: View {
             RoundedRectangle(cornerRadius: compact ? 13 : 14, style: .continuous)
                 .strokeBorder(palette.blocked.opacity(0.4), lineWidth: 1)
         )
+    }
+
+    private var terminalButton: some View {
+        Button {
+            onOpenTerminal()
+        } label: {
+            HStack(spacing: scale.spacing(4)) {
+                Image(systemName: "terminal")
+                    .font(.system(size: scale.size(11), weight: .semibold))
+                Text("Terminal")
+                    .font(.system(size: scale.size(11.5), weight: .semibold))
+            }
+            .foregroundStyle(palette.inkSecondary)
+            .padding(.horizontal, scale.spacing(9))
+            .padding(.vertical, scale.spacing(7))
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(palette.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(ScalePressButtonStyle())
     }
 
     @ViewBuilder

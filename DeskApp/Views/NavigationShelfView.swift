@@ -410,6 +410,7 @@ struct NavigationShelfView: View {
                             HStack(spacing: scale.spacing(3)) {
                                 Text("Next")
                                     .font(.system(size: scale.size(10.5), weight: .bold))
+                                    .sidebarPillText(scale)
                                 Image(systemName: "arrow.right")
                                     .font(.system(size: scale.size(9), weight: .bold))
                             }
@@ -852,6 +853,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                     } else if attention == .doneUnread && space.openDecisionCount == 0 {
                         Text("Done")
                             .font(.system(size: scale.size(9.5), weight: .bold))
+                            .sidebarPillText(scale)
                             .foregroundStyle(.black)
                             .padding(.horizontal, scale.spacing(6.5))
                             .padding(.vertical, scale.spacing(2))
@@ -861,6 +863,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                     if space.openDecisionCount > 0 {
                         Text("\(space.openDecisionCount)")
                             .font(.system(size: scale.size(10), weight: .bold).monospacedDigit())
+                            .sidebarPillText(scale)
                             .foregroundStyle(.black)
                             .padding(.horizontal, scale.spacing(6))
                             .padding(.vertical, scale.spacing(2))
@@ -880,7 +883,8 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                         Image(systemName: "chevron.up")
                             .font(.system(size: scale.size(12), weight: .semibold))
                             .foregroundStyle(index > 0 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
-                            .frame(width: scale.size(28), height: scale.size(28))
+                            // Three controls in one row: they grow slowly, so that the name keeps its room.
+                            .frame(width: scale.spacing(28), height: scale.spacing(28))
                             .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -894,7 +898,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                         Image(systemName: "chevron.down")
                             .font(.system(size: scale.size(12), weight: .semibold))
                             .foregroundStyle(index < totalCount - 1 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
-                            .frame(width: scale.size(28), height: scale.size(28))
+                            .frame(width: scale.spacing(28), height: scale.spacing(28))
                             .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -904,7 +908,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: scale.size(13), weight: .medium))
                         .foregroundStyle(palette.inkTertiary)
-                        .frame(width: scale.size(26), height: scale.size(28))
+                        .frame(width: scale.spacing(26), height: scale.spacing(28))
                         .contentShape(Rectangle())
                         .draggable(space.workspaceId)
                         .accessibilityLabel("Drag to reorder \(space.label)")

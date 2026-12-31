@@ -226,27 +226,48 @@ struct MacAgendaRail: View {
 
     // MARK: Header
 
+    @ViewBuilder
+    private var railTitle: some View {
+        Image(systemName: "checklist")
+            .font(.system(size: scale.size(12), weight: .semibold))
+            .foregroundStyle(palette.accent)
+        Text("Agenda")
+            .font(.system(size: scale.size(13), weight: .semibold))
+            .foregroundStyle(palette.inkPrimary)
+    }
+
+    @ViewBuilder
+    private var calendarButton: some View {
+        if store.hasSpaceInbox {
+            Button { isCalendarOpen = true } label: {
+                Image(systemName: "calendar")
+                    .font(.system(size: scale.size(12), weight: .semibold))
+                    .foregroundStyle(palette.inkSecondary)
+                    .frame(width: scale.size(24), height: scale.size(22))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open the calendar of settled Spaces")
+            .accessibilityLabel("Calendar")
+        }
+    }
+
     private var railHeader: some View {
-        HStack(spacing: scale.spacing(7)) {
-            Image(systemName: "checklist")
-                .font(.system(size: scale.size(12), weight: .semibold))
-                .foregroundStyle(palette.accent)
-            Text("Agenda")
-                .font(.system(size: scale.size(13), weight: .semibold))
-                .foregroundStyle(palette.inkPrimary)
-            Spacer()
-            MacRailVoiceBadge(store: store)
-            if store.hasSpaceInbox {
-                Button { isCalendarOpen = true } label: {
-                    Image(systemName: "calendar")
-                        .font(.system(size: scale.size(12), weight: .semibold))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(width: scale.size(24), height: scale.size(22))
-                        .contentShape(Rectangle())
+        SidebarLine {
+            HStack(spacing: scale.spacing(7)) {
+                railTitle
+                Spacer()
+                MacRailVoiceBadge(store: store)
+                calendarButton
+            }
+        } stacked: {
+            VStack(alignment: .leading, spacing: scale.spacing(4)) {
+                HStack(spacing: scale.spacing(7)) {
+                    railTitle
+                    Spacer()
+                    calendarButton
                 }
-                .buttonStyle(.plain)
-                .help("Open the calendar of settled Spaces")
-                .accessibilityLabel("Calendar")
+                MacRailVoiceBadge(store: store)
             }
         }
         .padding(.horizontal, scale.spacing(12))
@@ -403,7 +424,7 @@ struct MacAgendaRail: View {
             .font(.system(size: scale.size(10.5)))
             .foregroundStyle(palette.inkPrimary)
             .padding(.horizontal, scale.spacing(6))
-            .frame(minWidth: room, idealWidth: room, minHeight: scale.size(24))
+            .frame(idealWidth: room, minHeight: scale.size(24))
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .disabled(!isEnabled)
         let button = railActionButton("Send", tint: palette.accent) {

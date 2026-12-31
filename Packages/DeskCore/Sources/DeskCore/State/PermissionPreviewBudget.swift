@@ -15,7 +15,7 @@ public enum PermissionPreviewBudget {
     /// and the wrapping of long lines. An unknown width counts as too long.
     public static func exceeds(_ text: String, width: Double, fontSize: Double = standardFontSize) -> Bool {
         let characterWidth = characterWidthPerPoint * fontSize
-        guard width.isFinite, width >= characterWidth else { return true }
+        guard width.isFinite, characterWidth > 0, width >= characterWidth else { return true }
         let perLine = Int(width / characterWidth)
         var lines = 0
         for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {

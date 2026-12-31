@@ -149,18 +149,27 @@ struct MacApprovalsList: View {
 
     private func buttons(_ item: DeferredApproval) -> some View {
         let isBusy = inFlight.contains(item.id)
-        return HStack(spacing: scale.spacing(8)) {
-            if let action = item.approveAction {
-                Button(action.title) { onApprove(item) }
-                    .buttonStyle(MacRailActionButtonStyle(tint: action == .approve ? palette.working : palette.waiting, prominent: true))
-                    .help(action.help)
+        return SidebarLine {
+            HStack(spacing: scale.spacing(8)) {
+                answers(item)
+                Spacer(minLength: 0)
             }
-            if item.canDismiss {
-                Button(item.isOpen ? "Dismiss" : "Clear") { onDismiss(item) }
-                    .buttonStyle(MacRailActionButtonStyle(tint: palette.blocked, prominent: false))
-            }
-            Spacer(minLength: 0)
+        } stacked: {
+            VStack(alignment: .leading, spacing: scale.spacing(6)) { answers(item) }
         }
         .disabled(isBusy)
+    }
+
+    @ViewBuilder
+    private func answers(_ item: DeferredApproval) -> some View {
+        if let action = item.approveAction {
+            Button(action.title) { onApprove(item) }
+                .buttonStyle(MacRailActionButtonStyle(tint: action == .approve ? palette.working : palette.waiting, prominent: true))
+                .help(action.help)
+        }
+        if item.canDismiss {
+            Button(item.isOpen ? "Dismiss" : "Clear") { onDismiss(item) }
+                .buttonStyle(MacRailActionButtonStyle(tint: palette.blocked, prominent: false))
+        }
     }
 }

@@ -60,6 +60,7 @@ struct PermissionPreviewBudgetTests {
         #expect(!PermissionPreviewBudget.exceeds(text, width: Self.rail, fontSize: PermissionPreviewBudget.standardFontSize))
         #expect(PermissionPreviewBudget.exceeds(text, width: Self.rail, fontSize: 16))
         #expect(!PermissionPreviewBudget.exceeds(text, width: 440, fontSize: 16))
+        for size in [0, -11, Double.nan] { #expect(PermissionPreviewBudget.exceeds("a", width: Self.rail, fontSize: size), "\(size)") }
     }
 
     @Test("Tabs, ideographs and emoji take more room than letters")

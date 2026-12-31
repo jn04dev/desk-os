@@ -46,6 +46,13 @@ extension View {
     }
 }
 
+extension View {
+    /// For the few words in a pill: larger ones never wrap inside it, the text beside them gives way.
+    func sidebarPillText(_ scale: SidebarFontScale) -> some View {
+        fixedSize(horizontal: scale != .standard, vertical: false)
+    }
+}
+
 /// The two settings, in the Appearance section of both apps.
 struct SidebarFontScalePickers: View {
     let store: DeskStore

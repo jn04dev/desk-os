@@ -319,41 +319,22 @@ private struct DecisionCardRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: scale.spacing(9)) {
-            HStack(spacing: scale.spacing(6)) {
-                Button(action: onSelectSpace) {
-                    HStack(spacing: scale.spacing(3.5)) {
-                        Text(card.space)
-                            .font(.system(size: scale.size(10.5), weight: .bold))
-                            .lineLimit(1)
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: scale.size(8.5), weight: .bold))
+            SidebarLine {
+                HStack(spacing: scale.spacing(6)) {
+                    spaceButton
+                    boundaryText
+                    Spacer(minLength: 4)
+                    identity
+                }
+            } stacked: {
+                VStack(alignment: .leading, spacing: scale.spacing(4)) {
+                    spaceButton
+                    HStack(spacing: scale.spacing(6)) {
+                        boundaryText
+                        Spacer(minLength: 4)
+                        identity
                     }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, scale.spacing(7.5))
-                    .padding(.vertical, scale.spacing(2.5))
-                    .background(palette.accent, in: Capsule())
                 }
-                .buttonStyle(ScalePressButtonStyle())
-                .accessibilityLabel("Jump to \(card.space)")
-
-                if let boundary = card.boundary, !boundary.isEmpty {
-                    Text(boundary.uppercased())
-                        .font(.system(size: scale.size(9.5), weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if card.local {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: scale.size(9.5), weight: .semibold))
-                        .foregroundStyle(palette.inkTertiary)
-                }
-
-                Text(card.id)
-                    .font(.system(size: scale.size(10), design: .monospaced))
-                    .foregroundStyle(palette.inkTertiary)
             }
 
             IOSTableAwareText(text: card.question, isLocal: store.isPrivate(card)) {
@@ -466,6 +447,48 @@ private struct DecisionCardRow: View {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .strokeBorder(card.status == .open ? palette.accent.opacity(0.35) : palette.hairline, lineWidth: 1)
         )
+    }
+
+    private var spaceButton: some View {
+        Button(action: onSelectSpace) {
+            HStack(spacing: scale.spacing(3.5)) {
+                Text(card.space)
+                    .font(.system(size: scale.size(10.5), weight: .bold))
+                    .lineLimit(1)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: scale.size(8.5), weight: .bold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, scale.spacing(7.5))
+            .padding(.vertical, scale.spacing(2.5))
+            .background(palette.accent, in: Capsule())
+        }
+        .buttonStyle(ScalePressButtonStyle())
+        .accessibilityLabel("Jump to \(card.space)")
+    }
+
+    @ViewBuilder
+    private var boundaryText: some View {
+        if let boundary = card.boundary, !boundary.isEmpty {
+            Text(boundary.uppercased())
+                .font(.system(size: scale.size(9.5), weight: .semibold, design: .monospaced))
+                .foregroundStyle(palette.inkSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var identity: some View {
+        if card.local {
+            Image(systemName: "lock.fill")
+                .font(.system(size: scale.size(9.5), weight: .semibold))
+                .foregroundStyle(palette.inkTertiary)
+        }
+
+        Text(card.id)
+            .font(.system(size: scale.size(10), design: .monospaced))
+            .foregroundStyle(palette.inkTertiary)
+            .lineLimit(scale == .standard ? nil : 1)
     }
 
     @discardableResult
