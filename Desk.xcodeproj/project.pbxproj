@@ -93,6 +93,7 @@
 		4C54FD639A99B12094657E32 /* MacComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */; };
 		5E7954A68F13A7FF7F8B2DB2 /* MacCopiedPill.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3B745B7873C6393A8EEAE24 /* MacCopiedPill.swift */; };
 		36D41378B6775F356F513904 /* MacCrossSpaceBlockerBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */; };
+		2F5788095CBFBB6E69B82A66 /* MacDeviceViewportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C009605D3B6C1C567F23A29 /* MacDeviceViewportView.swift */; };
 		3222B076927F3882B13AE71F /* MacEdgeResizeDivider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48C46B9808A46CFAF6D40CCA /* MacEdgeResizeDivider.swift */; };
 		D3176373C09433BCA1818599 /* MacEdgeSlide.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA9B39A93B928D24F348EEA9 /* MacEdgeSlide.swift */; };
 		0DDCA31018256B64F7C08C81 /* MacFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3FC34891B941649643BBB81 /* MacFeedView.swift */; };
@@ -112,6 +113,7 @@
 		C8925734E8B8BD19FD016D74 /* MacNeedsYouPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */; };
 		B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3EEF345A29740989D3B877B /* MacPairingView.swift */; };
 		1FA6A9A5916E8F8B4123D112 /* MacPermissionPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */; };
+		28769E8FCCBD6526801AB5E6 /* MacPreviewDeviceBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C97550012506ED1142E35E2F /* MacPreviewDeviceBar.swift */; };
 		03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */; };
 		693CA1BE985D7BC2913E5EFC /* MacQuitReminderToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBD793BE38024FB30A665544 /* MacQuitReminderToggle.swift */; };
 		3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */; };
@@ -301,6 +303,7 @@
 		0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacComposerTextView.swift"; path = "DeskMacApp/Views/MacComposerTextView.swift"; sourceTree = "<group>"; };
 		F3B745B7873C6393A8EEAE24 /* MacCopiedPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacCopiedPill.swift"; path = "DeskMacApp/Views/MacCopiedPill.swift"; sourceTree = "<group>"; };
 		9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacCrossSpaceBlockerBanner.swift"; path = "DeskMacApp/Views/MacCrossSpaceBlockerBanner.swift"; sourceTree = "<group>"; };
+		9C009605D3B6C1C567F23A29 /* MacDeviceViewportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacDeviceViewportView.swift"; path = "DeskMacApp/Views/MacDeviceViewportView.swift"; sourceTree = "<group>"; };
 		48C46B9808A46CFAF6D40CCA /* MacEdgeResizeDivider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacEdgeResizeDivider.swift"; path = "DeskMacApp/Views/MacEdgeResizeDivider.swift"; sourceTree = "<group>"; };
 		BA9B39A93B928D24F348EEA9 /* MacEdgeSlide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacEdgeSlide.swift"; path = "DeskMacApp/Views/MacEdgeSlide.swift"; sourceTree = "<group>"; };
 		E3FC34891B941649643BBB81 /* MacFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacFeedView.swift"; path = "DeskMacApp/Views/MacFeedView.swift"; sourceTree = "<group>"; };
@@ -320,6 +323,7 @@
 		A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacNeedsYouPanel.swift"; path = "DeskMacApp/Views/MacNeedsYouPanel.swift"; sourceTree = "<group>"; };
 		E3EEF345A29740989D3B877B /* MacPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPairingView.swift"; path = "DeskMacApp/Views/MacPairingView.swift"; sourceTree = "<group>"; };
 		8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPermissionPreview.swift"; path = "DeskMacApp/Views/MacPermissionPreview.swift"; sourceTree = "<group>"; };
+		C97550012506ED1142E35E2F /* MacPreviewDeviceBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacPreviewDeviceBar.swift"; path = "DeskMacApp/Views/MacPreviewDeviceBar.swift"; sourceTree = "<group>"; };
 		C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuickJumpOverlay.swift"; path = "DeskMacApp/Views/MacQuickJumpOverlay.swift"; sourceTree = "<group>"; };
 		EBD793BE38024FB30A665544 /* MacQuitReminderToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacQuitReminderToggle.swift"; path = "DeskMacApp/Views/MacQuitReminderToggle.swift"; sourceTree = "<group>"; };
 		86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MacRailActionButtonStyle.swift"; path = "DeskMacApp/Views/MacRailActionButtonStyle.swift"; sourceTree = "<group>"; };
@@ -637,6 +641,7 @@
 				0ED6C83CCE690FB823C79AF1 /* MacComposerTextView.swift */,
 				F3B745B7873C6393A8EEAE24 /* MacCopiedPill.swift */,
 				9CBE08A347848102D66D1B0F /* MacCrossSpaceBlockerBanner.swift */,
+				9C009605D3B6C1C567F23A29 /* MacDeviceViewportView.swift */,
 				48C46B9808A46CFAF6D40CCA /* MacEdgeResizeDivider.swift */,
 				BA9B39A93B928D24F348EEA9 /* MacEdgeSlide.swift */,
 				E3FC34891B941649643BBB81 /* MacFeedView.swift */,
@@ -656,6 +661,7 @@
 				A2EFE32FFF24B876803CD0EC /* MacNeedsYouPanel.swift */,
 				E3EEF345A29740989D3B877B /* MacPairingView.swift */,
 				8C6BC3C5F063095F2755C0F8 /* MacPermissionPreview.swift */,
+				C97550012506ED1142E35E2F /* MacPreviewDeviceBar.swift */,
 				C6ADC4261DAC5EED890EC863 /* MacQuickJumpOverlay.swift */,
 				EBD793BE38024FB30A665544 /* MacQuitReminderToggle.swift */,
 				86275D127F70B22D1DEFEEB9 /* MacRailActionButtonStyle.swift */,
@@ -937,6 +943,7 @@
 				4C54FD639A99B12094657E32 /* MacComposerTextView.swift in Sources */,
 				5E7954A68F13A7FF7F8B2DB2 /* MacCopiedPill.swift in Sources */,
 				36D41378B6775F356F513904 /* MacCrossSpaceBlockerBanner.swift in Sources */,
+				2F5788095CBFBB6E69B82A66 /* MacDeviceViewportView.swift in Sources */,
 				3222B076927F3882B13AE71F /* MacEdgeResizeDivider.swift in Sources */,
 				D3176373C09433BCA1818599 /* MacEdgeSlide.swift in Sources */,
 				0DDCA31018256B64F7C08C81 /* MacFeedView.swift in Sources */,
@@ -956,6 +963,7 @@
 				C8925734E8B8BD19FD016D74 /* MacNeedsYouPanel.swift in Sources */,
 				B87BAEA4EC00A8D598FD5F79 /* MacPairingView.swift in Sources */,
 				1FA6A9A5916E8F8B4123D112 /* MacPermissionPreview.swift in Sources */,
+				28769E8FCCBD6526801AB5E6 /* MacPreviewDeviceBar.swift in Sources */,
 				03839E25EBEA0C2C043BD92F /* MacQuickJumpOverlay.swift in Sources */,
 				693CA1BE985D7BC2913E5EFC /* MacQuitReminderToggle.swift in Sources */,
 				3622BFDCE65EC98D7FDE0C16 /* MacRailActionButtonStyle.swift in Sources */,

@@ -4,11 +4,111 @@ What changed in each release of Desk for Mac and iPhone, newest first.
 
 After an edit, run `python3 scripts/release_notes.py sync`, which copies this file into the apps.
 
+## 1.6.2
+
+### New Features
+**Terminals**
+- Desk now has plain terminals, shells without an AI agent.
+- New Space now asks for an agent or a terminal.
+- New Terminal opens a plain terminal at once.
+- Paired devices can type and paste into plain terminals.
+- A paste keeps its line breaks.
+- The Desk Space and replaced agents can only be watched.
+- Plain terminals need an up-to-date Desk Server on the Mac.
+- The iPhone terminal bar starts with a one-tap Paste button.
+- The iPhone terminal bar adds Control D and Control Z.
+
+**Biometric Unlock**
+- Require Biometric Unlock for Remote Shell is a new setting.
+- The biometric check is off by default.
+- When on, paired devices need Face ID or Touch ID.
+- The check covers opening plain terminals and typing into them.
+- The Mac that runs Desk Server never needs the check.
+- Devices paired before this release must pair again to unlock.
+
+**Desk Server**
+- On Apple silicon Macs, Desk brings its own Desk Server.
+- A new Apple silicon Mac needs no separate server install.
+- On a new Mac, choose Local Mac and connect.
+- Desk uses an existing Desk Server as it is.
+- Desk never stops or replaces an existing Desk Server.
+- On Apple silicon, Desk also brings Herdr to run agents.
+- Only the built-in Desk Server uses the built-in Herdr.
+
+**Setup**
+- The first screen can check what this Mac needs.
+- The Desk menu can check what this Mac needs too.
+- Mac Settings and the setup check report on built-in Herdr.
+- Mac Settings shows every line an agent hook would change.
+- Agent hooks, which report status, install only after a click.
+
+**Quitting**
+- Quitting Desk on Mac reminds you that agents keep running.
+- On Mac, Quit and Stop All Agents stops agents too.
+
+**Files & Previews**
+- Mac HTML previews get a device switcher under the header.
+- The preview switcher offers Full, MacBook, iPhone and Pro Max.
+- The preview switcher also offers Duo / Tablet.
+- A button in the preview switcher turns the device.
+- The preview uses the exact device size, scaled to fit.
+- A new Mac HTML preview starts in Full.
+
+**Help Tour**
+- A seven-step Help Tour opens once by itself.
+- The ? button opens the Help Tour again.
+- Replay Help Tour in Settings also opens the tour.
+
+### Bug Fixes
+**Terminals**
+- Watching a terminal no longer resizes it.
+- You only watch a terminal until you press into it.
+- Leaving a terminal gives its size back.
+
+**Files & Previews**
+- File Map recovers when a load fails or times out.
+
+### Improvements
+**Agenda**
+- The Agenda now has Needs You, Today and Live Work.
+- Approvals moved into Needs You.
+- Today holds objectives with sub-tasks.
+- Today also has a closed drawer for later.
+- Live Work shows only while there is work.
+- Needs You counts permissions, open decisions and approvals.
+- Needs You never counts a task.
+
+**Spaces & Sidebar**
+- On Mac, drag to resize the Spaces and Agenda sidebars.
+- Double-click a sidebar edge on Mac for the default width.
+
+**Files & Previews**
+- Files is now called File Map.
+- File Map opens on readable projects, not tiny dots.
+- Roadmap and File Map open from Full Width file previews.
+- On Mac, scrolling zooms File Map and dragging moves it.
+
+**Live Voice**
+- A banner shows when a Gemini update blocks Live Voice.
+- The Live Voice banner asks for a session refresh.
+
+**Updates**
+- The larger Mac update window groups changes by area.
+- The Mac Settings Changelog follows Desk's light or dark theme.
+
 ## 1.6.1
+
+### New Features
+**Spaces & Sidebar**
+- Drag the Spaces and Agenda sidebar edges to resize.
+
+**Help & Getting Started**
+- Seven-step Help Tour on Mac and iPhone.
 
 ### Bug Fixes
 **Live Voice**
 - Desk asks for a session refresh after a Gemini update.
+
 **Updates & Changelog**
 - Changelog in Mac Settings follows Desk's light or dark theme.
 

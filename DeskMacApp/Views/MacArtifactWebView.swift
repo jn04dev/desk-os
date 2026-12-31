@@ -11,13 +11,15 @@ import WebKit
 /// - Blocks all external, `file://`, custom-scheme, and popup navigations via `WKNavigationDelegate` + `WKUIDelegate`.
 struct MacSandboxedArtifactWebView: NSViewRepresentable {
     let rawHTML: String
+    /// The device the page is shown as; the default is the size of the pane (JND-219).
+    var viewport = PreviewViewport()
     let onBlockedNavigation: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onBlockedNavigation: onBlockedNavigation)
     }
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> MacDeviceViewportView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.suppressesIncrementalRendering = false
@@ -27,10 +29,18 @@ struct MacSandboxedArtifactWebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.underPageBackgroundColor = .clear
-        return webView
+        let view = MacDeviceViewportView(webView: webView)
+        context.coordinator.deviceView = view
+        return view
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ view: MacDeviceViewportView, context: Context) {
+        view.show(
+            viewport,
+            outlineColor: NSColor(context.environment.deskPalette.hairlineStrong),
+            animated: !context.environment.accessibilityReduceMotion
+        )
+        let webView = view.webView
         let coordinator = context.coordinator
         coordinator.onBlockedNavigation = onBlockedNavigation
         guard coordinator.loadedHTML != rawHTML else { return }
@@ -81,6 +91,7 @@ struct MacSandboxedArtifactWebView: NSViewRepresentable {
         var ruleListInstalled = false
         var loadGeneration: UInt64 = 0
         var onBlockedNavigation: (String) -> Void
+        weak var deviceView: MacDeviceViewportView?
 
         init(onBlockedNavigation: @escaping (String) -> Void) {
             self.onBlockedNavigation = onBlockedNavigation
@@ -88,6 +99,7 @@ struct MacSandboxedArtifactWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             initialLoadCommitted = true
+            deviceView?.updateScrollBars()
         }
 
         func webView(
