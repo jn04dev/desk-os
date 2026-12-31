@@ -18,52 +18,55 @@ After an edit, run `python3 scripts/release_notes.py sync`, which copies this fi
 - Paired devices can type and paste into plain terminals.
 - A paste keeps its line breaks.
 - The Desk Space and replaced agents can only be watched.
-- Plain terminals need Desk Server on the Mac to be up to date.
-- On iPhone, the terminal bar now starts with a one-tap Paste button.
-- The iPhone terminal bar also has Control D and Control Z for a shell.
+- Plain terminals need an up-to-date Desk Server on the Mac.
+- The iPhone terminal bar starts with a one-tap Paste button.
+- The iPhone terminal bar adds Control D and Control Z.
 
 **Biometric Unlock**
 - Require Biometric Unlock for Remote Shell is a new setting.
-- The setting is off by default.
-- When on, a paired device needs Face ID or Touch ID for plain terminals.
-- The check covers opening a plain terminal and typing into one.
+- The biometric check is off by default.
+- When on, paired devices need Face ID or Touch ID.
+- The check covers opening plain terminals and typing into them.
 - The Mac that runs Desk Server never needs the check.
-- Devices paired before this release must pair again to pass the check.
+- Devices paired before this release must pair again to unlock.
 
 **Desk Server**
-- On Apple silicon Macs, Desk now brings its own Desk Server.
-- A new Mac needs no separate server install.
+- On Apple silicon Macs, Desk brings its own Desk Server.
+- A new Apple silicon Mac needs no separate server install.
 - On a new Mac, choose Local Mac and connect.
-- Desk uses a Desk Server you already run as it is.
-- Desk never stops or replaces a Desk Server you already run.
-- Desk for Mac also brings Herdr, the program that runs the agents.
+- Desk uses an existing Desk Server as it is.
+- Desk never stops or replaces an existing Desk Server.
+- On Apple silicon, Desk also brings Herdr to run agents.
 - Only the built-in Desk Server uses the built-in Herdr.
 
 **Setup**
-- The first screen and the Desk menu can check what this Mac needs.
-- Mac Settings and the setup check show the state of the built-in Herdr.
+- The first screen can check what this Mac needs.
+- The Desk menu can check what this Mac needs too.
+- Mac Settings and the setup check report on built-in Herdr.
 - Mac Settings shows every line an agent hook would change.
-- The hook, which reports an agent's status, installs only after a click.
+- Agent hooks, which report status, install only after a click.
 
 **Quitting**
 - Quitting Desk on Mac reminds you that agents keep running.
-- A new Mac menu item, Quit and Stop All Agents, stops the agents too.
+- On Mac, Quit and Stop All Agents stops agents too.
 
 **Files & Previews**
-- On Mac, an HTML preview has a device size switcher under its header.
-- The switcher offers Full, MacBook, iPhone, Pro Max and Duo / Tablet.
-- A button in the switcher turns the device.
-- The page uses the exact device size, scaled to fit the pane.
-- A new HTML preview starts in Full.
+- Mac HTML previews get a device switcher under the header.
+- The preview switcher offers Full, MacBook, iPhone and Pro Max.
+- The preview switcher also offers Duo / Tablet.
+- A button in the preview switcher turns the device.
+- The preview uses the exact device size, scaled to fit.
+- A new Mac HTML preview starts in Full.
 
 **Help Tour**
 - A seven-step Help Tour opens once by itself.
-- The ? button or Replay Help Tour in Settings opens the tour again.
+- The ? button opens the Help Tour again.
+- Replay Help Tour in Settings also opens the tour.
 
 ### Bug Fixes
 **Terminals**
 - Watching a terminal no longer resizes it.
-- A terminal is only watched until you press into it.
+- You only watch a terminal until you press into it.
 - Leaving a terminal gives its size back.
 
 **Files & Previews**
@@ -71,30 +74,31 @@ After an edit, run `python3 scripts/release_notes.py sync`, which copies this fi
 
 ### Improvements
 **Agenda**
-- The Agenda now has Needs You, Today and Live Work sections.
+- The Agenda now has Needs You, Today and Live Work.
 - Approvals moved into Needs You.
-- Today holds objectives with sub-tasks and a closed drawer for later.
+- Today holds objectives with sub-tasks.
+- Today also has a closed drawer for later.
 - Live Work shows only while there is work.
 - Needs You counts permissions, open decisions and approvals.
 - Needs You never counts a task.
 
 **Spaces & Sidebar**
-- The Spaces and Agenda sidebars on Mac resize when you drag an edge.
+- On Mac, drag to resize the Spaces and Agenda sidebars.
 - Double-click a sidebar edge on Mac for the default width.
 
 **Files & Previews**
 - Files is now called File Map.
 - File Map opens on readable projects, not tiny dots.
-- Roadmap and File Map open from a Full Width file preview.
-- On Mac, scrolling over File Map zooms and dragging moves it.
+- Roadmap and File Map open from Full Width file previews.
+- On Mac, scrolling zooms File Map and dragging moves it.
 
 **Live Voice**
-- Desk shows a banner when a Gemini update blocks Live Voice.
-- The banner asks for a session refresh.
+- A banner shows when a Gemini update blocks Live Voice.
+- The Live Voice banner asks for a session refresh.
 
 **Updates**
-- The Mac update window is larger and groups changes by area.
-- The Changelog in Mac Settings follows Desk's light or dark theme.
+- The larger Mac update window groups changes by area.
+- The Mac Settings Changelog follows Desk's light or dark theme.
 
 ## 1.6.1
 
