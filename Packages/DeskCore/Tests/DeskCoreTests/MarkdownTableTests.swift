@@ -254,7 +254,7 @@ struct MarkdownFeedSegmentTests {
         }.joined(separator: "\n")
         func depth(_ segments: [MarkdownFeedSegment]) -> Int {
             segments.map { segment -> Int in
-                if case .quote(let inner) = segment { return 1 + depth(inner) }
+                if case .quote(let inner, _) = segment { return 1 + depth(inner) }
                 return 0
             }.max() ?? 0
         }
@@ -267,7 +267,8 @@ struct MarkdownFeedSegmentTests {
             switch segment {
             case .text(let source): return MarkdownBlockParser.parse(source)
             case .table(let table): return [.table(table)]
-            case .quote(let inner): return [.blockquote(blocks(of: inner))]
+            case .draft(let draft): return [.draftMessage(draft)]
+            case .quote(let inner, _): return [.blockquote(blocks(of: inner))]
             }
         }
     }
