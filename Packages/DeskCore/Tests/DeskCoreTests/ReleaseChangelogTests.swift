@@ -175,7 +175,7 @@ struct ReleaseChangelogTests {
     @Test("The catalog goes back in order, and every version has readable changes")
     func catalog() throws {
         let entries = ReleaseChangelogCatalog.entries
-        #expect(entries.map(\.version).prefix(4) == ["1.6.1", "1.6.0", "1.5.7", "1.5.6"])
+        #expect(entries.map(\.version).prefix(4) == ["1.6.2", "1.6.1", "1.6.0", "1.5.7"])
         for (newer, older) in zip(entries, entries.dropFirst()) {
             #expect(MacReleaseInfo.compareVersions(newer.version, older.version) == 1, "\(newer.version) above \(older.version)")
         }
