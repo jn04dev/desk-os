@@ -1358,10 +1358,20 @@ struct VoiceSessionControllerTests {
         }
         let ws = MockWebSocketTask()
         let audio = MockAudioDuplexEngine()
+        // The watchdog measures silence on this clock, so a slow test host cannot add a stall of its own.
+        final class FakeMonotonicClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: TimeInterval
+            init(_ initial: TimeInterval) { self.value = initial }
+            func now() -> TimeInterval { lock.withLock { value } }
+            func advance(by delta: TimeInterval) { lock.withLock { value += delta } }
+        }
+        let clock = FakeMonotonicClock(1_000.0)
         let controller = VoiceSessionController(
             api: DeskAPIClient(auth: auth, transport: transport),
             wsFactory: MockWebSocketFactory(task: ws),
-            audioEngine: audio
+            audioEngine: audio,
+            monotonicClock: { clock.now() }
         )
         controller.deadMicWatchdogInterval = .milliseconds(80)
 
@@ -1370,11 +1380,11 @@ struct VoiceSessionControllerTests {
             .text(#"{"type":"ready","sessionId":"s1","mode":"live","muted":false,"speakReplies":true,"targetSpaceKey":"athena","targetLabel":"ATHENA","targetPaneId":"w1:p1","idleResetS":120,"engine":{"engine":"native_cli","label":"Live CLI Voice","ready":true,"isCloud":false,"audioOut":"pcm16","hint":""}}"#)
         )
 
+        try await settle { controller.status == .listening }
+
         // 1) First stall -> automatic forced resume #1, detail indicates reconnecting, no persistent warning yet
-        for _ in 0..<40 {
-            if audio.forcedResumeCountSnapshot() >= 1 { break }
-            try await Task.sleep(for: .milliseconds(15))
-        }
+        clock.advance(by: 0.1)
+        try await settle { audio.forcedResumeCountSnapshot() >= 1 }
         #expect(audio.forcedResumeCountSnapshot() == 1)
         #expect(controller.autoMicRecoveryAttempts == 1)
         #expect(controller.isAutoRecoveringMic)
@@ -1383,10 +1393,8 @@ struct VoiceSessionControllerTests {
         #expect(!controller.isMicLive)
 
         // 2) Still no frames -> automatic forced resume #2
-        for _ in 0..<40 {
-            if audio.forcedResumeCountSnapshot() >= 2 { break }
-            try await Task.sleep(for: .milliseconds(15))
-        }
+        clock.advance(by: 0.1)
+        try await settle { audio.forcedResumeCountSnapshot() >= 2 }
         #expect(audio.forcedResumeCountSnapshot() == 2)
         #expect(controller.autoMicRecoveryAttempts == 2)
         #expect(controller.isAutoRecoveringMic)
@@ -1395,10 +1403,7 @@ struct VoiceSessionControllerTests {
 
         // 3) Mic frames resume -> recovery state clears cleanly, detail returns to Listening, mic marks Live
         audio.emitMicFrame(Data(repeating: 7, count: 64), rms: 0.22)
-        for _ in 0..<30 {
-            if controller.micFramesCaptured == 1 && !controller.isAutoRecoveringMic { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await settle { controller.micFramesCaptured == 1 && !controller.isAutoRecoveringMic }
         #expect(!controller.isAutoRecoveringMic)
         #expect(controller.micSilenceWarning == nil)
         #expect(controller.detail == "Listening")
