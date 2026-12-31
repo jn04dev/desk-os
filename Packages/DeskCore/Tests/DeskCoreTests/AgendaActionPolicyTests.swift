@@ -122,7 +122,7 @@ struct AgendaActionPolicyTests {
         let otherUses = [
             "DeskMacApp/Views/MacAgendaRail.swift": [".help(prompt.promptText)"],
             "DeskMacApp/Views/MacPermissionPreview.swift": [
-                ".id(prompt.promptText)", "PermissionPreviewBudget.exceeds(prompt.promptText, width: shown.width)",
+                ".id(prompt.promptText)", "PermissionPreviewBudget.exceeds(prompt.promptText, width: shown.width, fontSize: fontSize)",
             ],
             "DeskApp/Views/AgendaSheetView.swift": [],
         ]

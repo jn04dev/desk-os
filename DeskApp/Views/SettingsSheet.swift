@@ -30,6 +30,7 @@ struct SettingsSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    SidebarFontScalePickers(store: store)
                 }
 
                 Section {

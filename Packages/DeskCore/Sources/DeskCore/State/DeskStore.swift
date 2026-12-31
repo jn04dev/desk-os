@@ -260,6 +260,8 @@ public final class DeskStore {
     public private(set) var decisionKeyHintsExpanded: Bool = false
     public private(set) var liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume
     public private(set) var showNeedsYouOverlay: Bool = true
+    public private(set) var spacesSidebarFontScale: SidebarFontScale = .standard
+    public private(set) var agendaSidebarFontScale: SidebarFontScale = .standard
     /// What the floating Needs You panel of the Mac shows.
     public internal(set) var needsYouOverlay = NeedsYouOverlay()
     public private(set) var railPreferences: SpaceRailPreferences
@@ -439,6 +441,8 @@ public final class DeskStore {
         self.decisionKeyHintsExpanded = featureSettings.decisionKeyHintsExpanded
         self.liveVoiceVolume = featureSettings.liveVoiceVolume
         self.showNeedsYouOverlay = featureSettings.showNeedsYouOverlay
+        self.spacesSidebarFontScale = featureSettings.spacesSidebarFontScale
+        self.agendaSidebarFontScale = featureSettings.agendaSidebarFontScale
         self.voice.setPlaybackVolume(featureSettings.liveVoiceVolume)
 
         if let rawAppearance = defaults.string(forKey: DefaultsKeys.appearance),
@@ -1953,6 +1957,16 @@ public final class DeskStore {
     public func setShowNeedsYouOverlay(_ enabled: Bool) {
         showNeedsYouOverlay = enabled
         defaults.set(enabled, forKey: DeskFeatureSettings.DefaultsKeys.showNeedsYouOverlay)
+    }
+
+    public func setSpacesSidebarFontScale(_ scale: SidebarFontScale) {
+        spacesSidebarFontScale = scale
+        defaults.set(scale.rawValue, forKey: DeskFeatureSettings.DefaultsKeys.spacesSidebarFontScale)
+    }
+
+    public func setAgendaSidebarFontScale(_ scale: SidebarFontScale) {
+        agendaSidebarFontScale = scale
+        defaults.set(scale.rawValue, forKey: DeskFeatureSettings.DefaultsKeys.agendaSidebarFontScale)
     }
 
     public func setRailPreferences(_ next: SpaceRailPreferences) {

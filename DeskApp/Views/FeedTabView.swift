@@ -1474,6 +1474,7 @@ struct PermissionAlertCard: View {
     var onSelectOption: ((PromptOption) async -> Bool)? = nil
     let onOpenTerminal: () -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
     @State private var customReply = ""
     @State private var showOtherInput = false
     @State private var isResponding = false
@@ -1487,9 +1488,9 @@ struct PermissionAlertCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+        VStack(alignment: .leading, spacing: scale.spacing(compact ? 8 : 10)) {
             if showSpaceBadge {
-                HStack(spacing: 6) {
+                HStack(spacing: scale.spacing(6)) {
                     if let onSelectSpace {
                         Button {
                             onSelectSpace()
@@ -1503,7 +1504,7 @@ struct PermissionAlertCard: View {
 
                     if prompt.local {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: scale.size(10), weight: .semibold))
                             .foregroundStyle(palette.inkTertiary)
                     }
 
@@ -1514,9 +1515,9 @@ struct PermissionAlertCard: View {
                             onOpenTerminal()
                         } label: {
                             Image(systemName: "terminal")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: scale.size(11), weight: .semibold))
                                 .foregroundStyle(palette.inkSecondary)
-                                .frame(width: 26, height: 24)
+                                .frame(width: scale.size(26), height: scale.size(24))
                                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1528,50 +1529,51 @@ struct PermissionAlertCard: View {
                     }
 
                     Text(prompt.agent.rawValue.uppercased())
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: scale.size(9.5), weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.inkSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, scale.spacing(6))
+                        .padding(.vertical, scale.spacing(2))
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
 
-                HStack(spacing: 5) {
+                HStack(spacing: scale.spacing(5)) {
                     Image(systemName: "exclamationmark.shield.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: scale.size(11)))
                         .foregroundStyle(palette.blocked)
                     Text("\(statusTitle) • \(prompt.paneId)")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: scale.size(11), weight: .bold))
                         .foregroundStyle(palette.blocked)
-                        .lineLimit(1)
+                        .lineLimit(scale.lines(1))
                 }
             } else {
-                HStack(spacing: 6) {
+                HStack(spacing: scale.spacing(6)) {
                     Image(systemName: "exclamationmark.shield.fill")
                         .foregroundStyle(palette.blocked)
                     Text("\(statusTitle) • \(prompt.paneId)")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: scale.size(12), weight: .bold))
                         .foregroundStyle(palette.blocked)
                     if prompt.local {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: scale.size(10), weight: .semibold))
                             .foregroundStyle(palette.inkTertiary)
                     }
                     Spacer()
                     Text(prompt.agent.rawValue.uppercased())
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(.system(size: scale.size(10), weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.inkSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, scale.spacing(6))
+                        .padding(.vertical, scale.spacing(2))
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
             }
 
             Text(prompt.promptText)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.system(size: scale.size(11.5), design: .monospaced))
                 .foregroundStyle(palette.inkPrimary)
-                .lineLimit(compact ? 6 : 8)
+                // Larger text is never cut off sooner beside the answers: it takes the lines it needs.
+                .lineLimit(scale == .standard ? (compact ? 6 : 8) : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(9)
+                .padding(scale.spacing(9))
                 .background(palette.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1579,29 +1581,29 @@ struct PermissionAlertCard: View {
                 )
 
             if usesStructuredOptions {
-                VStack(spacing: 7) {
+                VStack(spacing: scale.spacing(7)) {
                     ForEach(prompt.resolvedOptions) { option in
                         Button {
                             submitOption(option)
                         } label: {
-                            HStack(alignment: .center, spacing: 10) {
+                            HStack(alignment: .center, spacing: scale.spacing(10)) {
                                 Text(option.key)
-                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    .font(.system(size: scale.size(12), weight: .bold, design: .monospaced))
                                     .foregroundStyle(option.selected == true ? .black : palette.accent)
-                                    .frame(minWidth: 26, minHeight: 26)
+                                    .frame(minWidth: scale.size(26), minHeight: scale.size(26))
                                     .background(
                                         option.selected == true ? palette.accent : palette.accent.opacity(0.16),
                                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     )
 
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: scale.spacing(2)) {
                                     Text(option.label)
-                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .font(.system(size: scale.size(13.5), weight: .semibold))
                                         .foregroundStyle(palette.inkPrimary)
                                         .multilineTextAlignment(.leading)
                                     if let desc = option.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
                                         Text(desc)
-                                            .font(.system(size: 11.5))
+                                            .font(.system(size: scale.size(11.5)))
                                             .foregroundStyle(palette.inkSecondary)
                                             .multilineTextAlignment(.leading)
                                     }
@@ -1613,12 +1615,12 @@ struct PermissionAlertCard: View {
                                     ProgressView().controlSize(.mini)
                                 } else {
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.system(size: scale.size(11), weight: .semibold))
                                         .foregroundStyle(palette.inkTertiary)
                                 }
                             }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 10)
+                            .padding(.horizontal, scale.spacing(11))
+                            .padding(.vertical, scale.spacing(10))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(
@@ -1633,7 +1635,7 @@ struct PermissionAlertCard: View {
                         .disabled(isResponding)
                     }
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: scale.spacing(8)) {
                         if prompt.supportsOtherReply {
                             Button {
                                 DeskHaptics.light()
@@ -1641,15 +1643,15 @@ struct PermissionAlertCard: View {
                                     showOtherInput.toggle()
                                 }
                             } label: {
-                                HStack(spacing: 5) {
+                                HStack(spacing: scale.spacing(5)) {
                                     Image(systemName: "keyboard")
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.system(size: scale.size(11.5), weight: .semibold))
                                     Text("Other")
-                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .font(.system(size: scale.size(12.5), weight: .semibold))
                                 }
                                 .foregroundStyle(palette.inkPrimary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, scale.spacing(12))
+                                .padding(.vertical, scale.spacing(8))
                                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1666,15 +1668,15 @@ struct PermissionAlertCard: View {
                             Button {
                                 onOpenTerminal()
                             } label: {
-                                HStack(spacing: 4) {
+                                HStack(spacing: scale.spacing(4)) {
                                     Image(systemName: "terminal")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.system(size: scale.size(11), weight: .semibold))
                                     Text("Terminal")
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.system(size: scale.size(11.5), weight: .semibold))
                                 }
                                 .foregroundStyle(palette.inkSecondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, scale.spacing(9))
+                                .padding(.vertical, scale.spacing(8))
                                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1687,94 +1689,30 @@ struct PermissionAlertCard: View {
                 }
                 .opacity(isResponding ? 0.55 : 1.0)
             } else if prompt.kind == .approval || !compact {
-                HStack(spacing: compact ? 6 : 7) {
-                    if prompt.kind == .approval {
-                        Button {
-                            submit("allow_once")
-                        } label: {
-                            Text(isResponding ? "Sending..." : "Allow Once")
-                                .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, compact ? 9 : 11)
-                                .padding(.vertical, 7)
-                                .background(palette.working, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
-                        .disabled(isResponding)
+                SidebarLine {
+                    HStack(spacing: scale.spacing(compact ? 6 : 7)) {
+                        answerButtons
 
-                        Button {
-                            submit("allow_always")
-                        } label: {
-                            Text("Always")
-                                .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
-                                .lineLimit(1)
-                                .foregroundStyle(palette.inkPrimary)
-                                .padding(.horizontal, compact ? 9 : 10)
-                                .padding(.vertical, 7)
-                                .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(palette.hairlineStrong, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
-                        .disabled(isResponding)
+                        Spacer(minLength: 2)
 
-                        Button {
-                            submit("deny")
-                        } label: {
-                            Text("Deny")
-                                .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
-                                .lineLimit(1)
-                                .foregroundStyle(palette.blocked)
-                                .padding(.horizontal, compact ? 9 : 10)
-                                .padding(.vertical, 7)
-                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(palette.blocked.opacity(0.35), lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
-                        .disabled(isResponding)
+                        if !compact { terminalButton }
                     }
-
-                    Spacer(minLength: 2)
-
-                    if !compact {
-                        Button {
-                            onOpenTerminal()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "terminal")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text("Terminal")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            .foregroundStyle(palette.inkSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 7)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.hairline, lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(ScalePressButtonStyle())
+                } stacked: {
+                    VStack(alignment: .leading, spacing: scale.spacing(6)) {
+                        answerButtons
+                        if !compact { terminalButton }
                     }
                 }
                 .opacity(isResponding ? 0.55 : 1.0)
             }
 
             if !usesStructuredOptions || showOtherInput {
-                HStack(spacing: 7) {
+                HStack(spacing: scale.spacing(7)) {
                     TextField(usesStructuredOptions ? "Type custom reply..." : "Custom reply or choice (1, 2, 3)...", text: $customReply)
-                        .font(.system(size: 12))
+                        .font(.system(size: scale.size(12)))
                         .foregroundStyle(palette.inkPrimary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, scale.spacing(9))
+                        .padding(.vertical, scale.spacing(6))
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1788,10 +1726,10 @@ struct PermissionAlertCard: View {
                     Button("Send") {
                         submitCustom()
                     }
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: scale.size(12), weight: .semibold))
                     .foregroundStyle(customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? palette.inkTertiary : .black)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, scale.spacing(10))
+                    .padding(.vertical, scale.spacing(6))
                     .background(
                         customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? palette.surfaceMuted : palette.accent,
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1802,7 +1740,7 @@ struct PermissionAlertCard: View {
                 .opacity(isResponding ? 0.55 : 1.0)
             }
         }
-        .padding(12)
+        .padding(scale.spacing(12))
         .background(palette.blocked.opacity(0.11), in: RoundedRectangle(cornerRadius: compact ? 13 : 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: compact ? 13 : 14, style: .continuous)
@@ -1810,12 +1748,90 @@ struct PermissionAlertCard: View {
         )
     }
 
+    private var terminalButton: some View {
+        Button {
+            onOpenTerminal()
+        } label: {
+            HStack(spacing: scale.spacing(4)) {
+                Image(systemName: "terminal")
+                    .font(.system(size: scale.size(11), weight: .semibold))
+                Text("Terminal")
+                    .font(.system(size: scale.size(11.5), weight: .semibold))
+            }
+            .foregroundStyle(palette.inkSecondary)
+            .padding(.horizontal, scale.spacing(9))
+            .padding(.vertical, scale.spacing(7))
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(palette.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(ScalePressButtonStyle())
+    }
+
+    @ViewBuilder
+    private var answerButtons: some View {
+        if prompt.kind == .approval {
+            Button {
+                submit("allow_once")
+            } label: {
+                Text(isResponding ? "Sending..." : "Allow Once")
+                    .font(.system(size: scale.size(compact ? 11.5 : 12), weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, scale.spacing(compact ? 9 : 11))
+                    .padding(.vertical, scale.spacing(7))
+                    .background(palette.working, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(ScalePressButtonStyle())
+            .disabled(isResponding)
+
+            Button {
+                submit("allow_always")
+            } label: {
+                Text("Always")
+                    .font(.system(size: scale.size(compact ? 11.5 : 12), weight: .semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(palette.inkPrimary)
+                    .padding(.horizontal, scale.spacing(compact ? 9 : 10))
+                    .padding(.vertical, scale.spacing(7))
+                    .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.hairlineStrong, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(ScalePressButtonStyle())
+            .disabled(isResponding)
+
+            Button {
+                submit("deny")
+            } label: {
+                Text("Deny")
+                    .font(.system(size: scale.size(compact ? 11.5 : 12), weight: .semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(palette.blocked)
+                    .padding(.horizontal, scale.spacing(compact ? 9 : 10))
+                    .padding(.vertical, scale.spacing(7))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(palette.blocked.opacity(0.35), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(ScalePressButtonStyle())
+            .disabled(isResponding)
+        }
+    }
+
     private var spaceBadgePill: some View {
         Text(prompt.spaceLabel)
-            .font(.system(size: 10.5, weight: .bold))
+            .font(.system(size: scale.size(10.5), weight: .bold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
+            .padding(.horizontal, scale.spacing(7))
+            .padding(.vertical, scale.spacing(2.5))
             .background(palette.blocked, in: Capsule())
             .lineLimit(1)
     }

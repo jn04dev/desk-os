@@ -25,6 +25,9 @@ enum AgendaMetrics {
     static let corner: CGFloat = 12
     static let cardOpacity = 1.0
     #endif
+
+    /// Puts the first line of a title level with the checkbox beside it.
+    static func titleTop(_ scale: SidebarFontScale) -> CGFloat { (scale.size(target) - scale.size(title) * 1.25) / 2 }
 }
 
 /// One section: a header that folds it, and what it holds.
@@ -35,13 +38,14 @@ struct AgendaSectionCard<Content: View>: View {
     @Binding var isExpanded: Bool
     @ViewBuilder let content: Content
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { isExpanded.toggle() } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: scale.spacing(6)) {
                     AgendaChevron(isExpanded: isExpanded)
-                    Circle().fill(tint).frame(width: 6, height: 6)
+                    Circle().fill(tint).frame(width: scale.size(6), height: scale.size(6))
                     Text(title)
                         .foregroundStyle(palette.inkSecondary)
                     Text(countText)
@@ -49,10 +53,10 @@ struct AgendaSectionCard<Content: View>: View {
                         .foregroundStyle(tint)
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: AgendaMetrics.header, weight: .bold, design: .monospaced))
+                .font(.system(size: scale.size(AgendaMetrics.header), weight: .bold, design: .monospaced))
                 .lineLimit(1)
-                .padding(.horizontal, AgendaMetrics.padding)
-                .frame(minHeight: AgendaMetrics.target + 4)
+                .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+                .frame(minHeight: scale.size(AgendaMetrics.target + 4))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -61,7 +65,8 @@ struct AgendaSectionCard<Content: View>: View {
             .agendaMark("header:\(title)")
             if isExpanded { content }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // With a minimum, so that a wrapped line that measures a point too much never makes the section wider.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(
             palette.surfaceElevated.opacity(AgendaMetrics.cardOpacity),
             in: RoundedRectangle(cornerRadius: AgendaMetrics.corner, style: .continuous)
@@ -77,12 +82,13 @@ struct AgendaSectionCard<Content: View>: View {
 struct AgendaChevron: View {
     let isExpanded: Bool
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-            .font(.system(size: AgendaMetrics.header - 1.5, weight: .bold))
+            .font(.system(size: scale.size(AgendaMetrics.header - 1.5), weight: .bold))
             .foregroundStyle(palette.inkTertiary)
-            .frame(width: AgendaMetrics.header)
+            .frame(width: scale.size(AgendaMetrics.header))
     }
 }
 
@@ -114,19 +120,20 @@ struct AgendaNeedsYouSection<Rows: View>: View {
 struct AgendaQuietLine: View {
     let text: String
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         Text(text)
-            .font(.system(size: SharedMetrics.body - 1))
+            .font(.system(size: scale.size(SharedMetrics.body - 1)))
             .foregroundStyle(palette.inkTertiary)
-            .padding(.horizontal, AgendaMetrics.padding)
-            .padding(.bottom, AgendaMetrics.padding)
+            .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+            .padding(.bottom, scale.spacing(AgendaMetrics.padding))
     }
 }
 
 // MARK: - Where things are
 
-/// Tells a layout test where the marked parts of the real Agenda stand, and lets it press the buttons among
+/// Tells a layout test where the marked parts of the real Agenda or Spaces sidebar stand, and lets it press the buttons among
 /// them where it can send no clicks (the iOS harness). The apps never set it.
 struct AgendaMarkReporter {
     /// `view` tells apart two views with one name, as when a row moves to another section: the new one can

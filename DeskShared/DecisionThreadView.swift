@@ -65,15 +65,16 @@ struct DecisionThreadContent: View {
     let thread: DecisionThread
     let changes: [DecisionChange]
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: scale.spacing(10)) {
             if !changes.isEmpty { changeList }
             if !thread.facts.isEmpty { factStrip }
             ForEach(thread.messages) { message in bubble(message) }
             if thread.awaitingReply {
                 Text("The agent has not answered yet")
-                    .font(.system(size: SharedMetrics.caption))
+                    .font(.system(size: scale.size(SharedMetrics.caption)))
                     .foregroundStyle(palette.inkTertiary)
             }
         }
@@ -81,40 +82,49 @@ struct DecisionThreadContent: View {
     }
 
     private var changeList: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: scale.spacing(3)) {
             title("SINCE YOU LOOKED", palette.accent)
             ForEach(changes) { change in
                 Text(change.text)
-                    .font(.system(size: SharedMetrics.body))
+                    .font(.system(size: scale.size(SharedMetrics.body)))
                     .foregroundStyle(palette.inkPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(scale.spacing(8))
         .background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
     private var factStrip: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: scale.spacing(4)) {
             title(checkedText, palette.inkTertiary)
             ForEach(thread.facts) { fact in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Circle().fill(color(for: fact.tone)).frame(width: 6, height: 6)
-                    Text(fact.label)
-                        .foregroundStyle(palette.inkTertiary)
-                        .frame(width: SharedMetrics.body * 7.5, alignment: .leading)
-                    Text(fact.value)
-                        .foregroundStyle(palette.inkPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                let dot = Circle().fill(color(for: fact.tone)).frame(width: scale.size(6), height: scale.size(6))
+                let label = Text(fact.label).foregroundStyle(palette.inkTertiary)
+                let value = Text(fact.value).foregroundStyle(palette.inkPrimary).fixedSize(horizontal: false, vertical: true)
+                SidebarLine {
+                    HStack(alignment: .firstTextBaseline, spacing: scale.spacing(6)) {
+                        dot
+                        label.frame(width: scale.size(SharedMetrics.body) * 7.5, alignment: .leading)
+                        value
+                    }
+                } stacked: {
+                    HStack(alignment: .firstTextBaseline, spacing: scale.spacing(6)) {
+                        dot
+                        VStack(alignment: .leading, spacing: scale.spacing(1)) {
+                            label
+                            value
+                        }
+                    }
                 }
-                .font(.system(size: SharedMetrics.body))
+                .font(.system(size: scale.size(SharedMetrics.body)))
                 .accessibilityElement(children: .combine)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(scale.spacing(8))
         .background(palette.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
@@ -127,16 +137,16 @@ struct DecisionThreadContent: View {
 
     private func bubble(_ message: DecisionMessage) -> some View {
         let isPerson = message.from == .person
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: scale.spacing(2)) {
             title(isPerson ? "YOU" : "AGENT", palette.inkTertiary)
             Text(message.text)
-                .font(.system(size: SharedMetrics.body))
+                .font(.system(size: scale.size(SharedMetrics.body)))
                 .foregroundStyle(palette.inkPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(scale.spacing(8))
         .background(
             isPerson ? palette.voiceActive.opacity(0.12) : palette.surfaceElevated,
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -146,7 +156,7 @@ struct DecisionThreadContent: View {
 
     private func title(_ text: String, _ color: Color) -> some View {
         Text(text)
-            .font(.system(size: SharedMetrics.caption - 0.5, weight: .bold))
+            .font(.system(size: scale.size(SharedMetrics.caption - 0.5), weight: .bold))
             .tracking(0.6)
             .foregroundStyle(color)
     }
@@ -169,9 +179,10 @@ struct DecisionComposerView: View {
     let onSteer: (@MainActor (String) async -> Bool)?
     let onAnswer: @MainActor (String) async -> Bool
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: scale.spacing(6)) {
             TextField(
                 onSteer == nil ? "Type your answer" : "Ask or steer the agent, or type your answer",
                 text: Binding(get: { composer.text }, set: { composer.edit($0) }),
@@ -179,38 +190,47 @@ struct DecisionComposerView: View {
             )
             .textFieldStyle(.plain)
             .lineLimit(1...6)
-            .font(.system(size: SharedMetrics.body + 0.5))
+            .font(.system(size: scale.size(SharedMetrics.body + 0.5)))
             .foregroundStyle(palette.inkPrimary)
-            .padding(8)
+            .padding(scale.spacing(8))
             .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairlineStrong, lineWidth: 1))
             .disabled(composer.isSending)
 
-            HStack(spacing: 8) {
-                if let onSteer {
-                    button("Send to Agent", tint: palette.voiceActive, help: "The decision stays open") {
-                        await composer.send(onSteer)
-                    }
+            SidebarLine {
+                HStack(spacing: scale.spacing(8)) {
+                    sendButtons
+                    Spacer(minLength: 0)
                 }
-                button("Answer with This", tint: palette.accent, help: "Records this text as your decision") {
-                    await composer.send(onAnswer)
-                }
-                if composer.isSending { ProgressView().controlSize(.small) }
-                Spacer(minLength: 0)
+            } stacked: {
+                VStack(alignment: .leading, spacing: scale.spacing(6)) { sendButtons }
             }
             .disabled(!composer.canSend)
             .opacity(composer.canSend || composer.isSending ? 1 : 0.45)
         }
     }
 
+    @ViewBuilder
+    private var sendButtons: some View {
+        if let onSteer {
+            button("Send to Agent", tint: palette.voiceActive, help: "The decision stays open") {
+                await composer.send(onSteer)
+            }
+        }
+        button("Answer with This", tint: palette.accent, help: "Records this text as your decision") {
+            await composer.send(onAnswer)
+        }
+        if composer.isSending { ProgressView().controlSize(.small) }
+    }
+
     private func button(_ title: String, tint: Color, help: String, action: @escaping @MainActor () async -> Void) -> some View {
         Button { Task { await action() } } label: {
             Text(title)
-                .font(.system(size: SharedMetrics.body, weight: .semibold))
+                .font(.system(size: scale.size(SharedMetrics.body), weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(tint)
-                .padding(.horizontal, 10)
-                .frame(minHeight: SharedMetrics.touchHeight + 2)
+                .padding(.horizontal, scale.spacing(10))
+                .frame(minHeight: scale.size(SharedMetrics.touchHeight + 2))
                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
         }

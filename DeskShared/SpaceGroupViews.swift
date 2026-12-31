@@ -37,12 +37,13 @@ struct RailDropArea<Content: View>: View {
     @ViewBuilder let content: (_ isTargeted: Bool) -> Content
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
     @State private var isTargeted = false
 
     var body: some View {
         if let onDrop {
             let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-            VStack(alignment: .leading, spacing: SharedMetrics.rowSpacing) { content(isTargeted) }
+            VStack(alignment: .leading, spacing: scale.spacing(SharedMetrics.rowSpacing)) { content(isTargeted) }
                 .background(palette.accent.opacity(isTargeted ? 0.10 : 0), in: shape)
                 .overlay { shape.strokeBorder(palette.accent.opacity(isTargeted ? 0.75 : 0), lineWidth: 1.5).allowsHitTesting(false) }
                 .contentShape(Rectangle())
@@ -94,6 +95,7 @@ struct SpaceGroupSectionView<Row: View>: View {
     @ViewBuilder let row: (_ spaceKey: String) -> Row
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         RailDropArea(target: .group(id: group.id), onDrop: actions?.drop) { _ in
@@ -101,11 +103,11 @@ struct SpaceGroupSectionView<Row: View>: View {
             if !isCollapsed {
                 if group.spaceKeys.isEmpty {
                     Text("Move a Space here")
-                        .font(.system(size: SharedMetrics.body))
+                        .font(.system(size: scale.size(SharedMetrics.body)))
                         .foregroundStyle(palette.inkTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, scale.spacing(10))
+                        .padding(.vertical, scale.spacing(4))
                 } else {
                     ForEach(group.spaceKeys, id: \.self) { row($0) }
                 }
@@ -123,22 +125,22 @@ struct SpaceGroupSectionView<Row: View>: View {
             if actions != nil {
                 Menu { menuItems } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: scale.size(13), weight: .semibold))
                         .foregroundStyle(palette.inkTertiary)
-                        .frame(width: 44, height: SharedMetrics.touchHeight)
+                        .frame(width: scale.size(44), height: scale.size(SharedMetrics.touchHeight))
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Actions for \(group.name)")
             }
             #endif
         }
-        .padding(.top, 5)
+        .padding(.top, scale.size(5))
         .modifier(RailDrag(item: actions == nil ? nil : .group(id: group.id)) {
             Text(group.name)
-                .font(.system(size: SharedMetrics.body, weight: .semibold))
+                .font(.system(size: scale.size(SharedMetrics.body), weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, scale.spacing(10))
+                .padding(.vertical, scale.spacing(6))
                 .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         })
         #if os(macOS)
@@ -147,24 +149,24 @@ struct SpaceGroupSectionView<Row: View>: View {
     }
 
     private var label: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: scale.spacing(5)) {
             Text(group.name)
-                .font(.system(size: SharedMetrics.caption + 0.5, weight: .semibold))
+                .font(.system(size: scale.size(SharedMetrics.caption + 0.5), weight: .semibold))
                 .foregroundStyle(palette.inkSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text("\(group.spaceKeys.count)")
-                .font(.system(size: SharedMetrics.caption, weight: .medium).monospacedDigit())
+                .font(.system(size: scale.size(SharedMetrics.caption), weight: .medium).monospacedDigit())
             Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                .font(.system(size: SharedMetrics.caption - 2, weight: .bold))
+                .font(.system(size: scale.size(SharedMetrics.caption - 2), weight: .bold))
             if isCollapsed, group.unreadCount > 0 {
-                Circle().fill(palette.working).frame(width: 6, height: 6)
+                Circle().fill(palette.working).frame(width: scale.size(6), height: scale.size(6))
             }
             Spacer(minLength: 0)
         }
         .foregroundStyle(palette.inkTertiary)
-        .padding(.horizontal, 10)
-        .frame(minHeight: SharedMetrics.touchHeight)
+        .padding(.horizontal, scale.spacing(10))
+        .frame(minHeight: scale.size(SharedMetrics.touchHeight))
         .contentShape(Rectangle())
     }
 
@@ -244,13 +246,14 @@ struct SpaceGroupTag: View {
     /// It is there because it needs the person, and not because it is pinned or settled.
     let isWaiting: Bool
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: scale.spacing(3)) {
             Image(systemName: "folder")
-                .font(.system(size: SharedMetrics.caption - 2, weight: .semibold))
+                .font(.system(size: scale.size(SharedMetrics.caption - 2), weight: .semibold))
             Text(name)
-                .font(.system(size: SharedMetrics.caption, weight: .medium))
+                .font(.system(size: scale.size(SharedMetrics.caption), weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }

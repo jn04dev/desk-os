@@ -61,6 +61,8 @@ struct MacAgendaRail: View {
     /// Opens once the calendar is gone, as a view shows one sheet at a time.
     @State private var sheetAfterCalendar: MacAgendaSheet?
 
+    private var scale: SidebarFontScale { store.agendaSidebarFontScale }
+
     var body: some View {
         let _ = DeskBodyRunCounter.tick("MacAgendaRail")
         let agenda = store.chrome.agenda
@@ -68,7 +70,7 @@ struct MacAgendaRail: View {
         VStack(spacing: 0) {
             railHeader
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: scale.spacing(10)) {
                     AgendaNeedsYouSection(store: store, isExpanded: $router.isAgendaNeedsYouExpanded) {
                         ForEach(agenda.permissions) { permissionRow($0) }
                         MacApprovalsStack(store: store)
@@ -89,7 +91,7 @@ struct MacAgendaRail: View {
                         onOpenSpace: openSpace
                     )
                 }
-                .padding(10)
+                .padding(scale.spacing(10))
             }
 
             if let pending = undoQueue.pending {
@@ -102,6 +104,7 @@ struct MacAgendaRail: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .environment(\.sidebarFontScale, scale)
         .background(palette.surface)
         .onDisappear {
             undoQueue.commitNow()
@@ -223,31 +226,52 @@ struct MacAgendaRail: View {
 
     // MARK: Header
 
+    @ViewBuilder
+    private var railTitle: some View {
+        Image(systemName: "checklist")
+            .font(.system(size: scale.size(12), weight: .semibold))
+            .foregroundStyle(palette.accent)
+        Text("Agenda")
+            .font(.system(size: scale.size(13), weight: .semibold))
+            .foregroundStyle(palette.inkPrimary)
+    }
+
+    @ViewBuilder
+    private var calendarButton: some View {
+        if store.hasSpaceInbox {
+            Button { isCalendarOpen = true } label: {
+                Image(systemName: "calendar")
+                    .font(.system(size: scale.size(12), weight: .semibold))
+                    .foregroundStyle(palette.inkSecondary)
+                    .frame(width: scale.size(24), height: scale.size(22))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open the calendar of settled Spaces")
+            .accessibilityLabel("Calendar")
+        }
+    }
+
     private var railHeader: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "checklist")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.accent)
-            Text("Agenda")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.inkPrimary)
-            Spacer()
-            MacRailVoiceBadge(store: store)
-            if store.hasSpaceInbox {
-                Button { isCalendarOpen = true } label: {
-                    Image(systemName: "calendar")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.inkSecondary)
-                        .frame(width: 24, height: 22)
-                        .contentShape(Rectangle())
+        SidebarLine {
+            HStack(spacing: scale.spacing(7)) {
+                railTitle
+                Spacer()
+                MacRailVoiceBadge(store: store)
+                calendarButton
+            }
+        } stacked: {
+            VStack(alignment: .leading, spacing: scale.spacing(4)) {
+                HStack(spacing: scale.spacing(7)) {
+                    railTitle
+                    Spacer()
+                    calendarButton
                 }
-                .buttonStyle(.plain)
-                .help("Open the calendar of settled Spaces")
-                .accessibilityLabel("Calendar")
+                MacRailVoiceBadge(store: store)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, scale.spacing(12))
+        .padding(.vertical, scale.spacing(10))
         .overlay(alignment: .bottom) { Rectangle().fill(palette.hairline).frame(height: 1) }
     }
 
@@ -257,14 +281,14 @@ struct MacAgendaRail: View {
         let actionID = "permission:\(prompt.id)"
         let isBusy = inFlightActionIDs.contains(actionID)
         let isPending = undoQueue.isPending(targetID: actionID)
-        return HStack(alignment: .top, spacing: 7) {
+        return HStack(alignment: .top, spacing: scale.spacing(7)) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: scale.size(10), weight: .semibold))
                 .foregroundStyle(palette.blocked)
-                .padding(.top, 2)
+                .padding(.top, scale.size(2))
             MacPermissionPreview(prompt: prompt) { needsReview in
                 Text("\(prompt.spaceLabel) · \(prompt.agent.rawValue.uppercased())")
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: scale.size(9.5), design: .monospaced))
                     .foregroundStyle(palette.inkTertiary)
                     .lineLimit(1)
                 if isPending {
@@ -303,7 +327,7 @@ struct MacAgendaRail: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(8)
+        .padding(scale.spacing(8))
         .help(prompt.promptText)
         .contentShape(Rectangle())
         .onTapGesture { sheet = .row(.permission(prompt)) }
@@ -315,24 +339,24 @@ struct MacAgendaRail: View {
         let isPending = undoQueue.isPending(targetID: actionID)
         let canAnswer = card.status == .open && !(card.local && !store.isLocalLoopbackSession)
         let canApprove = canAnswer && !(card.yesDefault?.isEmpty ?? true)
-        return HStack(alignment: .top, spacing: 7) {
+        return HStack(alignment: .top, spacing: scale.spacing(7)) {
             Image(systemName: "questionmark.circle.fill")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: scale.size(10.5), weight: .semibold))
                 .foregroundStyle(palette.accent)
-                .padding(.top, 1.5)
-            VStack(alignment: .leading, spacing: 5) {
+                .padding(.top, scale.size(1.5))
+            VStack(alignment: .leading, spacing: scale.spacing(5)) {
                 Text(MarkdownFeedSegment.previewText(of: card.question))
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: scale.size(11), weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
-                    .lineLimit(3)
+                    .lineLimit(scale.lines(3))
                 if !card.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, card.text != card.question {
                     Text(MarkdownFeedSegment.previewText(of: card.text))
-                        .font(.system(size: 10.5))
+                        .font(.system(size: scale.size(10.5)))
                         .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(3)
+                        .lineLimit(scale.lines(3))
                 }
                 Text(card.space)
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: scale.size(9.5), design: .monospaced))
                     .foregroundStyle(palette.inkTertiary)
                     .lineLimit(1)
                 if isPending {
@@ -366,17 +390,17 @@ struct MacAgendaRail: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(8)
+        .padding(scale.spacing(8))
         .help(card.text.isEmpty ? card.question : "\(card.question)\n\n\(card.text)")
         .contentShape(Rectangle())
         .onTapGesture { sheet = .row(.decision(card)) }
     }
 
     private var pendingRowNote: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: scale.spacing(6)) {
             ProgressView().controlSize(.mini)
             Text("Sending shortly")
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: scale.size(10), weight: .medium))
                 .foregroundStyle(palette.inkSecondary)
             Spacer(minLength: 4)
             railActionButton("Undo", tint: palette.accent, prominent: true) {
@@ -393,26 +417,37 @@ struct MacAgendaRail: View {
         send: @escaping @MainActor (String) async -> Bool
     ) -> some View {
         let draft = responseDrafts[actionID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return HStack(spacing: 6) {
-            TextField(placeholder, text: responseBinding(for: actionID))
-                .textFieldStyle(.plain)
-                .font(.system(size: 10.5))
-                .foregroundStyle(palette.inkPrimary)
-                .padding(.horizontal, 6)
-                .frame(minHeight: 24)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .disabled(!isEnabled)
-            railActionButton("Send", tint: palette.accent) {
-                let text = responseDrafts[actionID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard isEnabled, !text.isEmpty else { return }
-                runAction(id: actionID, failure: failure) {
-                    await send(text)
-                } onSuccess: {
-                    // The reply is delivered: drop its draft so the map does not grow per prompt.
-                    responseDrafts.removeValue(forKey: actionID)
-                }
+        // About what the placeholder needs. Fixed, so that typing never moves the button to another line.
+        let room = scale == .standard ? nil : CGFloat(placeholder.count) * scale.size(10.5) * 0.5 + 2 * scale.spacing(6)
+        let field = TextField(placeholder, text: responseBinding(for: actionID))
+            .textFieldStyle(.plain)
+            .font(.system(size: scale.size(10.5)))
+            .foregroundStyle(palette.inkPrimary)
+            .padding(.horizontal, scale.spacing(6))
+            .frame(idealWidth: room, minHeight: scale.size(24))
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .disabled(!isEnabled)
+        let button = railActionButton("Send", tint: palette.accent) {
+            let text = responseDrafts[actionID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard isEnabled, !text.isEmpty else { return }
+            runAction(id: actionID, failure: failure) {
+                await send(text)
+            } onSuccess: {
+                // The reply is delivered: drop its draft so the map does not grow per prompt.
+                responseDrafts.removeValue(forKey: actionID)
             }
-            .disabled(!isEnabled || draft.isEmpty)
+        }
+        .disabled(!isEnabled || draft.isEmpty)
+        return SidebarLine {
+            HStack(spacing: scale.spacing(6)) {
+                field
+                button
+            }
+        } stacked: {
+            VStack(alignment: .trailing, spacing: scale.spacing(6)) {
+                field
+                button
+            }
         }
     }
 
@@ -505,6 +540,7 @@ private struct MacRailLiveWorkSection: View {
     @Binding var expanded: Bool
     let onOpenSpace: (String) -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         let liveWork = store.chrome.liveWork
@@ -526,15 +562,15 @@ private struct MacRailLiveWorkSection: View {
                             Rectangle()
                                 .fill(palette.hairline)
                                 .frame(height: 1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, scale.spacing(8))
+                                .padding(.vertical, scale.spacing(4))
                         }
                         Text("COMPLETED TODAY")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .font(.system(size: scale.size(8.5), weight: .bold, design: .monospaced))
                             .foregroundStyle(palette.inkTertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.top, liveWork.inMotion.isEmpty ? 2 : 4)
-                            .padding(.bottom, 2)
+                            .padding(.horizontal, scale.spacing(8))
+                            .padding(.top, scale.spacing(liveWork.inMotion.isEmpty ? 2 : 4))
+                            .padding(.bottom, scale.spacing(2))
 
                         ForEach(liveWork.finishedToday) { item in
                             finishedRow(item)
@@ -550,38 +586,38 @@ private struct MacRailLiveWorkSection: View {
         Button {
             onOpenSpace(item.spaceKey)
         } label: {
-            HStack(alignment: .top, spacing: 7) {
+            HStack(alignment: .top, spacing: scale.spacing(7)) {
                 Circle()
                     .fill(dotColor(for: item.state))
-                    .frame(width: 7, height: 7)
-                    .padding(.top, 4)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    .frame(width: scale.size(7), height: scale.size(7))
+                    .padding(.top, scale.size(4))
+                VStack(alignment: .leading, spacing: scale.spacing(3)) {
+                    HStack(alignment: .firstTextBaseline, spacing: scale.spacing(5)) {
                         Text(item.label)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: scale.size(11), weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                            .lineLimit(1)
+                            .sidebarNameLines(item.label, scale)
                         Spacer(minLength: 4)
                         if let tag = rowTag(for: item) {
                             Text(tag.text)
-                                .font(.system(size: 9, design: .monospaced))
+                                .font(.system(size: scale.size(9), design: .monospaced))
                                 .foregroundStyle(tag.tint)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
+                                .padding(.horizontal, scale.spacing(4))
+                                .padding(.vertical, scale.spacing(1))
                                 .background(tag.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                     }
                     Text(item.activitySummary)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: scale.size(10.5)))
                         .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(2)
+                        .lineLimit(scale.lines(2))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, scale.spacing(8))
+            .padding(.vertical, scale.spacing(6))
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -593,34 +629,34 @@ private struct MacRailLiveWorkSection: View {
         Button {
             onOpenSpace(item.spaceKey)
         } label: {
-            HStack(alignment: .top, spacing: 7) {
+            HStack(alignment: .top, spacing: scale.spacing(7)) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: scale.size(10), weight: .semibold))
                     .foregroundStyle(palette.working)
-                    .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    .padding(.top, scale.size(2))
+                VStack(alignment: .leading, spacing: scale.spacing(2)) {
+                    HStack(alignment: .firstTextBaseline, spacing: scale.spacing(5)) {
                         Text(item.label)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: scale.size(10.5), weight: .medium))
                             .foregroundStyle(palette.inkPrimary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if let finishedAt = item.finishedAt {
                             TimelineView(.periodic(from: .now, by: 60)) { context in
                                 Text(DeskLiveWorkSummary.compactRelativeTime(since: finishedAt, now: context.date))
-                                    .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
+                                    .font(.system(size: scale.size(9.5), design: .monospaced).monospacedDigit())
                                     .foregroundStyle(palette.inkTertiary)
                             }
                         }
                     }
                     Text(item.activitySummary)
-                        .font(.system(size: 10))
+                        .font(.system(size: scale.size(10)))
                         .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
+                        .lineLimit(scale.lines(1))
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, scale.spacing(8))
+            .padding(.vertical, scale.spacing(5))
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -652,14 +688,15 @@ private struct MacRailLiveWorkSection: View {
 private struct MacRailVoiceBadge: View {
     let store: DeskStore
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         if store.voice.isOpen {
             Text("ATHENA LIVE")
-                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                .font(.system(size: scale.size(8.5), weight: .bold, design: .monospaced))
                 .foregroundStyle(palette.voiceActive)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
+                .padding(.horizontal, scale.spacing(5))
+                .padding(.vertical, scale.spacing(2))
                 .background(palette.voiceActive.opacity(0.14), in: Capsule())
         }
     }
@@ -673,26 +710,27 @@ private struct MacAgendaUndoToast: View {
     let onUndo: () -> Void
     let onSendNow: () -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
     @State private var keyMonitor: Any?
 
     var body: some View {
         // A long label gets a line of its own in a narrow rail.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: scale.spacing(8)) {
                 status
                 Spacer(minLength: 6)
                 buttons
             }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) { status }
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: scale.spacing(6)) {
+                HStack(spacing: scale.spacing(8)) { status }
+                HStack(spacing: scale.spacing(8)) {
                     Spacer(minLength: 0)
                     buttons
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, scale.spacing(12))
+        .padding(.vertical, scale.spacing(8))
         .background(palette.surfaceElevated)
         .overlay(alignment: .top) {
             Rectangle().fill(palette.accent.opacity(0.45)).frame(height: 1)
@@ -705,7 +743,7 @@ private struct MacAgendaUndoToast: View {
     private var status: some View {
         ProgressView().controlSize(.small)
         Text(pending.label)
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(.system(size: scale.size(11.5), weight: .semibold))
             .foregroundStyle(palette.inkPrimary)
             .lineLimit(1)
             .truncationMode(.tail)
@@ -715,10 +753,10 @@ private struct MacAgendaUndoToast: View {
     private var buttons: some View {
         Button(action: onSendNow) {
             Text("Send now")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: scale.size(11), weight: .semibold))
                 .foregroundStyle(palette.inkSecondary)
-                .padding(.horizontal, 8)
-                .frame(minHeight: 24)
+                .padding(.horizontal, scale.spacing(8))
+                .frame(minHeight: scale.size(24))
                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -728,18 +766,18 @@ private struct MacAgendaUndoToast: View {
         }
         .buttonStyle(.plain)
         Button(action: onUndo) {
-            HStack(spacing: 4) {
+            HStack(spacing: scale.spacing(4)) {
                 Text("Undo")
                 Text("Esc")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
+                    .font(.system(size: scale.size(9), weight: .bold, design: .monospaced))
+                    .padding(.horizontal, scale.spacing(4))
+                    .padding(.vertical, scale.spacing(1))
                     .background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
             }
-            .font(.system(size: 11, weight: .bold))
+            .font(.system(size: scale.size(11), weight: .bold))
             .foregroundStyle(.black)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 24)
+            .padding(.horizontal, scale.spacing(10))
+            .frame(minHeight: scale.size(24))
             .background(palette.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }

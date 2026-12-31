@@ -15,6 +15,10 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
     public var liveVoiceVolume: Double
     /// Mac only: the floating Needs You panel over other apps.
     public var showNeedsYouOverlay: Bool
+    /// The Spaces sidebar of the Mac, and the Spaces list of the iPhone.
+    public var spacesSidebarFontScale: SidebarFontScale
+    /// The Agenda rail of the Mac, and the Agenda of the iPhone.
+    public var agendaSidebarFontScale: SidebarFontScale
 
     public init(
         showSpacePreviewAndBranch: Bool = true,
@@ -23,7 +27,9 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         showSessionMetadataStrip: Bool = true,
         decisionKeyHintsExpanded: Bool = false,
         liveVoiceVolume: Double = DeskFeatureSettings.defaultLiveVoiceVolume,
-        showNeedsYouOverlay: Bool = true
+        showNeedsYouOverlay: Bool = true,
+        spacesSidebarFontScale: SidebarFontScale = .standard,
+        agendaSidebarFontScale: SidebarFontScale = .standard
     ) {
         self.showSpacePreviewAndBranch = showSpacePreviewAndBranch
         self.showTurnReceipts = showTurnReceipts
@@ -32,6 +38,8 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         self.decisionKeyHintsExpanded = decisionKeyHintsExpanded
         self.liveVoiceVolume = Self.clampedLiveVoiceVolume(liveVoiceVolume)
         self.showNeedsYouOverlay = showNeedsYouOverlay
+        self.spacesSidebarFontScale = spacesSidebarFontScale
+        self.agendaSidebarFontScale = agendaSidebarFontScale
     }
 
     public init(from decoder: Decoder) throws {
@@ -44,6 +52,8 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         let rawVolume = try container.decodeIfPresent(Double.self, forKey: .liveVoiceVolume) ?? Self.defaultLiveVoiceVolume
         self.liveVoiceVolume = Self.clampedLiveVoiceVolume(rawVolume)
         self.showNeedsYouOverlay = try container.decodeIfPresent(Bool.self, forKey: .showNeedsYouOverlay) ?? true
+        self.spacesSidebarFontScale = try container.decodeIfPresent(SidebarFontScale.self, forKey: .spacesSidebarFontScale) ?? .standard
+        self.agendaSidebarFontScale = try container.decodeIfPresent(SidebarFontScale.self, forKey: .agendaSidebarFontScale) ?? .standard
     }
 
     public static func clampedLiveVoiceVolume(_ value: Double) -> Double {
@@ -59,9 +69,14 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         public static let decisionKeyHintsExpanded = "desk.settings.decisionKeyHintsExpanded"
         public static let liveVoiceVolume = "desk.settings.liveVoiceVolume"
         public static let showNeedsYouOverlay = "desk.settings.showNeedsYouOverlay"
+        public static let spacesSidebarFontScale = "desk.settings.spacesSidebarFontScale"
+        public static let agendaSidebarFontScale = "desk.settings.agendaSidebarFontScale"
     }
 
     public static func load(from defaults: UserDefaults) -> DeskFeatureSettings {
+        func fontScale(_ key: String) -> SidebarFontScale {
+            (defaults.object(forKey: key) as? NSNumber).map { SidebarFontScale(nearest: $0.doubleValue) } ?? .standard
+        }
         let previewBranch = defaults.object(forKey: DefaultsKeys.showSpacePreviewAndBranch) != nil
             ? defaults.bool(forKey: DefaultsKeys.showSpacePreviewAndBranch)
             : true
@@ -91,7 +106,9 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
             showSessionMetadataStrip: metadataStrip,
             decisionKeyHintsExpanded: keyHints,
             liveVoiceVolume: voiceVolume,
-            showNeedsYouOverlay: defaults.object(forKey: DefaultsKeys.showNeedsYouOverlay) as? Bool ?? true
+            showNeedsYouOverlay: defaults.object(forKey: DefaultsKeys.showNeedsYouOverlay) as? Bool ?? true,
+            spacesSidebarFontScale: fontScale(DefaultsKeys.spacesSidebarFontScale),
+            agendaSidebarFontScale: fontScale(DefaultsKeys.agendaSidebarFontScale)
         )
     }
 
@@ -103,5 +120,7 @@ public struct DeskFeatureSettings: Codable, Sendable, Equatable {
         defaults.set(decisionKeyHintsExpanded, forKey: DefaultsKeys.decisionKeyHintsExpanded)
         defaults.set(Self.clampedLiveVoiceVolume(liveVoiceVolume), forKey: DefaultsKeys.liveVoiceVolume)
         defaults.set(showNeedsYouOverlay, forKey: DefaultsKeys.showNeedsYouOverlay)
+        defaults.set(spacesSidebarFontScale.rawValue, forKey: DefaultsKeys.spacesSidebarFontScale)
+        defaults.set(agendaSidebarFontScale.rawValue, forKey: DefaultsKeys.agendaSidebarFontScale)
     }
 }
