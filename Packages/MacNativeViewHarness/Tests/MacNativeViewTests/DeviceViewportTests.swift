@@ -213,6 +213,11 @@ final class DeviceViewportTests: XCTestCase {
                 try await self.value("clicks.length ? clicks[0][0] : ''", in: web) == "book"
             }
 
+            // WebKit handles the wheel in step with the display, so a Mac without one cannot check it. CI has one.
+            guard CGMainDisplayID() != 0, CGDisplayIsActive(CGMainDisplayID()) != 0 else {
+                print("NOTE no display: the wheel is not checked")
+                continue
+            }
             let point = try await windowPoint(of: "#book", in: web)
             let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -120, wheel2: 0, wheel3: 0))
             event.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - point.y)
@@ -222,12 +227,7 @@ final class DeviceViewportTests: XCTestCase {
                 web.scrollWheel(with: turn)
                 return try await self.value("wheels.length ? wheels[0] : ''", in: web) == "book"
             }
-            // WebKit moves a page in step with the display, and a Mac without one never moves it.
-            if CGMainDisplayID() != 0, CGDisplayIsActive(CGMainDisplayID()) != 0 {
-                try await wait("the page at \(device.device) scrolls") { try await self.value("scrollY > 0", in: web) == true }
-            } else {
-                print("NOTE no display: scrolling itself is not checked")
-            }
+            try await wait("the page at \(device.device) scrolls") { try await self.value("scrollY > 0", in: web) == true }
         }
     }
 
