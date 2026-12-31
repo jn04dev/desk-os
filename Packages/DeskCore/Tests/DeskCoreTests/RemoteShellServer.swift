@@ -13,6 +13,7 @@ final class RemoteShellServer: HTTPTransport, @unchecked Sendable {
     private var made = 0
     private var gate: Bool?
     private var takesKeys = true
+    private var token = "pairing-token"
     private var refusal: String?
     private var failure: (status: Int, body: String)?
 
@@ -28,6 +29,8 @@ final class RemoteShellServer: HTTPTransport, @unchecked Sendable {
 
     func set(gate: Bool?) { lock.withLock { self.gate = gate } }
     func set(takesKeys: Bool) { lock.withLock { self.takesKeys = takesKeys } }
+    /// Empty for an answer that pairs nothing, whatever else it says.
+    func set(token: String) { lock.withLock { self.token = token } }
     /// The `reason` for every request that needs a proof, whatever proof it brings.
     func refuseProofs(with reason: String?) { lock.withLock { refusal = reason } }
     /// The answer to everything except the requests for a session.
@@ -106,7 +109,8 @@ final class RemoteShellServer: HTTPTransport, @unchecked Sendable {
         case ("POST", "/api/claim"):
             let brings = body["devicePublicKey"] is String && body["biometricPublicKey"] is String
             let kept = brings && takesKeys
-            if kept {
+            let token = lock.withLock { self.token }
+            if kept, !token.isEmpty {
                 try enrol(DeskDeviceKeyBundle(
                     devicePublicKeySPKIBase64: body["devicePublicKey"] as? String,
                     biometricPublicKeySPKIBase64: body["biometricPublicKey"] as? String,
@@ -116,7 +120,7 @@ final class RemoteShellServer: HTTPTransport, @unchecked Sendable {
                 ))
             }
             return (200, """
-            {"ok":true,"token":"pairing-token","device":{"id":"dev-1","label":"Test iPhone","pairedAt":1,"lastUsedAt":1,
+            {"ok":true,"token":"\(token)","device":{"id":"dev-1","label":"Test iPhone","pairedAt":1,"lastUsedAt":1,
             "expiresAt":9999999999999,"hasDeviceKey":\(kept),"hasBiometricKey":\(kept)}}
             """)
         case ("GET", "/api/settings/security"):

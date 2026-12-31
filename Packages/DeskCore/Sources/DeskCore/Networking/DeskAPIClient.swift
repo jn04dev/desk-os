@@ -989,6 +989,7 @@ public final class DeskAPIClient: Sendable {
             method: "POST",
             path: path,
             reason: RemoteShellCopy.askType,
+            expectedPairingGeneration: actionGeneration,
             expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
         ) { proof in
             let built = try await buildRequest(
@@ -1246,7 +1247,9 @@ public final class DeskAPIClient: Sendable {
 
     /// Builds an authenticated `URLRequest` for `GET /api/files/view/:token/*` (used by in-app `WKWebView` HTML previews).
     public func makeFileViewURLRequest(viewUrl: String, fragment: String? = nil) async throws -> URLRequest {
-        let baseURL = await auth.currentServerURL()
+        // Address and credentials of one pairing: getting a session takes time, and the pairing can change meanwhile.
+        let snapshot = await auth.currentRequestSnapshot()
+        let baseURL = snapshot.serverURL
         guard let resolved = FileLinkRouter.resolvedViewURL(baseURL: baseURL, viewUrl: viewUrl, fragment: fragment) else {
             throw DeskAPIError.forbidden("Invalid file preview path.")
         }
@@ -1260,7 +1263,7 @@ public final class DeskAPIClient: Sendable {
             req.setValue(origin, forHTTPHeaderField: "Origin")
         }
 
-        guard let token = await auth.currentBearerToken() else {
+        guard let token = snapshot.bearerToken else {
             throw DeskAPIError.notPaired
         }
         if token == DeskProtocolConstants.localLoopbackToken {
@@ -1269,11 +1272,19 @@ public final class DeskAPIClient: Sendable {
             }
         } else {
             // A device with a hardware key is refused with its pairing token.
-            let sessionToken = isLoopback ? nil : try await resolveDeviceSessionTokenIfApplicable(forceRefresh: false, expectedBaseURL: baseURL)
+            let sessionToken = isLoopback ? nil : try await resolveDeviceSessionTokenIfApplicable(
+                forceRefresh: false,
+                expectedGeneration: snapshot.generation,
+                expectedBaseURL: baseURL,
+                expectedDevice: snapshot.device
+            )
+            guard await auth.currentPairingGeneration() == snapshot.generation else {
+                throw DeskAPIError.unauthorized("Pairing changed while preparing request.")
+            }
             req.setValue("Bearer \(sessionToken ?? token)", forHTTPHeaderField: "Authorization")
         }
 
-        if !isLoopback, let unlockToken = await auth.activeLocalUnlockToken() {
+        if !isLoopback, let unlockToken = try await auth.activeLocalUnlockToken(expectedGeneration: snapshot.generation) {
             req.setValue(unlockToken, forHTTPHeaderField: DeskProtocolConstants.localUnlockHeader)
         }
         return req
@@ -1300,7 +1311,9 @@ public final class DeskAPIClient: Sendable {
         let actionGeneration = await auth.currentPairingGeneration()
         let path = "/api/spaces/create"
         let payload = try encoder.encode(request)
-        return try await withBiometricProof(method: "POST", path: path, reason: RemoteShellCopy.askOpen) { proof in
+        return try await withBiometricProof(
+            method: "POST", path: path, reason: RemoteShellCopy.askOpen, expectedPairingGeneration: actionGeneration
+        ) { proof in
             let built = try await buildRequest(
                 method: "POST",
                 path: path,
@@ -1570,7 +1583,9 @@ public final class DeskAPIClient: Sendable {
         let generation = await auth.currentPairingGeneration()
         let path = "/api/settings/security"
         let payload = try encoder.encode(["requireBiometricForRemoteShell": isOn])
-        return try await withBiometricProof(method: "PATCH", path: path, reason: RemoteShellCopy.askTurnOff) { proof in
+        return try await withBiometricProof(
+            method: "PATCH", path: path, reason: RemoteShellCopy.askTurnOff, expectedPairingGeneration: generation
+        ) { proof in
             let built = try await buildRequest(
                 method: "PATCH",
                 path: path,

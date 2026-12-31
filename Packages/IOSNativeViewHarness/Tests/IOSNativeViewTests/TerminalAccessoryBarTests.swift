@@ -110,9 +110,12 @@ final class TerminalAccessoryBarTests: XCTestCase {
         let bench = Bench(kind: .deskServer)
         defer { bench.close() }
         bench.pasteboard.string = "rm"
-        let paste = try XCTUnwrap(bench.buttons().first { $0.label == PlainTerminalCopy.pasteSpoken }?.element)
-        XCTAssertTrue(paste.accessibilityTraits.contains(.notEnabled))
-        _ = paste.accessibilityActivate()
+        let buttons = bench.buttons()
+        XCTAssertTrue(buttons.contains { $0.label == PlainTerminalCopy.pasteSpoken } && buttons.count > 5, "\(buttons.map(\.label))")
+        for (label, element) in buttons {
+            XCTAssertTrue(element.accessibilityTraits.contains(.notEnabled), label)
+            _ = element.accessibilityActivate()
+        }
         bench.spin()
         XCTAssertEqual(bench.sent(), [])
     }

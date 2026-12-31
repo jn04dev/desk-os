@@ -7,7 +7,8 @@ private final class GuardedSockets: DeskWebSocketFactory, @unchecked Sendable {
     private let lock = NSLock()
     private let server: RemoteShellServer
     private var made: [(socket: MockWebSocketTask, refusal: String?, request: URLRequest)] = []
-    private var isOpen = true
+    private var state = State.open
+    enum State { case open, outOfReach, connecting }
 
     init(_ server: RemoteShellServer) { self.server = server }
 
@@ -16,13 +17,17 @@ private final class GuardedSockets: DeskWebSocketFactory, @unchecked Sendable {
     /// Why each connection may not type, or nil.
     var refusals: [String?] { lock.withLock { made.map(\.refusal) } }
     var requests: [URLRequest] { lock.withLock { made.map(\.request) } }
-    /// New connections end at once, as with a server that is out of reach.
-    func setOpen(_ isOpen: Bool) { lock.withLock { self.isOpen = isOpen } }
+    /// What becomes of new connections: they work, end at once, or say nothing.
+    func set(_ state: State) { lock.withLock { self.state = state } }
 
     func makeTask(with request: URLRequest) -> DeskWebSocketTaskProtocol {
         let socket = MockWebSocketTask(), refusal = server.refusal(of: request)
         lock.withLock {
-            if isOpen { socket.pushIncoming(.text(#"{"type":"pong","at":1}"#)) } else { socket.close(code: 1006, reason: nil) }
+            switch state {
+            case .open: socket.pushIncoming(.text(#"{"type":"pong","at":1}"#))
+            case .outOfReach: socket.close(code: 1006, reason: nil)
+            case .connecting: break
+            }
             made.append((socket, refusal, request))
         }
         return socket
@@ -43,11 +48,13 @@ struct TerminalUnlockTests {
     private struct Bench {
         let server = RemoteShellServer(), keys = InMemoryHardwareKeyStore(), log = EventLog()
         let sockets: GuardedSockets
+        let auth: DeskAuthManager
         let client: TerminalStreamClient
 
         init(replyTimeout: Duration = .seconds(5)) async throws {
             sockets = GuardedSockets(server)
-            let api = DeskAPIClient(auth: try await server.pairedAuth(keys: keys), transport: server)
+            auth = try await server.pairedAuth(keys: keys)
+            let api = DeskAPIClient(auth: auth, transport: server)
             client = TerminalStreamClient(api: api, wsFactory: sockets, replyTimeout: replyTimeout)
             await client.connect(paneId: "w1:p1") { [log] in log.add($0) }
             let log = log
@@ -93,7 +100,7 @@ struct TerminalUnlockTests {
     @Test("Nobody waits for ever: not when the server is out of reach, and not when the view goes")
     func ends() async throws {
         let bench = try await Bench()
-        bench.sockets.setOpen(false)
+        bench.sockets.set(.outOfReach)
         await #expect(throws: (any Error).self) { try await bench.client.unlockInput() }
         #expect(bench.log.unlocked.allSatisfy { !$0 })
         await bench.client.disconnect()
@@ -118,6 +125,43 @@ struct TerminalUnlockTests {
         #expect(await pollUntil { bench.sockets.last.sentTexts.filter { $0.contains(#""type":"input""#) }.count == 3 })
         bench.sockets.last.close(code: 1006, reason: nil)
         #expect(try await lost == .unanswered)
+        await bench.client.disconnect()
+    }
+
+    @Test("An unlock after the stream has ended for good says so instead of waiting for a connection")
+    func afterTheEnd() async throws {
+        let bench = try await Bench()
+        try await bench.auth.savePairing(serverURL: URL(string: "https://other.example.ts.net/")!, bearerToken: "other", localUnlockSecret: nil, device: nil)
+        bench.sockets.last.close(code: 1006, reason: nil)
+        #expect(await pollUntil { bench.log.disconnected == 2 }) // the drop, and "Pairing changed."
+        await #expect(throws: URLError.self) { try await bench.client.unlockInput() }
+        #expect(bench.keys.biometricPromptCount == 0)
+        await bench.client.disconnect()
+    }
+
+    @Test("A second unlock takes over from one that is still connecting, and does not end with it")
+    func secondUnlock() async throws {
+        let bench = try await Bench()
+        bench.sockets.set(.connecting)
+        let first = Task { try await bench.client.unlockInput() }
+        #expect(await pollUntil { bench.sockets.count == 2 })
+        bench.sockets.set(.open)
+        try await bench.client.unlockInput()
+        await #expect(throws: CancellationError.self) { try await first.value }
+        #expect(bench.sockets.refusals == ["biometric_required", nil, nil])
+        #expect(bench.log.unlocked.last == true)
+        await bench.client.disconnect()
+    }
+
+    @Test("An answer that nobody waits for is not taken for that of the next piece")
+    func lateReply() async throws {
+        let bench = try await Bench(replyTimeout: .seconds(30))
+        try await bench.client.sendInput(text: "one")
+        async let second = bench.client.deliver(text: "two", keys: [])
+        #expect(await pollUntil { bench.sockets.last.sentTexts.contains { $0.contains(#""text":"two""#) } })
+        bench.sockets.last.pushIncoming(.text(#"{"type":"input_result","paneId":"w1:p1","ok":false,"error":"one"}"#))
+        bench.sockets.last.pushIncoming(.text(#"{"type":"input_result","paneId":"w1:p1","ok":true}"#))
+        #expect(try await second == .accepted)
         await bench.client.disconnect()
     }
 

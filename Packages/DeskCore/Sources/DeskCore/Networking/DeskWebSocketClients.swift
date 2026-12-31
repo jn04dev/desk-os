@@ -452,11 +452,20 @@ public actor TerminalStreamClient: TerminalInputChannel {
     /// For the next connection, which it unlocks.
     private var nextProof: BiometricProof?
     private var unlockWaiter: CheckedContinuation<Void, any Error>?
+    /// The challenge of the proof that `unlockWaiter` waits for. An earlier one that fails late must not end it.
+    private var unlockChallenge: String?
+    /// The stream gave up. No connection follows that an unlock could wait for.
+    private var hasEnded = false
     /// The current socket was closed to make room for an unlocked one.
     private var isReplacingSocket = false
-    private var replyWaiter: (id: UUID, continuation: CheckedContinuation<TerminalInputReply, Never>)?
-    /// A reply that came before `deliver` waited for it.
-    private var earlyReply: TerminalInputReply?
+    /// The input that went out on the current socket and has no answer yet, in order. The server names no input in its
+    /// answers, but it answers each once. Input that `deliver` gave up on stays here, so its late answer is not taken
+    /// for that of the next one.
+    private var unansweredInputs: [UUID] = []
+    /// Whose answer `deliver` wants, and the answers that came before it waited for them.
+    private var wantedReplies: Set<UUID> = []
+    private var earlyReplies: [UUID: TerminalInputReply] = [:]
+    private var replyWaiters: [UUID: CheckedContinuation<TerminalInputReply, Never>] = [:]
     private let replyTimeout: Duration
 
     public init(
@@ -481,6 +490,7 @@ public actor TerminalStreamClient: TerminalInputChannel {
         generation &+= 1
         let myGen = generation
         activePaneId = paneId
+        hasEnded = false
         activeBiometricSessionEpoch = api.auth.currentBiometricSessionEpoch()
         reportSize = { onEvent(.size($0)) }
         streamTask = Task { [weak self] in
@@ -505,7 +515,7 @@ public actor TerminalStreamClient: TerminalInputChannel {
         lastInputTask?.cancel()
         lastInputTask = nil
         endUnlock(CancellationError())
-        received(.unanswered)
+        leaveInputsUnanswered()
         reportSize = nil
         if let goodbye = size.leave(), let ws = activeTask {
             releaseAndClose(ws, goodbye, stream: streamTask)
@@ -576,6 +586,7 @@ public actor TerminalStreamClient: TerminalInputChannel {
     /// that connection lasts. The screen stays as it is, and nothing is reported as disconnected.
     public func unlockInput() async throws {
         guard let paneId = activePaneId else { throw CancellationError() }
+        guard !hasEnded else { throw URLError(.networkConnectionLost) }
         let myGen = generation
         let proof: BiometricProof
         do {
@@ -593,9 +604,11 @@ public actor TerminalStreamClient: TerminalInputChannel {
             throw error
         }
         guard generation == myGen else { throw CancellationError() }
+        guard !hasEnded else { throw URLError(.networkConnectionLost) }
         try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
             endUnlock(CancellationError())
             unlockWaiter = waiter
+            unlockChallenge = proof.challengeId
             nextProof = proof
             if let ws = activeTask {
                 isReplacingSocket = true
@@ -604,9 +617,12 @@ public actor TerminalStreamClient: TerminalInputChannel {
         }
     }
 
-    private func endUnlock(_ error: (any Error)?) {
+    /// - Parameter proof: Ends the unlock only if it is the one with this proof. Nil ends any.
+    private func endUnlock(_ error: (any Error)?, with proof: BiometricProof? = nil) {
+        if let proof, proof.challengeId != unlockChallenge { return }
         let waiter = unlockWaiter
         unlockWaiter = nil
+        unlockChallenge = nil
         nextProof = nil
         if let error { waiter?.resume(throwing: error) } else { waiter?.resume() }
     }
@@ -620,34 +636,50 @@ public actor TerminalStreamClient: TerminalInputChannel {
     /// Sends one piece of input and waits for what the server says about it. The server types pieces that arrive close
     /// together side by side, so the next one may only go out after this.
     public func deliver(text: String?, keys: [TerminalAllowedKey]) async throws -> TerminalInputReply {
-        earlyReply = nil
-        guard try await sendInput(text: text, keys: keys.isEmpty ? nil : keys) else { return .accepted }
-        if let earlyReply { return earlyReply }
         let id = UUID()
+        wantedReplies.insert(id)
+        defer {
+            wantedReplies.remove(id)
+            earlyReplies[id] = nil
+        }
+        guard try await sendInput(id: id, text: text, keys: keys.isEmpty ? nil : keys) else { return .accepted }
+        if let early = earlyReplies[id] { return early }
         let limit = Task { [replyTimeout] in
             try? await Task.sleep(for: replyTimeout)
-            if !Task.isCancelled { self.giveUpReply(id) }
+            if !Task.isCancelled { self.settle(id, .unanswered) }
         }
         defer { limit.cancel() }
-        return await withCheckedContinuation { waiter in
-            received(.unanswered)
-            replyWaiter = (id, waiter)
-        }
+        return await withCheckedContinuation { replyWaiters[id] = $0 }
     }
 
+    /// The answer to the oldest input without one.
     private func received(_ reply: TerminalInputReply) {
-        guard let waiter = replyWaiter else { return earlyReply = reply }
-        replyWaiter = nil
-        waiter.continuation.resume(returning: reply)
+        guard !unansweredInputs.isEmpty else { return }
+        settle(unansweredInputs.removeFirst(), reply)
     }
 
-    private func giveUpReply(_ id: UUID) {
-        if replyWaiter?.id == id { received(.unanswered) }
+    /// The socket is gone, and with it the answers.
+    private func leaveInputsUnanswered() {
+        let left = unansweredInputs
+        unansweredInputs = []
+        for id in left { settle(id, .unanswered) }
+    }
+
+    private func settle(_ id: UUID, _ reply: TerminalInputReply) {
+        if let waiter = replyWaiters.removeValue(forKey: id) {
+            waiter.resume(returning: reply)
+        } else if wantedReplies.contains(id) {
+            earlyReplies[id] = reply
+        }
     }
 
     /// - Returns: Whether the answer comes later, as an `inputResult`. Over HTTP the server has already taken the input.
     @discardableResult
     public func sendInput(text: String? = nil, keys: [TerminalAllowedKey]? = nil) async throws -> Bool {
+        try await sendInput(id: UUID(), text: text, keys: keys)
+    }
+
+    private func sendInput(id: UUID, text: String?, keys: [TerminalAllowedKey]?) async throws -> Bool {
         guard let paneId = activePaneId else { throw CancellationError() }
         let enqueuedGen = generation
         let enqueuedEpoch = activeBiometricSessionEpoch
@@ -660,7 +692,6 @@ public actor TerminalStreamClient: TerminalInputChannel {
                 throw CancellationError()
             }
         }
-        let taskId = UUID()
         // Strictly FIFO-serialize rapid keystrokes across async challenge/sign hops so key order is preserved,
         // and bind every enqueued input to `enqueuedGen`, `enqueuedPairingGen`, and `enqueuedEpoch` so
         // disconnect/reconnect or pairing switches cancel & discard stale sends.
@@ -672,6 +703,7 @@ public actor TerminalStreamClient: TerminalInputChannel {
             try Task.checkCancellation()
             guard let self else { throw CancellationError() }
             return try await self.performOrderedSendInput(
+                id: id,
                 enqueuedGeneration: enqueuedGen,
                 enqueuedPairingGeneration: enqueuedPairingGen,
                 enqueuedBiometricEpoch: enqueuedEpoch,
@@ -680,17 +712,18 @@ public actor TerminalStreamClient: TerminalInputChannel {
                 keys: keys
             )
         }
-        activeInputTasks[taskId] = sendTask
+        activeInputTasks[id] = sendTask
         lastInputTask = Task {
             _ = try? await sendTask.value
         }
         defer {
-            activeInputTasks.removeValue(forKey: taskId)
+            activeInputTasks.removeValue(forKey: id)
         }
         return try await sendTask.value
     }
 
     private func performOrderedSendInput(
+        id: UUID,
         enqueuedGeneration: UInt64,
         enqueuedPairingGeneration: UInt64,
         enqueuedBiometricEpoch: UInt64?,
@@ -725,7 +758,14 @@ public actor TerminalStreamClient: TerminalInputChannel {
 
             let data = try JSONSerialization.data(withJSONObject: payload)
             if let str = String(data: data, encoding: .utf8) {
-                try await currentWS.sendText(str)
+                // Before it goes out: the answer can be here before `sendText` is back.
+                unansweredInputs.append(id)
+                do {
+                    try await currentWS.sendText(str)
+                } catch {
+                    unansweredInputs.removeAll { $0 == id }
+                    throw error
+                }
                 return true
             }
         }
@@ -786,7 +826,12 @@ public actor TerminalStreamClient: TerminalInputChannel {
         var backoff = ReconnectBackoff(base: 0.8, factor: 1.8, cap: 8)
         var renewal = SessionRenewal()
         // Whatever ends the stream for good, nobody may wait for an unlocked connection that never comes.
-        defer { if generation == myGen { endUnlock(CancellationError()) } }
+        defer {
+            if generation == myGen {
+                hasEnded = true
+                endUnlock(URLError(.networkConnectionLost))
+            }
+        }
         let streamPairingGen = await api.auth.currentPairingGeneration()
         guard isCurrent(myGen, paneId: paneId) else { return }
         activePairingGeneration = streamPairingGen
@@ -822,7 +867,7 @@ public actor TerminalStreamClient: TerminalInputChannel {
                 )
             } catch {
                 guard isCurrent(myGen, paneId: paneId) else { return }
-                if proof != nil { endUnlock(error) }
+                if let proof { endUnlock(error, with: proof) }
                 onEvent(.disconnected(error: error.localizedDescription))
                 guard ReconnectBackoff.isRetryable(error) else { return }
                 try? await Task.sleep(for: .seconds(backoff.delayAfterFailure()))
@@ -866,9 +911,9 @@ public actor TerminalStreamClient: TerminalInputChannel {
                             if proof != nil { $0.unlocked() }
                             return $0.connected()
                         }
-                        if proof != nil {
+                        if let proof {
                             onEvent(.unlocked(true))
-                            endUnlock(nil)
+                            endUnlock(nil, with: proof)
                         }
                     }
                     if case .text(let str) = msg, let data = str.data(using: .utf8) {
@@ -957,9 +1002,9 @@ public actor TerminalStreamClient: TerminalInputChannel {
                 $0.disconnected()
                 return nil
             }
-            received(.unanswered)
-            if proof != nil {
-                if connectedAt == nil { endUnlock(URLError(.networkConnectionLost)) }
+            leaveInputsUnanswered()
+            if let proof {
+                if connectedAt == nil { endUnlock(URLError(.networkConnectionLost), with: proof) }
                 onEvent(.unlocked(false))
             }
 

@@ -78,6 +78,12 @@ private actor FakeChannel: TerminalInputChannel {
         waiting = []
     }
 
+    /// Until somebody asked for the check.
+    func waitForUnlock() async throws {
+        for _ in 0..<1000 where unlocks == 0 { try await Task.sleep(for: .milliseconds(3)) }
+        try #require(unlocks > 0)
+    }
+
     func deliver(text: String?, keys: [TerminalAllowedKey]) async throws -> TerminalInputReply {
         sent.append(([text] + keys.map { "<\($0.rawValue)>" }).compactMap { $0 }.joined())
         let reply = replies.isEmpty ? .success(.accepted) : replies.removeFirst()
@@ -190,7 +196,7 @@ struct TerminalInputModelTests {
         #expect(bench.model.notice == TerminalInputNotice(text: RemoteShellCopy.unlocking, isBusy: true))
         bench.model.type(Array("s\r".utf8))
         await bench.sent([])
-        while await bench.channel.unlocks == 0 { try await Task.sleep(for: .milliseconds(2)) }
+        try await bench.channel.waitForUnlock()
         await bench.channel.release()
         await bench.sent(["ls<enter>"])
         #expect(bench.model.access == .open && bench.model.notice == nil)
@@ -288,7 +294,7 @@ struct TerminalInputModelTests {
         bench.model.start(channel: next, gate: bench.gate, remoteKind: { .plainShell })
         await bench.channel.release()
         bench.model.type(Array("ls".utf8))
-        while await next.sent.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        for _ in 0..<1000 where await next.sent.isEmpty { try await Task.sleep(for: .milliseconds(3)) }
         #expect(await next.sent == ["ls"])
         await bench.sent(["a"])
 
@@ -298,12 +304,28 @@ struct TerminalInputModelTests {
         #expect(await next.sent == ["ls"])
     }
 
+    @Test("A connection that ends right after the check leaves the terminal locked, and keeps what was typed")
+    func dropsWhileUnlocking() async throws {
+        let bench = try await Bench(gate: true, kind: .plainShell)
+        await bench.channel.hold(unlock: true)
+        bench.model.type(Array("ls".utf8))
+        try await bench.channel.waitForUnlock()
+        bench.model.received(unlocked: true)
+        bench.model.received(unlocked: false)
+        await bench.channel.hold(input: true)
+        await bench.channel.release()
+        await settled("locked again") { bench.model.access == .locked }
+        bench.model.unlock()
+        await settled("unlocked") { bench.model.access == .open }
+        #expect(await bench.channel.unlocks == 2)
+    }
+
     @Test("A check for a terminal that was left does not open the next one")
     func leftWhileUnlocking() async throws {
         let bench = try await Bench(gate: true, kind: .plainShell)
         await bench.channel.hold(unlock: true)
         bench.model.type(Array("rm".utf8))
-        while await bench.channel.unlocks == 0 { try await Task.sleep(for: .milliseconds(2)) }
+        try await bench.channel.waitForUnlock()
         let next = FakeChannel()
         bench.model.start(channel: next, gate: bench.gate, remoteKind: { .plainShell })
         await bench.channel.release()

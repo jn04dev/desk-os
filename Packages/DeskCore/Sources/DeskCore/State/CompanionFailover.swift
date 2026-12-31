@@ -245,13 +245,18 @@ public final class CompanionFailover {
         do {
             response = try await companionAuth.claimWithKeys { [api] keys in
                 try await api.claim(baseURL: server, code: parsed.code, label: label.isEmpty ? "Desk iPhone" : label, keys: keys)
+            } check: { [self] response in
+                guard response.ok, response.token?.isEmpty == false else {
+                    throw AuthStateError.serverRejected(response.error ?? "Pairing failed. Get a fresh code on the companion.")
+                }
+                guard await primaryAuth.isPaired(), await removals == removalsBefore else { throw CompanionPairingError.cancelled }
             }
         } catch {
             // Removing the companion meanwhile also throws the new keys away, which is what failed then.
             throw removals == removalsBefore ? error : CompanionPairingError.cancelled
         }
-        guard response.ok, let token = response.token, !token.isEmpty else {
-            throw AuthStateError.serverRejected(response.error ?? "Pairing failed. Get a fresh code on the companion.")
+        guard let token = response.token else {
+            throw AuthStateError.serverRejected("Pairing failed. Get a fresh code on the companion.")
         }
         guard await primaryAuth.isPaired(), removals == removalsBefore else { throw CompanionPairingError.cancelled }
         try await companionAuth.savePairing(

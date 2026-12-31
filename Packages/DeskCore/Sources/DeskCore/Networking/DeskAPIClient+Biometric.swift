@@ -9,6 +9,7 @@ extension DeskAPIClient {
         method: String,
         path: String,
         reason: String,
+        expectedPairingGeneration: UInt64,
         expectedBiometricSessionEpoch: UInt64? = nil,
         send: (_ proof: [String: String]) async throws -> Answer
     ) async throws -> Answer {
@@ -19,6 +20,8 @@ extension DeskAPIClient {
                 method: method,
                 path: path,
                 reason: reason,
+                // Nobody is asked for a request that a new pairing has made pointless.
+                expectedPairingGeneration: expectedPairingGeneration,
                 expectedBiometricSessionEpoch: expectedBiometricSessionEpoch
             )
             return try await send(proof.headers)

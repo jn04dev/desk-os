@@ -48,6 +48,8 @@ public final class TerminalInputModel {
     @ObservationIgnored private var remoteKind: (() -> TerminalPaneKind?)?
     @ObservationIgnored private var queue = TerminalInputQueue()
     @ObservationIgnored private var isSending = false
+    /// What the connection said last since the check began. It can end before `unlock` is back.
+    @ObservationIgnored private var saidUnlocked: Bool?
     @ObservationIgnored private var problemTimer: Task<Void, Never>?
     @ObservationIgnored private let problemTime: Duration
 
@@ -129,6 +131,7 @@ public final class TerminalInputModel {
         guard access == .locked, let channel, let gate else { return }
         let run = run
         isUnlocking = true
+        saidUnlocked = nil
         clearProblem()
         Task {
             // It may have been turned off meanwhile, and then nothing has to be asked.
@@ -144,7 +147,7 @@ public final class TerminalInputModel {
                 queue.removeAll()
                 explain(failure)
             } else {
-                isUnlocked = gate.isOn == true
+                isUnlocked = gate.isOn == true && saidUnlocked != false
                 send()
             }
         }
@@ -152,7 +155,10 @@ public final class TerminalInputModel {
 
     /// The connection says whether it is unlocked. It ends after a while, and with it the unlock.
     public func received(unlocked: Bool) {
+        saidUnlocked = unlocked
         if isUnlocked != unlocked { isUnlocked = unlocked }
+        // Typed while the end of an earlier connection was the last thing heard.
+        if unlocked { send() }
     }
 
     private func enter(_ add: (inout TerminalInputQueue) -> Void) {

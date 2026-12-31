@@ -883,10 +883,12 @@ public final class DeskStore {
 
         let resp = try await auth.claimWithKeys { [api] keys in
             try await api.claim(baseURL: validatedServer, code: parsed.code, label: label, keys: keys)
+        } check: { resp in
+            guard resp.ok, resp.token?.isEmpty == false else {
+                throw AuthStateError.serverRejected(resp.error ?? "Pairing failed. Generate a fresh code on your Mac.")
+            }
         }
-        guard resp.ok, let token = resp.token, !token.isEmpty else {
-            throw AuthStateError.serverRejected(resp.error ?? "Pairing failed. Generate a fresh code on your Mac.")
-        }
+        guard let token = resp.token else { throw AuthStateError.serverRejected("Pairing failed. Generate a fresh code on your Mac.") }
 
         try await auth.savePairing(
             serverURL: validatedServer,

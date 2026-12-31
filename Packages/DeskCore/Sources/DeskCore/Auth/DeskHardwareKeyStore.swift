@@ -699,6 +699,10 @@ public final class KeychainHardwareKeyStore: DeskHardwareKeyStore, @unchecked Se
             return false
         }
         if err.domain == LAErrorDomain {
+            #if os(macOS)
+            // A Mac whose only Touch ID would be on a keyboard that is not there. It pairs like one without Touch ID.
+            if [LAError.biometryNotPaired.rawValue, LAError.biometryDisconnected.rawValue].contains(err.code) { return false }
+            #endif
             switch err.code {
             case LAError.biometryNotAvailable.rawValue,
                  LAError.biometryNotEnrolled.rawValue,

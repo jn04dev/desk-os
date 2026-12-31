@@ -170,6 +170,9 @@ struct RemoteShellTests {
         server.fail(status: 400, body: #"{"ok":false,"error":"expired"}"#)
         await #expect(throws: (any Error).self) { try await pair(store) }
         server.recover()
+        // This answer says that it has the keys, but pairs nothing.
+        server.set(token: "")
+        await #expect(throws: (any Error).self) { try await pair(store) }
         #expect(keys.stagedCount == 0)
         #expect(await store.createTerminal(), "the old keys still pass the check")
     }
@@ -182,6 +185,30 @@ struct RemoteShellTests {
         #expect(try await withKeys.makeFileViewURLRequest(viewUrl: path).value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer session-") == true)
         let without = DeskAPIClient(auth: try await server.pairedAuth(keys: InMemoryHardwareKeyStore(), withKeys: false), transport: server)
         #expect(try await without.makeFileViewURLRequest(viewUrl: path).value(forHTTPHeaderField: "Authorization") == "Bearer pairing-token")
+    }
+
+    @Test("A preview that is asked for while the pairing changes takes the credentials of neither server along")
+    func filePreviewDuringNewPairing() async throws {
+        let auth = try await RemoteShellServer().pairedAuth(keys: InMemoryHardwareKeyStore()), transport = HeldTransport()
+        let api = DeskAPIClient(auth: auth, transport: transport)
+        transport.holdNext("/api/auth/challenge")
+        let request = Task { try await api.makeFileViewURLRequest(viewUrl: "/api/files/view/tok1/a.md") }
+        #expect(await transport.waitForHeld("/api/auth/challenge"))
+        try await auth.savePairing(serverURL: URL(string: "https://other.example.ts.net/")!, bearerToken: "other-token", localUnlockSecret: nil, device: nil)
+        transport.release("/api/auth/challenge", json: #"{"ok":true,"challengeId":"ch-1","nonce":"n","expiresAt":9999999999999}"#)
+        await #expect(throws: DeskAPIError.self) { _ = try await request.value }
+    }
+
+    @Test("Keys that could not be made end the pairing before the code is used, instead of pairing without them")
+    func pairingWhileLockedOut() async throws {
+        let server = RemoteShellServer(), keys = InMemoryHardwareKeyStore()
+        keys.generateError = HardwareKeyError.keyGenerationFailed("locked out")
+        let store = unpairedStore(server, keys)
+        await #expect(throws: HardwareKeyError.keyGenerationFailed("locked out")) { try await pair(store) }
+        #expect(!store.isPaired && server.requests("POST", "/api/claim").isEmpty)
+        keys.generateError = nil
+        try await pair(store)
+        #expect(store.isPaired && keys.hasKey(for: .biometric))
     }
 
     // MARK: - The setting

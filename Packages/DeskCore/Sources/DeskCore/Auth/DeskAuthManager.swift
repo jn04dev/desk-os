@@ -345,21 +345,27 @@ public actor DeskAuthManager {
 
     /// Claims a pairing code together with new hardware keys of this device, so that it can prove later that its owner
     /// is there (JND-218). Making the keys asks the person nothing. The server takes both keys or none: a device without
-    /// Face ID or Touch ID, or an unsigned build, pairs without keys, as every device did before.
+    /// Face ID or Touch ID, or an unsigned build, pairs without keys, as every device did before. Keys that could not be
+    /// made for another reason, such as Face ID locked after too many tries, end the pairing: the person would find out
+    /// only later that this device can never pass the check.
     ///
-    /// The keys of the current pairing stay until the claim has succeeded.
+    /// The keys of the current pairing stay until the claim has succeeded and `check` has let its answer pass. The caller
+    /// saves the pairing right after this.
     func claimWithKeys(
-        _ claim: @Sendable (_ keys: DeskDeviceKeyBundle?) async throws -> ClaimDeviceResponse
+        _ claim: @Sendable (_ keys: DeskDeviceKeyBundle?) async throws -> ClaimDeviceResponse,
+        check: @Sendable (ClaimDeviceResponse) async throws -> Void
     ) async throws -> ClaimDeviceResponse {
         let claimId = UUID()
-        let staged = try? hardwareKeyStore.stageFreshKeyBundle(claimId: claimId)
-        let keys = staged.flatMap { $0.hasDeviceKey && $0.hasBiometricKey ? $0 : nil }
-        guard let keys else {
+        let keys = try hardwareKeyStore.stageFreshKeyBundle(claimId: claimId)
+        guard keys.hasDeviceKey, keys.hasBiometricKey else {
             hardwareKeyStore.discardStagedKeyBundle(claimId: claimId)
-            return try await claim(nil)
+            let response = try await claim(nil)
+            try await check(response)
+            return response
         }
         do {
             let response = try await claim(keys)
+            try await check(response)
             // A server that does not say it has the keys goes on with the pairing token alone.
             if response.ok, response.device?.hasDeviceKey == true, response.device?.hasBiometricKey == true {
                 try hardwareKeyStore.commitStagedKeyBundle(claimId: claimId)
