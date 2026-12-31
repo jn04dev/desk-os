@@ -405,8 +405,8 @@ struct TourPlacementTests {
     ]
 
     @Test("The card is whole, inside the window, and never over the control", arguments: controls, [CGFloat(180), 420])
-    func neverOver(control: CGRect, height: CGFloat) {
-        let spotlight = TourPlacement.spotlight(around: control, in: window)
+    func neverOver(control: CGRect, height: CGFloat) throws {
+        let spotlight = try #require(TourPlacement.spotlight(around: control, in: window))
         let spot = TourPlacement.place(card: CGSize(width: 348, height: height), beside: spotlight, in: area)
         #expect(spot.side != .alone)
         #expect(area.contains(spot.frame))
@@ -414,8 +414,8 @@ struct TourPlacementTests {
     }
 
     @Test("The small window of the stats has room under its pill", arguments: [CGFloat(80), 400, 640, 900, 1150])
-    func besideThePanel(x: CGFloat) {
-        let pill = TourPlacement.spotlight(around: CGRect(x: x, y: 10, width: 60, height: 28), in: window)
+    func besideThePanel(x: CGFloat) throws {
+        let pill = try #require(TourPlacement.spotlight(around: CGRect(x: x, y: 10, width: 60, height: 28), in: window))
         let spot = TourPlacement.place(card: card, beside: pill, in: area, opensPanelBelow: true)
         let panel = CGRect(x: pill.midX - TourPlacement.panel.width / 2, y: pill.maxY, width: TourPlacement.panel.width, height: TourPlacement.panel.height)
         #expect(!spot.frame.intersects(panel) && !spot.frame.intersects(pill))
@@ -441,12 +441,12 @@ struct TourPlacementTests {
     }
 
     @Test("The spotlight leaves a margin around the control and stays inside the window")
-    func spotlight() {
+    func spotlight() throws {
         let inner = CGRect(x: 100, y: 100, width: 40, height: 20)
         #expect(TourPlacement.spotlight(around: inner, in: window) == inner.insetBy(dx: -5, dy: -5))
-        let sidebar = TourPlacement.spotlight(around: CGRect(x: 0, y: 48, width: 260, height: 752), in: window)
+        let sidebar = try #require(TourPlacement.spotlight(around: CGRect(x: 0, y: 48, width: 260, height: 752), in: window))
         #expect(window.contains(sidebar) && sidebar.minX == 2 && sidebar.maxY == 798)
-        #expect(TourPlacement.spotlight(around: CGRect(x: 5000, y: 0, width: 5, height: 5), in: window) == .zero)
+        #expect(TourPlacement.spotlight(around: CGRect(x: 5000, y: 0, width: 5, height: 5), in: window) == nil)
     }
 }
 

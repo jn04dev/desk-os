@@ -252,5 +252,53 @@ final class TourViewTests: XCTestCase {
             }
         }
     }
+
+    /// The dimmed layer goes to the edges of the screen, but the card stays clear of the notch and the home indicator.
+    func testTheCardKeepsToTheSafeArea() throws {
+        let size = CGSize(width: 393, height: 852)
+        nonisolated(unsafe) var made: DeskStore?
+        Task { @MainActor in made = try? await FileMapFixture.store(FileMapServer()) }
+        for _ in 0..<100 where made == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        let store = try XCTUnwrap(made)
+        // About a place in the menu, so the card stands alone at the bottom.
+        let root = Color.white.ignoresSafeArea()
+            .modifier(TourHost(store: store, tour: try tour(at: .stats)))
+            .environment(\.deskPalette, .warmLight)
+        let controller = UIHostingController(rootView: root)
+        controller.additionalSafeAreaInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        for _ in 0..<30 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            controller.view.setNeedsLayout()
+            window.layoutIfNeeded()
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { window.layer.render(in: $0.cgContext) }
+        // Down the left part of the card, where there is no button: white is the card, grey is dimmed.
+        let bottom = size.height - controller.view.safeAreaInsets.bottom - TourMetrics.margin
+        XCTAssertGreaterThanOrEqual(controller.view.safeAreaInsets.bottom, 34)
+        XCTAssertGreaterThan(try brightness(image, at: CGPoint(x: 20, y: bottom - 30)), 0.9, "the card stands low")
+        XCTAssertLessThan(try brightness(image, at: CGPoint(x: 20, y: bottom + 4)), 0.7, "and not under the home indicator")
+        XCTAssertLessThan(try brightness(image, at: CGPoint(x: 200, y: 4)), 0.7, "dimmed to the top edge")
+        XCTAssertLessThan(try brightness(image, at: CGPoint(x: 200, y: size.height - 4)), 0.7, "and to the bottom edge")
+    }
+
+    private func brightness(_ image: UIImage, at point: CGPoint) throws -> CGFloat {
+        let pixel = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: point.x.rounded(), y: point.y.rounded(), width: 1, height: 1)))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return CGFloat(Int(bytes[0]) + Int(bytes[1]) + Int(bytes[2])) / 765
+    }
     #endif
 }

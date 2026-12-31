@@ -322,6 +322,44 @@ struct SetupConnectTests {
         await store.unpair()
     }
 
+    @Test("A look that began before the connection never replaces the one after it")
+    func lookUnderWay() async throws {
+        /// Holds the first look until the second one is done.
+        actor Gate: MacSetupProbing {
+            private var looks = 0
+            private var isOpen = false
+            private(set) var hasBegun = false
+            func open() { isOpen = true }
+            func installedPrograms(_ names: [String]) async -> Set<String> {
+                looks += 1
+                guard looks == 1 else { return ["herdr", "claude"] }
+                hasBegun = true
+                while !isOpen { try? await Task.sleep(for: .milliseconds(2)) }
+                return []
+            }
+            func hasServerFolder() async -> Bool { false }
+        }
+        let gate = Gate()
+        let (store, _) = try await SetupFixture.store(pairedWith: nil, Self.answer)
+        let checker = MacSetupChecker(store: store, probe: gate, host: .arm64)
+        let first = Task { await checker.check() }
+        while !(await gate.hasBegun) { try await Task.sleep(for: .milliseconds(2)) }
+        await checker.connectThisMac(label: "Mac") { _ in }
+        #expect(checker.report?.isReady == true && !checker.isChecking)
+        await gate.open()
+        await first.value
+        #expect(checker.report?.isReady == true && !checker.isChecking)
+        await store.unpair()
+    }
+
+    @Test("A try that is stopped is not shown as a problem")
+    func stopped() async throws {
+        let (store, _) = try await SetupFixture.store(pairedWith: nil, Self.answer)
+        let checker = MacSetupChecker(store: store, probe: NoPrograms(), host: .arm64)
+        await checker.connectThisMac(label: "Mac") { _ in throw CancellationError() }
+        #expect(checker.connectProblem == nil && !checker.isConnecting && !store.isPaired)
+    }
+
     @Test("A Mac that could run the agents, but uses another one, shows how that one is")
     func otherMac() async throws {
         let (store, _) = try await SetupFixture.store(pairedWith: "https://office-mini.example.ts.net/", Self.answer)

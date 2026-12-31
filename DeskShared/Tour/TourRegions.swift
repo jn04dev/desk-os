@@ -75,17 +75,20 @@ struct TourHost: ViewModifier {
             .overlayPreferenceValue(TourRegionKey.self) { regions in
                 ZStack {
                     if tour.isPresented {
-                        GeometryReader { window in
-                            TourOverlay(
-                                tour: tour,
-                                control: control(in: regions, window),
-                                window: window.frame(in: .local),
-                                safeArea: window.safeAreaInsets,
-                                takesKeys: !isCovered,
-                                reveal: reveal
-                            )
+                        // The outer one stays inside the safe area and so knows how much the inner one goes past it.
+                        GeometryReader { safe in
+                            GeometryReader { window in
+                                TourOverlay(
+                                    tour: tour,
+                                    control: control(in: regions, window),
+                                    window: window.frame(in: .local),
+                                    safeArea: safe.safeAreaInsets,
+                                    takesKeys: !isCovered,
+                                    reveal: reveal
+                                )
+                            }
+                            .ignoresSafeArea()
                         }
-                        .ignoresSafeArea()
                         .transition(.opacity)
                     }
                 }

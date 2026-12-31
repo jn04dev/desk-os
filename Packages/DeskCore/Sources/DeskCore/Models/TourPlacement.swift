@@ -21,10 +21,11 @@ public enum TourPlacement {
     /// The size of the small window that opens under a control (`TourStop.opensPanelBelow`), with its arrow.
     static let panel = CGSize(width: 300, height: 330)
 
-    /// The hole in the dimmed layer. It stays inside the window, so its edge is always visible.
-    public static func spotlight(around control: CGRect, in window: CGRect) -> CGRect {
+    /// The hole in the dimmed layer. It stays inside the window, so its edge is always visible. Nil for a control
+    /// that is outside the window.
+    public static func spotlight(around control: CGRect, in window: CGRect) -> CGRect? {
         let hole = control.insetBy(dx: -halo, dy: -halo).intersection(window.insetBy(dx: 2, dy: 2))
-        return hole.isNull ? .zero : hole
+        return hole.isEmpty ? nil : hole
     }
 
     /// - Parameters:

@@ -15,7 +15,7 @@ struct TourOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cardSize = CGSize(width: 340, height: 220)
 
-    private var spotlight: CGRect? { control.map { TourPlacement.spotlight(around: $0, in: window) } }
+    private var spotlight: CGRect? { control.flatMap { TourPlacement.spotlight(around: $0, in: window) } }
 
     private var area: CGRect {
         CGRect(

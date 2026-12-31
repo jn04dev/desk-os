@@ -442,7 +442,11 @@ private struct MacTourTasks: ViewModifier {
             .onChange(of: router.showSettings) { _, isOpen in
                 if isOpen { router.tour.record(.openedSettings) }
             }
-            .onChange(of: router.destination == .files || store.activeFilePreviewRequest != nil) { _, isOpen in
+            // Apart, because a preview may be open already when the person clicks File Map.
+            .onChange(of: router.destination == .files) { _, isOpen in
+                if isOpen { router.tour.record(.openedFileMap) }
+            }
+            .onChange(of: store.activeFilePreviewRequest != nil) { _, isOpen in
                 if isOpen { router.tour.record(.openedFileMap) }
             }
             .onChange(of: store.appearance) { router.tour.record(.changedAppearance) }
