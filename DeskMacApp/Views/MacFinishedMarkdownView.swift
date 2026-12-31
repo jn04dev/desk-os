@@ -4,8 +4,9 @@ import SwiftUI
 
 /// A finished message or Markdown document (JND-161).
 ///
-/// Without a table it is one native text view, so a selection can run through all of it. With one it is
-/// a stack: a native text view for each stretch between tables, and `MacMarkdownTableView` for each table.
+/// Without a card (a table, a draft message or a quote worth copying) it is one native text view, so a
+/// selection can run through all of it. With one it is a stack: a native text view for each stretch between
+/// cards, and `MacMarkdownTableView`, `DraftMessageCard` or `QuoteCard` for each card.
 struct MacFinishedMarkdownView: View {
     let text: String
     let isLocal: Bool
@@ -33,17 +34,10 @@ struct MacFinishedMarkdownView: View {
                     nativeText(source)
                 case .table(let table):
                     MacMarkdownTableView(table: table)
-                case .quote(let inner):
-                    AnyView(stack(inner))
-                        .padding(.vertical, 6)
-                        .padding(.leading, 12)
-                        .padding(.trailing, 10)
-                        .background(palette.surfaceElevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                .fill(palette.accent.opacity(0.75))
-                                .frame(width: 3)
-                        }
+                case .draft(let draft):
+                    DraftMessageCard(draft: draft)
+                case .quote(let inner, let plainText):
+                    QuoteCard(plainText: plainText) { AnyView(stack(inner)) }
                 }
             }
         }
@@ -62,7 +56,7 @@ struct MacFinishedMarkdownView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Keeps the split between body runs, so a message is only searched for tables when its text changes.
+    /// Keeps the split between body runs, so a message is only searched for cards when its text changes.
     @MainActor
     private final class SegmentsHolder {
         private var text: String?
@@ -78,7 +72,8 @@ struct MacFinishedMarkdownView: View {
     }
 }
 
-/// Text on a card. With a table in it, it is shown as a finished message is; without one, `plain` is shown
+/// Text on an Agenda or roadmap card. With a table, a draft or a long quote in it, it is shown as a finished
+/// message is; without one, `plain` is shown
 /// as it always was.
 struct MacTableAwareText<Plain: View>: View {
     let text: String
