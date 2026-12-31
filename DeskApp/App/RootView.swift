@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @Bindable var store: DeskStore
     let notificationManager: DeskNotificationManager
+    let tour: TourState
     @Environment(\.scenePhase) private var scenePhase
     /// The way back leads through `.inactive`, so the last phase alone does not tell.
     @State private var wasInBackground = false
@@ -18,7 +19,7 @@ struct RootView: View {
             palette.canvas.ignoresSafeArea()
 
             if store.isPaired {
-                MainWorkspaceView(store: store, notificationManager: notificationManager)
+                MainWorkspaceView(store: store, notificationManager: notificationManager, tour: tour)
             } else {
                 PairingView(store: store)
             }
@@ -42,6 +43,8 @@ struct RootView: View {
             await notificationManager.refreshStatus()
             // A store that arrives from a host switch is already loaded.
             if !store.isPaired { await store.bootstrap() }
+            // Only now is it known whether this iPhone was paired before.
+            tour.awaitWorkspaceIfNew(isPaired: store.isPaired)
             if store.isPaired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
             }
@@ -50,6 +53,7 @@ struct RootView: View {
             if paired {
                 Task { await notificationManager.requestAuthorizationIfNotDetermined() }
             } else {
+                tour.end()
                 FeedFinishedTextStore.shared.removeAll()
             }
         }

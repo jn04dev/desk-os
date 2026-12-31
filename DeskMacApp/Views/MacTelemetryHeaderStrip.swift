@@ -12,6 +12,8 @@ import SwiftUI
 /// anchored to its own capsule.
 struct MacTelemetryHeaderStrip: View {
     let store: DeskStore
+    /// The person opened the details of one of the capsules.
+    var onInspect: () -> Void = {}
 
     @Environment(\.deskPalette) private var palette
     @State private var showMinis = false
@@ -62,8 +64,12 @@ struct MacTelemetryHeaderStrip: View {
             }
         }
         .fixedSize()
+        .tourRegion(.stats)
         .frame(minWidth: 0, maxWidth: .infinity)
         .clipped()
+        .onChange(of: showMinis || showQuotas || showTokens) { _, isOpen in
+            if isOpen { onInspect() }
+        }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width.rounded()
         } action: { newWidth in

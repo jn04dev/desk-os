@@ -1165,6 +1165,8 @@ private struct FeedComposerSection: View {
                     }
                 }
                 .buttonStyle(ScalePressButtonStyle())
+                // With text in the field the same button sends it, which is another subject.
+                .tourRegion(.voice, isVisible: action != .send && action != .sending)
                 .disabled(action.isDisabled)
                 .accessibilityLabel(
                     FeedComposerPolicy.accessibilityLabel(

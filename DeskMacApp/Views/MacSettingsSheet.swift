@@ -7,8 +7,9 @@ struct MacSettingsSheet: View {
     @Bindable var store: DeskStore
     @Bindable var updater: MacUpdateManager
     let notificationManager: MacNotificationManager
-    /// The tour opens when this window has closed.
-    let onReplayHelpTour: () -> Void
+    /// The tour and the setup open when this window has closed.
+    let onStartTour: () -> Void
+    let onRunSetup: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
 
@@ -345,11 +346,18 @@ struct MacSettingsSheet: View {
                 }
 
                 Section("Help") {
-                    Button("Replay Help Tour") {
-                        onReplayHelpTour()
+                    Button(TourCopy.settingsTour) {
+                        onStartTour()
                         dismiss()
                     }
-                    Text(HelpWizardContent.replayNote)
+                    Text(TourCopy.settingsTourNote)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.inkSecondary)
+                    Button(TourCopy.runSetup) {
+                        onRunSetup()
+                        dismiss()
+                    }
+                    Text(TourCopy.runSetupNote)
                         .font(.system(size: 11))
                         .foregroundStyle(palette.inkSecondary)
                 }

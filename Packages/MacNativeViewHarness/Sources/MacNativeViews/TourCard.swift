@@ -1,0 +1,1 @@
+../../../../DeskShared/Tour/TourCard.swift

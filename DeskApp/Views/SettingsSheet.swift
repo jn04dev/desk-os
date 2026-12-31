@@ -5,7 +5,7 @@ struct SettingsSheet: View {
     @Bindable var store: DeskStore
     let notificationManager: DeskNotificationManager
     /// The tour opens when this sheet has closed.
-    let onReplayHelpTour: () -> Void
+    let onStartTour: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.deskPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
@@ -226,11 +226,11 @@ struct SettingsSheet: View {
                 }
 
                 Section("Help") {
-                    Button("Replay Help Tour") {
-                        onReplayHelpTour()
+                    Button(TourCopy.settingsTour) {
+                        onStartTour()
                         dismiss()
                     }
-                    Text(HelpWizardContent.replayNote)
+                    Text(TourCopy.settingsTourNote)
                         .font(.system(size: 12))
                         .foregroundStyle(palette.inkSecondary)
                 }

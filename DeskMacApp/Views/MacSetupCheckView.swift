@@ -64,8 +64,10 @@ struct MacSetupCheckView: View {
     }
 }
 
-private struct MacSetupItemRow: View {
+struct MacSetupItemRow: View {
     let item: MacSetupItem
+    /// False where a button does what the steps say.
+    var showsSteps = true
     @Environment(\.deskPalette) private var palette
 
     var body: some View {
@@ -83,7 +85,7 @@ private struct MacSetupItemRow: View {
                         .font(.system(size: 12))
                         .foregroundStyle(palette.inkSecondary)
                 }
-                ForEach(Array(item.steps.enumerated()), id: \.offset) { _, step in
+                ForEach(Array((showsSteps ? item.steps : []).enumerated()), id: \.offset) { _, step in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(step.text)
                             .font(.system(size: 12))
@@ -116,7 +118,7 @@ private struct MacSetupItemRow: View {
     }
 }
 
-private struct MacSetupCommandBox: View {
+struct MacSetupCommandBox: View {
     let command: String
     @State private var isCopied = false
     @Environment(\.deskPalette) private var palette

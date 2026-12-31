@@ -1,1 +1,0 @@
-../../../MacNativeViewHarness/Tests/MacNativeViewTests/HelpWizardViewTests.swift

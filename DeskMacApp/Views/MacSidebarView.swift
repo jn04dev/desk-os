@@ -190,6 +190,7 @@ struct MacSidebarView: View {
         .disabled(store.isCreatingTerminal)
         .help("\(PlainTerminalCopy.newTerminal) (⇧⌘T)")
         .accessibilityLabel(PlainTerminalCopy.newTerminal)
+        .tourRegion(.newSpace, isVisible: router.isSidebarExpanded)
         Button {
             router.showCreateSpace = true
         } label: {
@@ -201,6 +202,7 @@ struct MacSidebarView: View {
         }
         .buttonStyle(.plain)
         .help("New Space (⌘N)")
+        .tourRegion(.newSpace, isVisible: router.isSidebarExpanded)
     }
 
     private var connectionStatus: some View {
@@ -229,6 +231,7 @@ struct MacSidebarView: View {
         }
         .buttonStyle(.plain)
         .help("Toggle Studio Dark / Warm Light (⌘⇧A)")
+        .tourRegion(.appearance, isVisible: router.isSidebarExpanded)
 
         Button {
             router.showSettings = true
@@ -241,6 +244,7 @@ struct MacSidebarView: View {
         }
         .buttonStyle(.plain)
         .help("Settings & Pairing (⌘,)")
+        .tourRegion(.settings, isVisible: router.isSidebarExpanded)
     }
 
     /// Each row observes only its own Space summary: a change in one Space re-runs that row alone, and

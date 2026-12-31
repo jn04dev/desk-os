@@ -20,7 +20,13 @@ final class SpacesSidebarTests: XCTestCase {
         var frames: [String: CGRect] { marks.frames }
 
         @MainActor
-        private final class Marks { var frames: [String: CGRect] = [:] }
+        private final class Marks {
+            var frames: [String: CGRect] = [:]
+            /// Where the guided tour finds its controls.
+            var tour: [TourRegion: [CGRect]] = [:]
+        }
+
+        var tour: [TourRegion: [CGRect]] { marks.tour }
 
         init(width: CGFloat) throws {
             MacHarness.bootstrap()
@@ -50,6 +56,14 @@ final class SpacesSidebarTests: XCTestCase {
                     .frame(width: width)
                     .environment(\.deskPalette, .studioDark)
                     .environment(\.agendaMarkReporter, reporter)
+                    .environment(\.isTourOpen, true)
+                    .overlayPreferenceValue(TourRegionKey.self) { regions in
+                        GeometryReader { window in
+                            let places = regions.mapValues { $0.map { window[$0] } }
+                            Color.clear.onChange(of: places, initial: true) { marks.tour = places }
+                        }
+                        .allowsHitTesting(false)
+                    }
             )
             window = HarnessWindow(
                 contentRect: CGRect(x: 0, y: 0, width: width, height: 1400), styleMask: [.borderless], backing: .buffered, defer: false
@@ -111,6 +125,12 @@ final class SpacesSidebarTests: XCTestCase {
                 stage.store.setSpacesSidebarFontScale(scale)
                 stage.rest()
                 try check(stage.frames, width: width, scale)
+                // Each control once, where it is drawn: title and footer have a second layout for larger text.
+                XCTAssertEqual(stage.tour.mapValues(\.count), [.newSpace: 2, .appearance: 1, .settings: 1], "\(scale) at \(width) pt")
+                for place in stage.tour.values.joined() {
+                    XCTAssertEqual(place.width, scale.size(place.minY > 700 ? 26 : 20), accuracy: 0.5, "\(scale) at \(width) pt")
+                    XCTAssertTrue(place.minX >= 0 && place.maxX <= width, "\(scale) at \(width) pt: \(place) inside the sidebar")
+                }
                 let heights = Self.rows.map { stage.frames[$0]?.height ?? 0 }
                 XCTAssertTrue(zip(last, heights).allSatisfy { $0 < $1 }, "\(scale) at \(width) pt: every row is taller, \(last) \(heights)")
                 last = heights

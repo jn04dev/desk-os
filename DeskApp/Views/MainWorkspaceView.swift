@@ -4,6 +4,7 @@ import SwiftUI
 struct MainWorkspaceView: View {
     @Bindable var store: DeskStore
     let notificationManager: DeskNotificationManager
+    let tour: TourState
     @Environment(\.deskPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -13,7 +14,6 @@ struct MainWorkspaceView: View {
     @State private var shelf = NavigationShelfState()
 
     // Action & document sheets
-    @State private var helpWizard = HelpWizardState(steps: HelpWizardContent.steps(for: .phone), store: UserDefaultsHelpWizardStore())
     @State private var showSettings = false
     @State private var showBookmarks = false
     @State private var showAgenda = false
@@ -62,6 +62,7 @@ struct MainWorkspaceView: View {
                 VStack(spacing: 0) {
                     headerBar
                     tabControlStrip
+                        .tourRegion(.feedSwitch)
 
                     if store.showSessionMetadataStrip, let space = store.chrome.currentSpace {
                         let metadata = space.metadata(forPaneId: store.selectedPaneId)
@@ -100,6 +101,7 @@ struct MainWorkspaceView: View {
                         .disabled(store.selectedTab != .feed)
                         .accessibilityHidden(store.selectedTab != .feed)
                         .zIndex(store.selectedTab == .feed ? 1 : 0)
+                        .environment(\.isTourAreaCovered, store.selectedTab != .feed)
 
                         if store.selectedTab == .terminal {
                             TerminalTabView(store: store)
@@ -187,12 +189,16 @@ struct MainWorkspaceView: View {
             offlineBannerDebounceTask?.cancel()
             offlineBannerDebounceTask = nil
         }
-        .modifier(HelpWizardSheet(store: store, wizard: helpWizard, palette: palette))
-        .sheet(isPresented: $showSettings, onDismiss: { helpWizard.settingsDidClose() }) {
+        .modifier(TourHost(store: store, tour: tour))
+        .sheet(isPresented: $showSettings, onDismiss: { tour.settingsDidClose() }) {
             SettingsSheet(
                 store: store,
                 notificationManager: notificationManager,
-                onReplayHelpTour: { helpWizard.replayAfterSettings() }
+                onStartTour: {
+                    // The spotlight is on the workspace, not on the menu that Settings was opened from.
+                    closeShelf()
+                    tour.restartAfterSettings()
+                }
             )
         }
         .sheet(isPresented: $showBookmarks) {
@@ -428,6 +434,7 @@ struct MainWorkspaceView: View {
                 }
                 .buttonStyle(ScalePressButtonStyle())
                 .accessibilityLabel(shelfButtonAccessibilityLabel)
+                .tourRegion(.spaces)
 
                 if let nextWaiting, waitingCount >= 1 {
                     let isBlockedNext = nextWaiting.kind == .blocked
@@ -486,12 +493,14 @@ struct MainWorkspaceView: View {
                 }
                 .buttonStyle(ScalePressButtonStyle())
                 .accessibilityLabel("Open Agenda\(store.chrome.queue.needsYouCount > 0 ? ", \(store.chrome.queue.needsYouCount) need your attention" : "")")
+                .tourRegion(.agenda)
 
                 Spacer()
 
                 Button {
                     DeskHaptics.light()
-                    helpWizard.open()
+                    dismissKeyboard()
+                    tour.open()
                 } label: {
                     Image(systemName: "questionmark.circle")
                         .font(.system(size: 14, weight: .semibold))
@@ -501,7 +510,7 @@ struct MainWorkspaceView: View {
                         .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 1))
                 }
                 .buttonStyle(ScalePressButtonStyle())
-                .accessibilityLabel("Help Tour")
+                .accessibilityLabel(TourCopy.helpButton)
 
                 if let space = currentSpace, hasSpaceMenu {
                     Menu {

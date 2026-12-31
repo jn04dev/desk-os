@@ -5,6 +5,7 @@ import SwiftUI
 struct DeskIOSApp: App {
     /// Owns the store: the primary host's, or a companion's while the primary is unreachable.
     @State private var failover: CompanionFailover
+    @State private var tour: TourState
     private var store: DeskStore { failover.store }
     /// App-level phase: the aggregate of every scene (background only when no scene is on screen).
     @Environment(\.scenePhase) private var scenePhase
@@ -16,6 +17,9 @@ struct DeskIOSApp: App {
     private let glanceWriter = WidgetGlanceWriter()
 
     init() {
+        // Before anything here saves a setting: it looks whether Desk was used on this iPhone before.
+        let onboarding = OnboardingStore.forThisApp()
+        _tour = State(initialValue: TourState(stops: TourContent.stops(for: .phone), store: onboarding))
         let legacyServiceId = "dev.jn04.desk.ios"
         let serviceId = Bundle.main.bundleIdentifier ?? legacyServiceId
         // The companion pairing has its own Keychain namespace, so neither host's token can reach the other.
@@ -39,7 +43,7 @@ struct DeskIOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store, notificationManager: notificationManager)
+            RootView(store: store, notificationManager: notificationManager, tour: tour)
                 // A host switch starts from a fresh view tree, so nothing on screen outlives its host.
                 .id(ObjectIdentifier(store))
                 .safeAreaInset(edge: .top, spacing: 0) {
