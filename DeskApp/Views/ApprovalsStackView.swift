@@ -30,6 +30,7 @@ struct ApprovalsListView: View {
 
     @State private var openRowID: String?
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     init(
         summary: ApprovalsSummary,
@@ -53,13 +54,13 @@ struct ApprovalsListView: View {
             }
             if summary.truncated {
                 Text("Older commands are not shown. Answer some of these first.")
-                    .font(.system(size: 12))
+                    .font(.system(size: scale.size(12)))
                     .foregroundStyle(palette.inkTertiary)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, scale.spacing(6))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, scale.spacing(12))
         .accessibilityIdentifier("desk.approvals-stack")
     }
 
@@ -69,24 +70,24 @@ struct ApprovalsListView: View {
         Button {
             openRowID = openRowID == item.id ? nil : item.id
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: scale.spacing(10)) {
                 Image(systemName: item.symbolName)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: scale.size(13), weight: .semibold))
                     .foregroundStyle(tint(item))
-                    .frame(width: 18, height: 18)
+                    .frame(width: scale.size(18), height: scale.size(18))
                 Text(item.rowText)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: scale.size(14), weight: .medium))
                     .foregroundStyle(item.isOpen ? palette.inkPrimary : palette.inkSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 Text(item.statusText)
-                    .font(.system(size: 11))
+                    .font(.system(size: scale.size(11)))
                     .foregroundStyle(tint(item))
                     .lineLimit(1)
                     .fixedSize()
             }
-            .frame(height: Self.rowHeight)
+            .frame(height: scale.size(Self.rowHeight))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -105,43 +106,43 @@ struct ApprovalsListView: View {
     // MARK: Opened row
 
     private func detail(_ item: DeferredApproval) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: scale.spacing(8)) {
             if !item.plainSummary.isEmpty { line(item.plainSummary, palette.inkPrimary) }
             if !item.reason.isEmpty { line("Held because: \(item.reason)", palette.inkSecondary) }
             // Never shortened: this is exactly what runs.
             Text(item.command)
-                .font(.system(size: 12.5, design: .monospaced))
+                .font(.system(size: scale.size(12.5), design: .monospaced))
                 .foregroundStyle(palette.inkPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
+                .padding(scale.spacing(8))
                 .background(palette.surfaceMuted, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             line(item.placeText, palette.inkTertiary)
             if let warning = item.driftWarning { line(warning, palette.waiting) }
             if let note = item.note, note != item.driftWarning { line(note, palette.waiting) }
             if let output = item.outputExcerpt {
                 Text(output)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: scale.size(11.5), design: .monospaced))
                     .foregroundStyle(palette.inkSecondary)
-                    .lineLimit(10)
+                    .lineLimit(scale.lines(10))
                     .textSelection(.enabled)
             }
             buttons(item)
         }
-        .padding(.bottom, 12)
+        .padding(.bottom, scale.spacing(12))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func line(_ text: String, _ color: Color) -> some View {
         Text(text)
-            .font(.system(size: 13))
+            .font(.system(size: scale.size(13)))
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func buttons(_ item: DeferredApproval) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: scale.spacing(10)) {
             if let action = item.approveAction {
                 Button(action.title) { onApprove(item) }
                     .buttonStyle(.borderedProminent)

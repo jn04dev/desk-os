@@ -41,6 +41,7 @@ struct SpaceInboxSectionsView<Row: View>: View {
     @ViewBuilder let row: (_ spaceKey: String) -> Row
 
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         if !sections.pinned.isEmpty {
@@ -52,11 +53,11 @@ struct SpaceInboxSectionsView<Row: View>: View {
             header("NEEDS YOU / READY", count: sections.needsYou.count, isTargeted: isTargeted)
             if sections.needsYou.isEmpty {
                 Text("Nothing waits for you")
-                    .font(.system(size: SharedMetrics.body))
+                    .font(.system(size: scale.size(SharedMetrics.body)))
                     .foregroundStyle(palette.inkTertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, scale.spacing(10))
+                    .padding(.vertical, scale.spacing(4))
             } else {
                 rows(sections.needsYou)
             }
@@ -124,27 +125,27 @@ struct SpaceInboxSectionsView<Row: View>: View {
 
     /// `isTargeted`: a Space is held over a section that is no group, which takes it out of its own.
     private func headerLabel(_ title: String, count: Int, symbol: String?, isTargeted: Bool) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: scale.spacing(5)) {
             Text(title)
-                .font(.system(size: SharedMetrics.caption, weight: .semibold))
+                .font(.system(size: scale.size(SharedMetrics.caption), weight: .semibold))
                 .tracking(0.8)
             Text("\(count)")
-                .font(.system(size: SharedMetrics.caption, weight: .medium).monospacedDigit())
+                .font(.system(size: scale.size(SharedMetrics.caption), weight: .medium).monospacedDigit())
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: SharedMetrics.caption - 2, weight: .bold))
+                    .font(.system(size: scale.size(SharedMetrics.caption - 2), weight: .bold))
             }
             Spacer(minLength: 0)
             if isTargeted {
                 Text("Ungroup")
-                    .font(.system(size: SharedMetrics.caption, weight: .semibold))
+                    .font(.system(size: scale.size(SharedMetrics.caption), weight: .semibold))
                     .foregroundStyle(palette.accent)
             }
         }
         .foregroundStyle(palette.inkTertiary)
-        .padding(.horizontal, 10)
-        .frame(minHeight: SharedMetrics.touchHeight)
-        .padding(.top, 5)
+        .padding(.horizontal, scale.spacing(10))
+        .frame(minHeight: scale.size(SharedMetrics.touchHeight))
+        .padding(.top, scale.size(5))
         .contentShape(Rectangle())
     }
 }
@@ -180,20 +181,32 @@ struct SpaceOutcomeChips: View {
     let isBusy: Bool
     let onChoose: (SpaceOutcome) -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
-        HStack(spacing: isCompact ? 3 : 6) {
+        SidebarLine {
+            chips(hasTitles: !isCompact)
+        } stacked: {
+            // Three symbols say more than three titles cut down to a letter.
+            chips(hasTitles: false)
+        }
+        .disabled(isBusy)
+        .opacity(isBusy ? 0.4 : 1)
+    }
+
+    private func chips(hasTitles: Bool) -> some View {
+        HStack(spacing: scale.spacing(isCompact ? 3 : 6)) {
             ForEach(SpaceOutcome.allCases) { outcome in
                 let tint = palette.color(for: outcome)
                 Button { onChoose(outcome) } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: scale.spacing(4)) {
                         Image(systemName: outcome.symbolName)
-                        if !isCompact { Text(outcome.title).lineLimit(1) }
+                        if hasTitles { Text(outcome.title).lineLimit(1) }
                     }
-                    .font(.system(size: isCompact ? 12 : SharedMetrics.caption, weight: .semibold))
+                    .font(.system(size: scale.size(isCompact ? 12 : SharedMetrics.caption), weight: .semibold))
                     .foregroundStyle(tint)
-                    .padding(.horizontal, isCompact ? 1 : 9)
-                    .frame(minHeight: isCompact ? 14 : SharedMetrics.touchHeight - 4)
+                    .padding(.horizontal, scale.spacing(isCompact ? 1 : 9))
+                    .frame(minHeight: scale.size(isCompact ? 14 : SharedMetrics.touchHeight - 4))
                     .background(tint.opacity(isCompact ? 0 : 0.14), in: Capsule())
                     .contentShape(Rectangle())
                 }
@@ -202,8 +215,6 @@ struct SpaceOutcomeChips: View {
                 .accessibilityLabel("Settle as \(outcome.title)")
             }
         }
-        .disabled(isBusy)
-        .opacity(isBusy ? 0.4 : 1)
     }
 }
 

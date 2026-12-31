@@ -224,6 +224,22 @@ final class SharedViewsTests: XCTestCase {
         }
     }
 
+    /// The shelf of the smallest iPhone leaves 220 pt for them (JND-229).
+    func testTheOutcomesStayInOneLineAtEveryTextSize() {
+        let model = Model(SidebarFontScale.medium)
+        host(model, width: 220) { scale in
+            SpaceOutcomeChips(isBusy: false, onChoose: { _ in }).environment(\.sidebarFontScale, scale)
+        } body: { settle in
+            for scale in SidebarFontScale.allCases.dropFirst() {
+                model.value = scale
+                settle()
+                let chips = model.frames["content"] ?? .zero
+                XCTAssertLessThanOrEqual(chips.width, 220.5, "\(scale)")
+                XCTAssertEqual(chips.height, scale.size(SharedMetrics.touchHeight - 4), accuracy: 1, "\(scale): one line")
+            }
+        }
+    }
+
     // MARK: - Calendar
 
     private static func entry(_ id: String, _ from: Int, _ to: Int, label: String? = nil) -> CalendarEntry {

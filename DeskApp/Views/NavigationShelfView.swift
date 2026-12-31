@@ -383,22 +383,23 @@ struct NavigationShelfView: View {
 
     private var spacesContent: some View {
         let rollup = store.chrome.fleetRollup
+        let scale = store.spacesSidebarFontScale
 
         return ScrollView {
-            LazyVStack(spacing: 4) {
+            LazyVStack(spacing: scale.spacing(4)) {
                 // Crisp one-line fleet rollup strip in Spaces header
-                HStack(spacing: 6) {
+                HStack(spacing: scale.spacing(6)) {
                     Circle()
                         .fill(
                             rollup.blockedCount > 0
                                 ? palette.blocked
                                 : (rollup.doneUnreadCount > 0 ? palette.working : (rollup.workingCount > 0 ? palette.accent : palette.inkTertiary))
                         )
-                        .frame(width: 6, height: 6)
+                        .frame(width: scale.size(6), height: scale.size(6))
                     Text(rollup.formattedText)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: scale.size(11.5), weight: .semibold))
                         .foregroundStyle(rollup.isAllQuiet ? palette.inkTertiary : palette.inkSecondary)
-                        .lineLimit(1)
+                        .lineLimit(scale.lines(1))
                     Spacer(minLength: 4)
                     if let next = store.chrome.nextWaitingSpace(excluding: store.selectedSpaceKey) {
                         Button {
@@ -406,15 +407,15 @@ struct NavigationShelfView: View {
                             store.jumpToNextWaitingSpace()
                             onDismiss()
                         } label: {
-                            HStack(spacing: 3) {
+                            HStack(spacing: scale.spacing(3)) {
                                 Text("Next")
-                                    .font(.system(size: 10.5, weight: .bold))
+                                    .font(.system(size: scale.size(10.5), weight: .bold))
                                 Image(systemName: "arrow.right")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.system(size: scale.size(9), weight: .bold))
                             }
                             .foregroundStyle(next.kind == .blocked ? .white : .black)
-                            .padding(.horizontal, 7.5)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, scale.spacing(7.5))
+                            .padding(.vertical, scale.spacing(3))
                             .background(
                                 next.kind == .blocked ? palette.blocked : palette.working,
                                 in: Capsule()
@@ -424,14 +425,14 @@ struct NavigationShelfView: View {
                         .accessibilityLabel("Jump to next waiting Space \(next.label)")
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, scale.spacing(10))
+                .padding(.vertical, scale.spacing(7))
                 .background(palette.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(palette.hairline, lineWidth: 1)
                 )
-                .padding(.bottom, 4)
+                .padding(.bottom, scale.spacing(4))
 
                 if needsApprovalCount > 0 {
                     let bannerAccent = isPermissionOnlyAttention ? palette.blocked : palette.accent
@@ -441,21 +442,21 @@ struct NavigationShelfView: View {
                             selectedSection = .queue
                         }
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: scale.spacing(8)) {
                             Image(systemName: isPermissionOnlyAttention ? "exclamationmark.shield.fill" : "bell.badge.fill")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: scale.size(12), weight: .semibold))
                                 .foregroundStyle(bannerAccent)
                             Text(attentionCalloutLabel)
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: scale.size(12.5), weight: .semibold))
                                 .foregroundStyle(palette.inkPrimary)
-                                .lineLimit(1)
+                                .lineLimit(scale.lines(1))
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: scale.size(11), weight: .semibold))
                                 .foregroundStyle(palette.inkSecondary)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, scale.spacing(12))
+                        .padding(.vertical, scale.spacing(9))
                         .background(
                             bannerAccent.opacity(0.12),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -466,21 +467,21 @@ struct NavigationShelfView: View {
                         )
                     }
                     .buttonStyle(ScalePressButtonStyle())
-                    .padding(.bottom, 6)
+                    .padding(.bottom, scale.spacing(6))
                 }
 
                 let orderedSpaces = store.chrome.sortedSpaces
                 if orderedSpaces.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: scale.spacing(8)) {
                         Image(systemName: "square.stack")
-                            .font(.system(size: 24))
+                            .font(.system(size: scale.size(24)))
                             .foregroundStyle(palette.inkTertiary)
                         Text("No Spaces available")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: scale.size(13.5), weight: .medium))
                             .foregroundStyle(palette.inkSecondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
+                    .padding(.vertical, scale.spacing(48))
                 } else {
                     // Each row observes only its own Space summary: a change in one Space re-runs
                     // that row alone, and feed-only updates re-run none.
@@ -506,6 +507,7 @@ struct NavigationShelfView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
+            .environment(\.sidebarFontScale, scale)
         }
         .refreshable {
             await store.refreshNow()
@@ -682,6 +684,7 @@ private struct NavigationShelfSpaceRow: View, Equatable {
     let onCloseSpace: (Space) -> Void
     let onRollover: (Space) -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     nonisolated static func == (lhs: NavigationShelfSpaceRow, rhs: NavigationShelfSpaceRow) -> Bool {
         lhs.space === rhs.space
@@ -713,18 +716,18 @@ private struct NavigationShelfSpaceRow: View, Equatable {
         let showsChips = store.hasSpaceInbox && !isReorderingSpaces && space.settledOutcome == nil
             && (attention == .doneUnread || (isSelected && attention == nil && !space.isActivelyWorking))
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: scale.spacing(8)) {
             mainRow(attention: attention, isVoiceTarget: isVoiceTarget, cleanBranch: cleanBranch, cleanLastLine: cleanLastLine)
             if showsChips {
                 SpaceOutcomeChips(isBusy: store.inboxInFlight.contains(space.spaceKey)) { outcome in
                     DeskHaptics.light()
                     Task { await store.settleSpace(space, as: outcome) }
                 }
-                .padding(.leading, 24)
+                .padding(.leading, scale.size(14) + scale.spacing(10))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.horizontal, scale.spacing(10))
+        .padding(.vertical, scale.spacing(9))
         .background(
             isSelected ? palette.surfaceElevated : Color.clear,
             in: RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -737,17 +740,17 @@ private struct NavigationShelfSpaceRow: View, Equatable {
             if isReorderingSpaces && isDropTarget {
                 Capsule()
                     .fill(palette.accent)
-                    .frame(height: 2.5)
-                    .padding(.horizontal, 8)
+                    .frame(height: scale.size(2.5))
+                    .padding(.horizontal, scale.spacing(8))
                     .offset(y: -1.5)
             }
         }
         .modifier(RailDrag(item: canGroup ? .space(workspaceId: space.workspaceId) : nil) {
             Text(space.label)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: scale.size(13.5), weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, scale.spacing(12))
+                .padding(.vertical, scale.spacing(8))
                 .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         })
         .modifier(SpaceReorderDrop(isEnabled: canReorder) { sourceWorkspaceId in
@@ -771,12 +774,12 @@ private struct NavigationShelfSpaceRow: View, Equatable {
     ) -> some View {
         let hasMenu = space.canRollOver || !space.isProtectedSystemSpace || totalCount > 1 || store.hasSpaceInbox
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: scale.spacing(8)) {
             Button {
                 withLiveSpace(onSelectSpace)
             } label: {
-                HStack(spacing: 10) {
-                    VStack(spacing: 3) {
+                HStack(spacing: scale.spacing(10)) {
+                    VStack(spacing: scale.spacing(3)) {
                         ZStack {
                             if let attention {
                                 Circle()
@@ -784,29 +787,29 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                                         attention == .blocked ? palette.blocked.opacity(0.55) : palette.working.opacity(0.55),
                                         lineWidth: 1.5
                                     )
-                                    .frame(width: 13, height: 13)
+                                    .frame(width: scale.size(13), height: scale.size(13))
                             }
                             Circle()
                                 .fill(attention == .doneUnread ? palette.working : palette.color(for: space.status))
-                                .frame(width: 8, height: 8)
+                                .frame(width: scale.size(8), height: scale.size(8))
                         }
                         if isVoiceTarget {
                             Image(systemName: "waveform")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.system(size: scale.size(9), weight: .bold))
                                 .foregroundStyle(palette.voiceActive)
                         }
                     }
-                    .frame(width: 14)
+                    .frame(width: scale.size(14))
 
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack(spacing: 5) {
+                    VStack(alignment: .leading, spacing: scale.spacing(2.5)) {
+                        HStack(spacing: scale.spacing(5)) {
                             Text(space.label)
-                                .font(.system(size: 14, weight: isSelected || attention != nil ? .semibold : .medium))
+                                .font(.system(size: scale.size(14), weight: isSelected || attention != nil ? .semibold : .medium))
                                 .foregroundStyle(palette.inkPrimary)
-                                .lineLimit(1)
+                                .sidebarNameLines(space.label, scale)
                             if space.isVoiceSealed {
                                 Image(systemName: "lock.fill")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: scale.size(9.5), weight: .semibold))
                                     .foregroundStyle(palette.inkTertiary)
                             }
                         }
@@ -817,41 +820,24 @@ private struct NavigationShelfSpaceRow: View, Equatable {
 
                         let meta = space.primaryPaneMetadata
                         if meta.primaryModelHeadline != nil || meta.contextCompactLabel != nil || (cleanBranch?.isEmpty == false) {
-                            HStack(spacing: 6) {
-                                if let headline = meta.primaryModelHeadline {
-                                    Text(headline)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(palette.inkTertiary)
-                                        .lineLimit(1)
+                            SidebarLine {
+                                HStack(spacing: scale.spacing(6)) {
+                                    facts(meta)
+                                    branchTag(cleanBranch)
                                 }
-
-                                if let ctxCompact = meta.contextCompactLabel {
-                                    Text(ctxCompact)
-                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                                        .foregroundStyle(contextColor(for: meta.contextSeverity))
-                                }
-
-                                if let cleanBranch, !cleanBranch.isEmpty {
-                                    HStack(spacing: 2.5) {
-                                        Image(systemName: "arrow.triangle.branch")
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                        Text(cleanBranch)
-                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                            .lineLimit(1)
-                                    }
-                                    .foregroundStyle(palette.inkSecondary)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(palette.surfaceMuted, in: Capsule())
+                            } stacked: {
+                                VStack(alignment: .leading, spacing: scale.spacing(2.5)) {
+                                    HStack(spacing: scale.spacing(6)) { facts(meta) }
+                                    branchTag(cleanBranch)
                                 }
                             }
                         }
 
                         if let cleanLastLine, !cleanLastLine.isEmpty {
                             Text(cleanLastLine)
-                                .font(.system(size: 11.5))
+                                .font(.system(size: scale.size(11.5)))
                                 .foregroundStyle(palette.inkSecondary)
-                                .lineLimit(1)
+                                .lineLimit(scale.lines(1))
                                 .truncationMode(.tail)
                         }
                     }
@@ -860,24 +846,24 @@ private struct NavigationShelfSpaceRow: View, Equatable {
 
                     if let outcome = space.settledOutcome {
                         Image(systemName: outcome.symbolName)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: scale.size(13), weight: .semibold))
                             .foregroundStyle(palette.color(for: outcome))
                             .accessibilityLabel("Settled as \(outcome.title)")
                     } else if attention == .doneUnread && space.openDecisionCount == 0 {
                         Text("Done")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: scale.size(9.5), weight: .bold))
                             .foregroundStyle(.black)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, scale.spacing(6.5))
+                            .padding(.vertical, scale.spacing(2))
                             .background(palette.working, in: Capsule())
                     }
 
                     if space.openDecisionCount > 0 {
                         Text("\(space.openDecisionCount)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .font(.system(size: scale.size(10), weight: .bold).monospacedDigit())
                             .foregroundStyle(.black)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, scale.spacing(6))
+                            .padding(.vertical, scale.spacing(2))
                             .background(palette.accent, in: Capsule())
                     }
                 }
@@ -886,15 +872,15 @@ private struct NavigationShelfSpaceRow: View, Equatable {
             .buttonStyle(.plain)
 
             if isReorderingSpaces && totalCount > 1 {
-                HStack(spacing: 4) {
+                HStack(spacing: scale.spacing(4)) {
                     Button {
                         DeskHaptics.light()
                         moveSpace(delta: -1)
                     } label: {
                         Image(systemName: "chevron.up")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: scale.size(12), weight: .semibold))
                             .foregroundStyle(index > 0 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
-                            .frame(width: 28, height: 28)
+                            .frame(width: scale.size(28), height: scale.size(28))
                             .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -906,9 +892,9 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                         moveSpace(delta: 1)
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: scale.size(12), weight: .semibold))
                             .foregroundStyle(index < totalCount - 1 ? palette.inkPrimary : palette.inkTertiary.opacity(0.35))
-                            .frame(width: 28, height: 28)
+                            .frame(width: scale.size(28), height: scale.size(28))
                             .background(palette.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -916,9 +902,9 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                     .accessibilityLabel("Move \(space.label) down")
 
                     Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: scale.size(13), weight: .medium))
                         .foregroundStyle(palette.inkTertiary)
-                        .frame(width: 26, height: 28)
+                        .frame(width: scale.size(26), height: scale.size(28))
                         .contentShape(Rectangle())
                         .draggable(space.workspaceId)
                         .accessibilityLabel("Drag to reorder \(space.label)")
@@ -970,13 +956,46 @@ private struct NavigationShelfSpaceRow: View, Equatable {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: scale.size(13), weight: .semibold))
                         .foregroundStyle(palette.inkTertiary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: scale.size(28), height: scale.size(28))
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Actions for \(space.label)")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func facts(_ meta: SessionMetadataSummary) -> some View {
+        if let headline = meta.primaryModelHeadline {
+            Text(headline)
+                .font(.system(size: scale.size(11), design: .monospaced))
+                .foregroundStyle(palette.inkTertiary)
+                .lineLimit(1)
+        }
+
+        if let ctxCompact = meta.contextCompactLabel {
+            Text(ctxCompact)
+                .font(.system(size: scale.size(10.5), weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(contextColor(for: meta.contextSeverity))
+        }
+    }
+
+    @ViewBuilder
+    private func branchTag(_ cleanBranch: String?) -> some View {
+        if let cleanBranch, !cleanBranch.isEmpty {
+            HStack(spacing: scale.spacing(2.5)) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: scale.size(8.5), weight: .semibold))
+                Text(cleanBranch)
+                    .font(.system(size: scale.size(10), weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.inkSecondary)
+            .padding(.horizontal, scale.spacing(5.5))
+            .padding(.vertical, scale.spacing(1.5))
+            .background(palette.surfaceMuted, in: Capsule())
         }
     }
 

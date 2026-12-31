@@ -55,6 +55,7 @@ struct MacSettingsSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    SidebarFontScalePickers(store: store)
                 }
 
                 Section("Feed & Workspace") {

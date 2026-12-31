@@ -22,6 +22,7 @@ final class PermissionPreviewTests: XCTestCase {
         var width: CGFloat
         /// A line limit set above the row.
         var outerLineLimit: Int?
+        var scale = SidebarFontScale.standard
         @ObservationIgnored var pressed: [String] = []
         @ObservationIgnored var buttons = CGRect.zero
 
@@ -49,6 +50,7 @@ final class PermissionPreviewTests: XCTestCase {
                 }
                 .frame(width: model.width)
                 .lineLimit(model.outerLineLimit)
+                .environment(\.sidebarFontScale, model.scale)
             }
         }
     }
@@ -132,6 +134,50 @@ final class PermissionPreviewTests: XCTestCase {
         let hosted = host(model)
         defer { hosted.close() }
         XCTAssertEqual(pressable(model, in: hosted), Self.longRow)
+    }
+
+    /// Words that fit at the standard size can be cut off at a larger one (JND-229).
+    func testLargerTextThatNoLongerFitsOffersReview() {
+        let model = Model("Copy packages/website/public/photographs to the staging server and then start the site again there?", width: 280)
+        let hosted = host(model)
+        defer { hosted.close() }
+        XCTAssertEqual(pressable(model, in: hosted), Self.shortRow)
+        model.scale = .extraLarge
+        XCTAssertEqual(pressable(model, in: hosted), Self.longRow)
+        model.scale = .standard
+        XCTAssertEqual(pressable(model, in: hosted), Self.shortRow)
+    }
+
+    /// In the narrowest rail the largest titles do not fit beside each other, and none may be cut short (JND-229).
+    func testLargerAnswersTakeTwoLinesInsteadOfBeingCutShort() {
+        /// What the rail's margins, the row's padding and the row's symbol leave.
+        func column(_ rail: CGFloat, _ scale: SidebarFontScale) -> CGFloat {
+            rail - 21 - 2 * scale.spacing(8) - scale.spacing(7) - scale.size(14)
+        }
+        func width(of title: String, _ scale: SidebarFontScale) -> CGFloat {
+            NSHostingView(
+                rootView: MacRailActionButton(title: title, tint: .red, action: {}).fixedSize().environment(\.sidebarFontScale, scale)
+            ).fittingSize.width
+        }
+        for scale in SidebarFontScale.allCases {
+            for rail in [CGFloat(SidebarWidthPolicy.range(.agenda).lowerBound), 305, 520] {
+                let room = column(rail, scale)
+                let model = Model("Run `ls`?", width: room)
+                model.scale = scale
+                let hosted = host(model)
+                defer { hosted.close() }
+                MacHarness.settle(hosted.host, timeout: 0.3)
+                let place = "\(scale) at \(rail) pt"
+                XCTAssertLessThanOrEqual(model.buttons.width, room + 0.5, place)
+                let second = width(of: "Deny", scale) + width(of: "Open", scale) + 2 * scale.spacing(8) + 4
+                XCTAssertLessThanOrEqual(second, room, "\(place): Deny and Open in full")
+                let first = width(of: "Allow", scale) + scale.spacing(8)
+                let fits = first + second <= room
+                let line = scale.size(24)
+                XCTAssertTrue(fits || scale != .standard, "\(place): the standard size always fits")
+                XCTAssertEqual(model.buttons.height, fits ? line : 2 * line + scale.spacing(6), accuracy: 1, place)
+            }
+        }
     }
 
     /// The same prompt can come back with new words, and the old measurement must not speak for them.

@@ -6,12 +6,14 @@ struct MacRailActionButton: View {
     let tint: Color
     var prominent = false
     var help: String?
+    var lines = 1
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .lineLimit(1)
+                .lineLimit(lines)
+                .multilineTextAlignment(.leading)
                 .truncationMode(.tail)
         }
         .buttonStyle(MacRailActionButtonStyle(tint: tint, prominent: prominent))
@@ -29,22 +31,23 @@ struct MacDecisionAnswerButtons: View {
     let onDeny: () -> Void
     let onOpen: () -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: scale.spacing(8)) {
                 approve
                 others
             }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: scale.spacing(6)) {
                 approve
-                HStack(spacing: 8) { others }
+                HStack(spacing: scale.spacing(8)) { others }
             }
         }
     }
 
     private var approve: some View {
-        MacRailActionButton(title: approveTitle, tint: palette.accent, prominent: true, action: onApprove)
+        MacRailActionButton(title: approveTitle, tint: palette.accent, prominent: true, lines: scale.lines(1), action: onApprove)
             .disabled(!canApprove)
     }
 
@@ -57,18 +60,21 @@ struct MacDecisionAnswerButtons: View {
     }
 }
 
-/// Comfortable hit target (24 pt tall, padded) for rail actions; dims when disabled.
+/// Comfortable hit target (24 pt tall at the standard size, padded) for rail actions; dims when disabled.
 struct MacRailActionButtonStyle: ButtonStyle {
     let tint: Color
     let prominent: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.sidebarFontScale) private var scale
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 11, weight: .semibold))
+            .font(.system(size: scale.size(11), weight: .semibold))
             .foregroundStyle(prominent ? Color.black.opacity(0.86) : tint)
-            .padding(.horizontal, 10)
-            .frame(minWidth: 44, minHeight: 24)
+            .padding(.horizontal, scale.spacing(10))
+            // For a title of two lines, which only larger text has. One line is lower than the button without it.
+            .padding(.vertical, scale == .standard ? 0 : scale.spacing(3))
+            .frame(minWidth: scale.size(44), minHeight: scale.size(24))
             .background(
                 tint.opacity(prominent ? 0.92 : 0.13),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)

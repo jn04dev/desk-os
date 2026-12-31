@@ -16,10 +16,12 @@ struct AgendaSheetView: View {
     /// Opens once the calendar is gone, as a view shows one sheet at a time.
     @State private var sheetAfterCalendar: AgendaSheet?
 
+    private var scale: SidebarFontScale { store.agendaSidebarFontScale }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: scale.spacing(14)) {
                     AgendaNeedsYouSection(store: store, isExpanded: $isNeedsYouExpanded) {
                         ForEach(store.chrome.agenda.permissions) { prompt in
                             AgendaRow(title: PermissionRequestText(prompt: prompt), subtitle: prompt.spaceLabel, tint: palette.blocked) {
@@ -45,6 +47,7 @@ struct AgendaSheetView: View {
                     AgendaLiveWorkSection(store: store, isExpanded: $isLiveWorkExpanded, onSelectSpace: selectLiveWorkSpace)
                 }
                 .padding(16)
+                .environment(\.sidebarFontScale, scale)
             }
             .background(palette.canvas)
             .navigationTitle("Agenda")
@@ -120,6 +123,7 @@ private struct AgendaLiveWorkSection: View {
     @Binding var isExpanded: Bool
     let onSelectSpace: (String) -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         let liveWork = store.chrome.liveWork
@@ -135,38 +139,38 @@ private struct AgendaLiveWorkSection: View {
                     Button {
                         onSelectSpace(item.spaceKey)
                     } label: {
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .top, spacing: scale.spacing(10)) {
                             Circle()
                                 .fill(dotColor(for: item.state))
-                                .frame(width: 8, height: 8)
-                                .padding(.top, 5)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
+                                .frame(width: scale.size(8), height: scale.size(8))
+                                .padding(.top, scale.size(5))
+                            VStack(alignment: .leading, spacing: scale.spacing(3)) {
+                                HStack(spacing: scale.spacing(6)) {
                                     Text(item.label)
-                                        .font(.system(size: 14, weight: .semibold))
+                                        .font(.system(size: scale.size(14), weight: .semibold))
                                         .foregroundStyle(palette.inkPrimary)
-                                        .lineLimit(1)
+                                        .sidebarNameLines(item.label, scale)
                                     if let tag = item.activeOffload ?? item.gitBranch {
                                         Text(tag)
-                                            .font(.system(size: 10, design: .monospaced))
+                                            .font(.system(size: scale.size(10), design: .monospaced))
                                             .foregroundStyle(item.activeOffload != nil ? palette.accent : palette.inkTertiary)
                                             .lineLimit(1)
                                     }
                                 }
                                 Text(item.activitySummary)
-                                    .font(.system(size: 12.5))
+                                    .font(.system(size: scale.size(12.5)))
                                     .foregroundStyle(palette.inkSecondary)
-                                    .lineLimit(2)
+                                    .lineLimit(scale.lines(2))
                                     .multilineTextAlignment(.leading)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: scale.size(11), weight: .semibold))
                                 .foregroundStyle(palette.inkTertiary)
-                                .padding(.top, 4)
+                                .padding(.top, scale.size(4))
                         }
-                        .padding(.horizontal, AgendaMetrics.padding)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+                        .padding(.vertical, scale.spacing(6))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -174,50 +178,50 @@ private struct AgendaLiveWorkSection: View {
 
                 if !liveWork.finishedToday.isEmpty {
                     if !liveWork.inMotion.isEmpty {
-                        Divider().overlay(palette.hairline).padding(.horizontal, AgendaMetrics.padding)
+                        Divider().overlay(palette.hairline).padding(.horizontal, scale.spacing(AgendaMetrics.padding))
                     }
                     Text("COMPLETED TODAY")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .font(.system(size: scale.size(10), weight: .bold, design: .monospaced))
                         .foregroundStyle(palette.inkTertiary)
-                        .padding(.horizontal, AgendaMetrics.padding)
-                        .padding(.top, 6)
+                        .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+                        .padding(.top, scale.size(6))
 
                     ForEach(liveWork.finishedToday) { item in
                         Button {
                             onSelectSpace(item.spaceKey)
                         } label: {
-                            HStack(alignment: .top, spacing: 10) {
+                            HStack(alignment: .top, spacing: scale.spacing(10)) {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 13))
+                                    .font(.system(size: scale.size(13)))
                                     .foregroundStyle(palette.working)
-                                    .padding(.top, 2)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
+                                    .padding(.top, scale.size(2))
+                                VStack(alignment: .leading, spacing: scale.spacing(2)) {
+                                    HStack(spacing: scale.spacing(6)) {
                                         Text(item.label)
-                                            .font(.system(size: 13.5, weight: .medium))
+                                            .font(.system(size: scale.size(13.5), weight: .medium))
                                             .foregroundStyle(palette.inkPrimary)
                                             .lineLimit(1)
                                         Spacer(minLength: 4)
                                         if let finishedAt = item.finishedAt {
                                             TimelineView(.periodic(from: .now, by: 60)) { context in
                                                 Text(DeskLiveWorkSummary.compactRelativeTime(since: finishedAt, now: context.date))
-                                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                                    .font(.system(size: scale.size(11), design: .monospaced).monospacedDigit())
                                                     .foregroundStyle(palette.inkTertiary)
                                             }
                                         }
                                     }
                                     Text(item.activitySummary)
-                                        .font(.system(size: 12))
+                                        .font(.system(size: scale.size(12)))
                                         .foregroundStyle(palette.inkSecondary)
-                                        .lineLimit(1)
+                                        .lineLimit(scale.lines(1))
                                 }
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: scale.size(11), weight: .semibold))
                                     .foregroundStyle(palette.inkTertiary)
-                                    .padding(.top, 4)
+                                    .padding(.top, scale.size(4))
                             }
-                            .padding(.horizontal, AgendaMetrics.padding)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+                            .padding(.vertical, scale.spacing(5))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -243,21 +247,22 @@ private struct AgendaRow<Title: View>: View {
     let tint: Color
     let action: () -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Circle().fill(tint).frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: scale.spacing(10)) {
+                Circle().fill(tint).frame(width: scale.size(7), height: scale.size(7))
+                VStack(alignment: .leading, spacing: scale.spacing(3)) {
                     title
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(2)
-                    Text(subtitle).font(.system(size: 11, design: .monospaced)).foregroundStyle(palette.inkTertiary).lineLimit(1)
+                        .font(.system(size: scale.size(14), weight: .medium)).foregroundStyle(palette.inkPrimary).lineLimit(scale.lines(2))
+                    Text(subtitle).font(.system(size: scale.size(11), design: .monospaced)).foregroundStyle(palette.inkTertiary).lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.inkTertiary)
+                Image(systemName: "chevron.right").font(.system(size: scale.size(11), weight: .semibold)).foregroundStyle(palette.inkTertiary)
             }
-            .padding(.horizontal, AgendaMetrics.padding)
-            .padding(.vertical, 7)
+            .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+            .padding(.vertical, scale.spacing(7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

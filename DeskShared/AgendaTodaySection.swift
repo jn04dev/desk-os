@@ -16,6 +16,7 @@ struct AgendaTodaySection: View {
     /// Items whose checkbox was tapped and has no answer yet.
     @State private var busyIDs: Set<String> = []
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         let _ = DeskBodyRunCounter.tick("AgendaTodaySection")
@@ -45,17 +46,17 @@ struct AgendaTodaySection: View {
     // MARK: Adding
 
     private var addField: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: scale.spacing(6)) {
             TextField("Add to today...", text: $newTitle)
                 .textFieldStyle(.plain)
-                .font(.system(size: AgendaMetrics.title))
+                .font(.system(size: scale.size(AgendaMetrics.title)))
                 .foregroundStyle(palette.inkPrimary)
                 .onSubmit(add)
             Button(action: add) {
                 Image(systemName: "plus")
-                    .font(.system(size: AgendaMetrics.title - 1, weight: .bold))
+                    .font(.system(size: scale.size(AgendaMetrics.title - 1), weight: .bold))
                     .foregroundStyle(palette.accent)
-                    .frame(width: AgendaMetrics.target, height: AgendaMetrics.target)
+                    .frame(width: scale.size(AgendaMetrics.target), height: scale.size(AgendaMetrics.target))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -63,11 +64,11 @@ struct AgendaTodaySection: View {
             .help("Add to today")
             .accessibilityLabel("Add to today")
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 3)
+        .padding(.leading, scale.spacing(9))
+        .padding(.trailing, scale.spacing(3))
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .padding(.horizontal, AgendaMetrics.padding)
-        .padding(.bottom, 4)
+        .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+        .padding(.bottom, scale.spacing(4))
         .agendaMark("add")
     }
 
@@ -90,13 +91,13 @@ struct AgendaTodaySection: View {
         let item = objective.item
         let isOpen = openObjectives.contains(item.id)
         let space = store.chrome.summary(forSpaceId: item.spaceId)
-        HStack(alignment: .top, spacing: 4) {
+        HStack(alignment: .top, spacing: scale.spacing(4)) {
             check(item)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+            VStack(alignment: .leading, spacing: scale.spacing(3)) {
+                HStack(alignment: .firstTextBaseline, spacing: scale.spacing(4)) {
                     if item.priority == .high {
                         Image(systemName: "flag.fill")
-                            .font(.system(size: AgendaMetrics.title - 3))
+                            .font(.system(size: scale.size(AgendaMetrics.title - 3)))
                             .foregroundStyle(palette.waiting)
                             .accessibilityLabel("High priority")
                             .agendaMark("flag:\(item.id)")
@@ -104,14 +105,14 @@ struct AgendaTodaySection: View {
                     title(item, weight: .medium)
                 }
                 if !objective.subtasks.isEmpty || space != nil {
-                    HStack(spacing: 6) {
+                    HStack(spacing: scale.spacing(6)) {
                         if !objective.subtasks.isEmpty { progress(objective) }
                         if let space { spaceChip(space).agendaMark("space:\(item.id)") }
                     }
                 }
             }
-            .padding(.top, (AgendaMetrics.target - AgendaMetrics.title * 1.25) / 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, AgendaMetrics.titleTop(scale))
+            .agendaRowText()
             if item.horizon != .today, !item.isPending {
                 iconButton("arrow.up.to.line", help: "Move to today", mark: "promote:\(item.id)") {
                     act(on: item) { await store.updateAgendaItem(item, AgendaItemPatch(horizon: .today)) }
@@ -121,7 +122,7 @@ struct AgendaTodaySection: View {
             if !objective.subtasks.isEmpty {
                 Button { toggle(item.id) } label: {
                     AgendaChevron(isExpanded: isOpen)
-                        .frame(width: AgendaMetrics.target, height: AgendaMetrics.target)
+                        .frame(width: scale.size(AgendaMetrics.target), height: scale.size(AgendaMetrics.target))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -138,7 +139,7 @@ struct AgendaTodaySection: View {
                 } onOpen: {
                     open(subtask)
                 }
-                .padding(.leading, AgendaMetrics.target)
+                .padding(.leading, scale.spacing(AgendaMetrics.target))
             }
         }
     }
@@ -161,18 +162,18 @@ struct AgendaTodaySection: View {
 
     private func title(_ item: AgendaItem, weight: Font.Weight) -> some View {
         Text(item.title)
-            .font(.system(size: AgendaMetrics.title, weight: weight))
+            .font(.system(size: scale.size(AgendaMetrics.title), weight: weight))
             .foregroundStyle(item.isPending ? palette.inkSecondary : palette.inkPrimary)
-            .lineLimit(2)
+            .lineLimit(scale.lines(2))
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func progress(_ objective: AgendaObjective) -> some View {
         Text("\(objective.doneCount)/\(objective.subtasks.count)")
-            .font(.system(size: SharedMetrics.caption - 0.5, weight: .semibold, design: .monospaced).monospacedDigit())
+            .font(.system(size: scale.size(SharedMetrics.caption - 0.5), weight: .semibold, design: .monospaced).monospacedDigit())
             .foregroundStyle(palette.inkSecondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
+            .padding(.horizontal, scale.spacing(5))
+            .padding(.vertical, scale.spacing(1))
             .background(palette.surfaceMuted, in: Capsule())
             .fixedSize()
             .accessibilityLabel("\(objective.doneCount) of \(objective.subtasks.count) sub-tasks done")
@@ -180,11 +181,11 @@ struct AgendaTodaySection: View {
 
     private func spaceChip(_ space: SpaceChromeSummary) -> some View {
         Button { onOpenSpace(space.spaceKey) } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: scale.spacing(3)) {
                 Text(space.label).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "arrow.up.right").font(.system(size: SharedMetrics.caption - 3, weight: .bold))
+                Image(systemName: "arrow.up.right").font(.system(size: scale.size(SharedMetrics.caption - 3), weight: .bold))
             }
-            .font(.system(size: SharedMetrics.caption - 0.5, design: .monospaced))
+            .font(.system(size: scale.size(SharedMetrics.caption - 0.5), design: .monospaced))
             .foregroundStyle(palette.accent)
             .contentShape(Rectangle())
         }
@@ -196,9 +197,9 @@ struct AgendaTodaySection: View {
     private func iconButton(_ symbol: String, help: String, mark: String, action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: AgendaMetrics.title - 1, weight: .semibold))
+                .font(.system(size: scale.size(AgendaMetrics.title - 1), weight: .semibold))
                 .foregroundStyle(palette.inkTertiary)
-                .frame(width: AgendaMetrics.target, height: AgendaMetrics.target)
+                .frame(width: scale.size(AgendaMetrics.target), height: scale.size(AgendaMetrics.target))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -221,16 +222,16 @@ struct AgendaTodaySection: View {
     @ViewBuilder
     private func drawer(_ upcoming: [AgendaObjective]) -> some View {
         Button { isUpcomingExpanded.toggle() } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: scale.spacing(6)) {
                 AgendaChevron(isExpanded: isUpcomingExpanded)
                 Text("This Week & Later · \(upcoming.count)")
-                    .font(.system(size: SharedMetrics.caption, weight: .semibold))
+                    .font(.system(size: scale.size(SharedMetrics.caption), weight: .semibold))
                     .foregroundStyle(palette.inkTertiary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, AgendaMetrics.padding)
-            .frame(minHeight: AgendaMetrics.target + 4)
+            .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+            .frame(minHeight: scale.size(AgendaMetrics.target + 4))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -242,10 +243,10 @@ struct AgendaTodaySection: View {
                 let objectives = upcoming.filter { $0.item.horizon == horizon }
                 if !objectives.isEmpty {
                     Text(horizon.title.uppercased())
-                        .font(.system(size: AgendaMetrics.header - 1, weight: .bold, design: .monospaced))
+                        .font(.system(size: scale.size(AgendaMetrics.header - 1), weight: .bold, design: .monospaced))
                         .foregroundStyle(palette.inkTertiary)
-                        .padding(.horizontal, AgendaMetrics.padding)
-                        .padding(.top, 2)
+                        .padding(.horizontal, scale.spacing(AgendaMetrics.padding))
+                        .padding(.top, scale.size(2))
                     ForEach(objectives) { objective($0) }
                 }
             }
@@ -255,7 +256,7 @@ struct AgendaTodaySection: View {
     // MARK: Review items
 
     private func review(_ item: ReviewQueueItem) -> some View {
-        HStack(alignment: .top, spacing: 4) {
+        HStack(alignment: .top, spacing: scale.spacing(4)) {
             AgendaCheck(id: item.id, isDone: false) {
                 guard busyIDs.insert(item.id).inserted else { return }
                 Task {
@@ -264,29 +265,29 @@ struct AgendaTodaySection: View {
                 }
             }
             .disabled(busyIDs.contains(item.id))
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+            VStack(alignment: .leading, spacing: scale.spacing(3)) {
+                HStack(alignment: .firstTextBaseline, spacing: scale.spacing(4)) {
                     if item.priority == .high {
                         Image(systemName: "flag.fill")
-                            .font(.system(size: AgendaMetrics.title - 3))
+                            .font(.system(size: scale.size(AgendaMetrics.title - 3)))
                             .foregroundStyle(palette.waiting)
                             .accessibilityLabel("High priority")
                     }
                     Text(MarkdownFeedSegment.previewText(of: item.title))
-                        .font(.system(size: AgendaMetrics.title, weight: .medium))
+                        .font(.system(size: scale.size(AgendaMetrics.title), weight: .medium))
                         .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(2)
+                        .lineLimit(scale.lines(2))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let subtitle = item.subtitle ?? item.spaceLabel {
                     Text(subtitle)
-                        .font(.system(size: SharedMetrics.caption - 0.5, design: .monospaced))
+                        .font(.system(size: scale.size(SharedMetrics.caption - 0.5), design: .monospaced))
                         .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
+                        .lineLimit(scale.lines(1))
                 }
             }
-            .padding(.top, (AgendaMetrics.target - AgendaMetrics.title * 1.25) / 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, AgendaMetrics.titleTop(scale))
+            .agendaRowText()
         }
         .modifier(AgendaRowStyle(name: "row:\(item.id)", help: item.subtitle ?? item.title) { onOpenReview(item) })
     }
@@ -300,19 +301,20 @@ struct AgendaSubtaskRow: View {
     /// Nil where a tap on the row checks it off too.
     var onOpen: (() -> Void)?
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
+        HStack(alignment: .top, spacing: scale.spacing(4)) {
             AgendaCheck(id: item.id, isDone: item.isDone, action: onToggle)
                 .disabled(isBusy || item.isPending)
             Text(item.title)
-                .font(.system(size: AgendaMetrics.title - 0.5))
+                .font(.system(size: scale.size(AgendaMetrics.title - 0.5)))
                 .strikethrough(item.isDone)
                 .foregroundStyle(item.isDone ? palette.inkTertiary : palette.inkSecondary)
-                .lineLimit(2)
+                .lineLimit(scale.lines(2))
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, (AgendaMetrics.target - AgendaMetrics.title * 1.25) / 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, AgendaMetrics.titleTop(scale))
+                .agendaRowText()
         }
         .modifier(AgendaRowStyle(
             name: "row:\(item.id)", help: item.title, actionName: onOpen == nil ? "Check off" : "Open details", onOpen: onOpen ?? onToggle
@@ -325,13 +327,14 @@ struct AgendaCheck: View {
     let isDone: Bool
     let action: @MainActor () -> Void
     @Environment(\.deskPalette) private var palette
+    @Environment(\.sidebarFontScale) private var scale
 
     var body: some View {
         Button(action: action) {
             Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: AgendaMetrics.check))
+                .font(.system(size: scale.size(AgendaMetrics.check)))
                 .foregroundStyle(isDone ? palette.working : palette.inkTertiary)
-                .frame(width: AgendaMetrics.target, height: AgendaMetrics.target)
+                .frame(width: scale.size(AgendaMetrics.target), height: scale.size(AgendaMetrics.target))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -341,18 +344,27 @@ struct AgendaCheck: View {
     }
 }
 
+private extension View {
+    /// Exactly the width that is left in the row. Without the minimum, a wrapped title that measures a point more
+    /// than it was offered, as larger text can, makes the row and its section wider than the Agenda.
+    func agendaRowText() -> some View {
+        frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// The whole row opens the details, but for the buttons in it.
 private struct AgendaRowStyle: ViewModifier {
     let name: String
     let help: String
     var actionName = "Open details"
     let onOpen: () -> Void
+    @Environment(\.sidebarFontScale) private var scale
 
     func body(content: Content) -> some View {
         content
-            .padding(.leading, AgendaMetrics.padding - 5)
-            .padding(.trailing, AgendaMetrics.padding)
-            .padding(.bottom, 4)
+            .padding(.leading, scale.spacing(AgendaMetrics.padding - 5))
+            .padding(.trailing, scale.spacing(AgendaMetrics.padding))
+            .padding(.bottom, scale.spacing(4))
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpen)
             .help(help)

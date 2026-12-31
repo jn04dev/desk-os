@@ -18,11 +18,11 @@ final class AgendaViewTests: XCTestCase {
     #if os(macOS)
     /// The rail can be dragged from 260 to 520 pt.
     private static let widths: [CGFloat] = [260, 305, 390, 520]
-    private static let margin: CGFloat = 10
+    private static func margin(_ scale: SidebarFontScale) -> CGFloat { scale.spacing(10) }
     #else
     /// The smallest iPhone, with a zoomed display, is 320 pt wide.
     private static let widths: [CGFloat] = [320, 375, 440, 520]
-    private static let margin: CGFloat = 16
+    private static func margin(_: SidebarFontScale) -> CGFloat { 16 }
     #endif
 
     /// Where the marked parts are, and what the buttons among them do.
@@ -172,16 +172,18 @@ final class AgendaViewTests: XCTestCase {
     // MARK: - Layout
 
     /// The three sections under each other, and every part inside its section and clear of the others.
-    private func check(_ frames: [String: CGRect], width: CGFloat, _ situation: String, line: UInt = #line) {
-        let place = "\(situation) at \(Int(width)) pt"
+    private func check(
+        _ frames: [String: CGRect], width: CGFloat, _ situation: String, scale: SidebarFontScale = .standard, line: UInt = #line
+    ) {
+        let place = "\(situation) at \(Int(width)) pt", margin = Self.margin(scale)
         let cards = Self.sections.compactMap { frames["section:\($0)"] }
         XCTAssertGreaterThanOrEqual(cards.count, 2, "\(place): \(frames.keys.sorted())", line: line)
         for (upper, lower) in zip(cards, cards.dropFirst()) {
             XCTAssertLessThanOrEqual(upper.maxY, lower.minY, "\(place): sections in order, without overlap", line: line)
         }
         for card in cards {
-            XCTAssertEqual(card.minX, Self.margin, accuracy: 0.5, "\(place): a section left of its place", line: line)
-            XCTAssertEqual(card.width, width - 2 * Self.margin, accuracy: 0.5, "\(place): a section as wide as the Agenda", line: line)
+            XCTAssertEqual(card.minX, margin, accuracy: 0.5, "\(place): a section left of its place", line: line)
+            XCTAssertEqual(card.width, width - 2 * margin,accuracy: 0.5, "\(place): a section as wide as the Agenda", line: line)
         }
         func apart(_ names: [String]) {
             for (index, one) in names.enumerated() {
@@ -219,6 +221,38 @@ final class AgendaViewTests: XCTestCase {
             for name in ["flag:ship", "flag:deck", "promote:deck", "promote:tax", "space:ship", "space:deck", "row:deck-1"] {
                 XCTAssertNotNil(stage.frames[name], "\(name) at \(width) pt")
             }
+        }
+    }
+
+    /// Every text size in every width, changed while the Agenda is on screen (JND-229).
+    func testNothingOverlapsAtAnyTextSize() throws {
+        for width in Self.widths {
+            let stage = try Stage(Self.busy, width: width)
+            defer { stage.close() }
+            stage.press("chevron:ship")
+            stage.press("drawer")
+            stage.press("chevron:deck")
+            let standard = stage.frames
+            var last: CGFloat = 0
+            for scale in SidebarFontScale.allCases {
+                stage.store.setAgendaSidebarFontScale(scale)
+                stage.rest()
+                check(stage.frames, width: width, "\(scale)", scale: scale)
+                XCTAssertEqual(stage.frames.keys.sorted(), standard.keys.sorted(), "\(scale) at \(width) pt: the same parts")
+                let target = scale.size(AgendaMetrics.target)
+                for name in ["check:call", "check:ship-1", "chevron:ship"] {
+                    let frame = try XCTUnwrap(stage.frames[name])
+                    XCTAssertEqual(frame.width, target, accuracy: 0.5, "\(name), \(scale) at \(width) pt")
+                    XCTAssertEqual(frame.height, target, accuracy: 0.5, "\(name), \(scale) at \(width) pt")
+                }
+                let today = try XCTUnwrap(stage.frames["section:TODAY"]).height
+                XCTAssertGreaterThan(today, last, "\(scale) at \(width) pt is larger")
+                last = today
+            }
+            stage.store.setAgendaSidebarFontScale(.standard)
+            stage.store.setSpacesSidebarFontScale(.extraLarge)
+            stage.rest()
+            XCTAssertEqual(stage.frames, standard, "back as it was, and the other sidebar's size changes nothing here")
         }
     }
 
