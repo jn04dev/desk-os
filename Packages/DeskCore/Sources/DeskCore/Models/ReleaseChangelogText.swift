@@ -8,6 +8,66 @@ What changed in each release of Desk for Mac and iPhone, newest first.
 
 After an edit, run `python3 scripts/release_notes.py sync`, which copies this file into the apps.
 
+## 1.6.3
+
+### New Features
+**Draft Message Cards**
+- An agent's draft message now shows as its own card.
+- The card is for messages you send elsewhere, like WhatsApp.
+- The card names the recipient when the agent gives one.
+- The card's Copy button gives plain text without formatting marks.
+- Paragraphs, line breaks and bullets stay when you copy.
+- The card shows exactly what Copy copies.
+
+**Guided Tour**
+- A guided tour replaces the seven-page Help Tour.
+- The tour points at the real controls one by one.
+- You can skip any step of the tour.
+- The tour starts by itself only for new users.
+- After an update, start the tour with the ? button.
+- You can also choose Take the guided tour in Settings.
+- On Mac, you do some steps yourself and Desk notices.
+- Mac steps include resizing a sidebar and opening New Space.
+
+**Mac Setup**
+- A new Mac gets a window titled Set up Desk.
+- Mac setup starts with Check this Mac and Your agents.
+- Mac setup ends with How you work in Desk.
+- After Mac setup, the guided tour starts.
+- Mac setup checks Claude Code, Codex and Antigravity.
+- Mac setup shows which agents are installed and signed in.
+- Mac setup offers one command to fix each agent.
+- Mac setup never opens files with passwords or keys.
+- The menu item Run Setup & Tour reopens Mac setup.
+- The Mac Settings button Run Setup & Tour reopens setup.
+
+**Text Size**
+- On Mac, Settings > Appearance adds Spaces Sidebar Text Size.
+- On Mac, Settings > Appearance adds Agenda Sidebar Text Size.
+- On iPhone, Settings > Appearance adds Spaces List Text Size.
+- On iPhone, Settings > Appearance adds Agenda Text Size.
+- Choose Default, Medium, Large or Extra Large.
+- Default looks exactly as before.
+- You set the two sizes separately, for that device only.
+
+### Bug Fixes
+**Pairing**
+- Unpairing while viewing the Companion clears its iPhone widget summary.
+- Unpairing while viewing the Companion clears its alerts on iPhone.
+- A lost main pairing clears the Companion's iPhone widget summary.
+- A lost main pairing clears the Companion's alerts on iPhone.
+
+### Improvements
+**Quotes**
+- Longer quotes now have a Copy button.
+- Copy appears at two lines or about 120 characters.
+- A quote's Copy button copies it without formatting marks.
+- A thin outline around quotes replaces the amber left stripe.
+
+**Permission Requests**
+- With larger text, long requests on Mac may offer Review.
+- The Mac sidebar offers Allow only for fully readable requests.
+
 ## 1.6.2
 
 ### New Features
