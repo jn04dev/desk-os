@@ -175,7 +175,7 @@ struct ReleaseChangelogTests {
     @Test("The catalog goes back in order, and every version has readable changes")
     func catalog() throws {
         let entries = ReleaseChangelogCatalog.entries
-        #expect(entries.map(\.version).prefix(4) == ["1.6.2", "1.6.1", "1.6.0", "1.5.7"])
+        #expect(entries.map(\.version).prefix(5) == ["1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.7"])
         for (newer, older) in zip(entries, entries.dropFirst()) {
             #expect(MacReleaseInfo.compareVersions(newer.version, older.version) == 1, "\(newer.version) above \(older.version)")
         }
@@ -218,7 +218,7 @@ struct ReleaseChangelogTests {
         let newer = ReleaseChangelogCatalog.entries(including: Self.release("99.0", notes: "## Bug Fixes\n- One"))
         #expect(newer.first == ReleaseChangelogEntry(version: "99.0", sections: [Section(title: "Bug Fixes", items: ["One"])]))
         #expect(Array(newer.dropFirst()) == known)
-        #expect(ReleaseChangelogCatalog.entries(including: Self.release("1.5.6.1", notes: "One")).map(\.version).prefix(5) == ["1.6.2", "1.6.1", "1.6.0", "1.5.7", "1.5.6.1"])
+        #expect(ReleaseChangelogCatalog.entries(including: Self.release("1.5.6.1", notes: "One")).map(\.version).prefix(6) == ["1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.7", "1.5.6.1"])
         #expect(ReleaseChangelogCatalog.entries(including: Self.release("1.6", notes: "Other words")) == known)
         #expect(ReleaseChangelogCatalog.entries(including: Self.release("99.0", notes: " ")) == known)
         #expect(ReleaseChangelogCatalog.entries(including: nil) == known)
